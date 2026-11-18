@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { app, BrowserWindow, dialog, net, powerMonitor, autoUpdater as squirrel } from 'electron'
 import type { AppUpdater } from 'electron-updater'
-import { IS_MAC } from '../shared/platform'
+import { IS_MAC, IS_WINDOWS } from '../shared/platform'
 import type { UpdateOffer } from '../shared/types'
 import { signingIn } from './account'
 import { track } from './analytics'
@@ -31,6 +31,7 @@ let updater: Promise<AppUpdater> | null = null
  * Whether this copy can replace itself with a new version: the Mac app (Squirrel.Mac installs
  * it) and the Linux AppImage (electron-updater swaps the file; the AppImage runtime sets
  * APPIMAGE). A .deb is updated by installing the new one: it only reads the feed (`isDeb`).
+ * Gui for Windows doesn't update itself yet either.
  */
 const updatesItself = IS_MAC || Boolean(process.env.APPIMAGE)
 /** A .deb install: it only reads the feed, and says when there's a newer version to download. */
@@ -338,6 +339,14 @@ export async function checkForUpdatesByHand() {
     await deb.checkByHand()
     return
   }
+  if (!updatesItself && IS_WINDOWS) {
+    await dialog.showMessageBox({
+      message: 'Gui for Windows doesn’t update itself yet',
+      detail: 'Install the newest version over this one to update it.',
+    })
+    return
+  }
+  if (!updatesItself) return
   await prompts.checkByHand()
 }
 

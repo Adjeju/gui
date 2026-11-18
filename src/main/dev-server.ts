@@ -1,6 +1,8 @@
 import { EventEmitter } from 'node:events'
+import { delimiter } from 'node:path'
 import type { IPty } from 'node-pty'
 import type { OutputChunk } from '../shared/ipc'
+import { IS_WINDOWS } from '../shared/platform'
 import type { DevServerState, ExpoStart } from '../shared/types'
 import {
   type AddressCandidate,
@@ -13,7 +15,7 @@ import {
   SLOW_START_MS,
 } from './app-address'
 import { EXPO_ENV, expoServerAt, takeExpoPort } from './expo-server'
-import { DEFAULT_SHELL } from './os'
+import { commandShell } from './os'
 import { Output } from './output'
 import { listenersOf, listenersOn, loopbackFor, portOpen, processGroups } from './ports'
 import { spawnPty } from './process'
@@ -382,27 +384,30 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.task = task
     this.partial = ''
     this.write(`\r\n${ESC}[2m$ ${command}${ESC}[0m\r\n`)
-    const proc = spawnPty(
-      env.SHELL || DEFAULT_SHELL,
-      ['-lc', withPathFirst(command, this.pathFirst)],
-      {
-        name: 'xterm-256color',
-        cols: this.size.cols,
-        rows: this.size.rows,
-        cwd,
-        // Turborepo streams its tasks' output rather than drawing its full-screen UI, so the
-        // logs read as lines (addresses, errors) like any other dev server's.
-        env,
-        extra: {
-          FORCE_COLOR: '1',
-          TERM: 'xterm-256color',
-          TURBO_UI: '0',
-          GUI_PATH_FIRST: this.pathFirst ?? undefined,
-          ...extra,
-        },
-        browser: 'none',
+    const shell = commandShell(env, IS_WINDOWS ? command : withPathFirst(command, this.pathFirst))
+    const path =
+      IS_WINDOWS && this.pathFirst
+        ? env.PATH
+          ? `${this.pathFirst}${delimiter}${env.PATH}`
+          : this.pathFirst
+        : undefined
+    const proc = spawnPty(shell.file, shell.args, {
+      name: 'xterm-256color',
+      cols: this.size.cols,
+      rows: this.size.rows,
+      cwd,
+      // Turborepo streams its tasks' output rather than drawing its full-screen UI, so the
+      // logs read as lines (addresses, errors) like any other dev server's.
+      env,
+      extra: {
+        FORCE_COLOR: '1',
+        TERM: 'xterm-256color',
+        TURBO_UI: '0',
+        ...(path !== undefined ? { PATH: path } : { GUI_PATH_FIRST: this.pathFirst ?? undefined }),
+        ...extra,
       },
-    )
+      browser: 'none',
+    })
     this.proc = proc
     // Registered before the caller's exit handler, which has run by the time this settles.
     this.exited = new Promise((resolve) => proc.onExit(() => resolve()))
