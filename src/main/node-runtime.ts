@@ -2,12 +2,13 @@ import { randomBytes } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { access, constants, mkdir, readdir, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { THIS_COMPUTER } from '../shared/platform'
+import { IS_WINDOWS, THIS_COMPUTER } from '../shared/platform'
 import type { NodeSetup, PackageManager } from '../shared/types'
 import { download } from './download'
 import { describeError } from './errors'
 import { findExecutable } from './executables'
-import { NODE, nodeBinDir, nodeRoot } from './node-paths'
+import { NODE, nodeBinDir, nodeExecutable, nodeRoot } from './node-paths'
+import { tarPath } from './os'
 import { execFile } from './process'
 import { addToPath, getShellEnv } from './shell-env'
 
@@ -54,7 +55,7 @@ class NodeRuntime extends EventEmitter<{ change: [setup: NodeSetup] }> {
 
   /** The `bin` folder of Gui's Node.js once it's installed; null before. */
   async installedBin() {
-    return (await isExecutable(join(nodeBinDir(), 'node'))) ? nodeBinDir() : null
+    return (await isExecutable(nodeExecutable())) ? nodeBinDir() : null
   }
 
   /** Downloads and unpacks Gui's Node.js; one at a time, a second call joins the first. */
@@ -82,9 +83,11 @@ class NodeRuntime extends EventEmitter<{ change: [setup: NodeSetup] }> {
       return
     }
     const root = nodeRoot()
-    const name = `node-v${NODE.version}-${platform}`
+    // nodejs.org names Windows `win`, and ships it as a .zip.
+    const name = `node-v${NODE.version}-${platform.replace(/^win32-/, 'win-')}`
+    const ext = IS_WINDOWS ? 'zip' : 'tar.xz'
     const tag = randomBytes(6).toString('hex')
-    const archive = join(root, `.download-${tag}.tar.xz`)
+    const archive = join(root, `.download-${tag}.${ext}`)
     const staging = join(root, `.unpack-${tag}`)
     const controller = new AbortController()
     this.download = controller
@@ -96,7 +99,7 @@ class NodeRuntime extends EventEmitter<{ change: [setup: NodeSetup] }> {
         if (entry.startsWith('.')) await rm(join(root, entry), { recursive: true, force: true })
       }
       const digest = await download(
-        `https://nodejs.org/dist/v${NODE.version}/${name}.tar.xz`,
+        `https://nodejs.org/dist/v${NODE.version}/${name}.${ext}`,
         archive,
         {
           what: 'Node.js',
@@ -115,14 +118,15 @@ class NodeRuntime extends EventEmitter<{ change: [setup: NodeSetup] }> {
       await mkdir(staging)
       await new Promise<void>((resolve, reject) => {
         execFile(
-          '/usr/bin/tar',
-          ['-xJf', archive, '-C', staging, '--strip-components', '1'],
+          tarPath(),
+          [IS_WINDOWS ? '-xf' : '-xJf', archive, '-C', staging, '--strip-components', '1'],
           (error) =>
             error ? reject(new Error(`Couldn't unpack Node.js: ${error.message}`)) : resolve(),
         )
       })
-      for (const bin of ['node', 'npm', 'npx']) {
-        if (!(await isExecutable(join(staging, 'bin', bin)))) {
+      const bins = IS_WINDOWS ? ['node.exe', 'npm.cmd', 'npx.cmd'] : ['node', 'npm', 'npx']
+      for (const bin of bins) {
+        if (!(await isExecutable(join(staging, IS_WINDOWS ? '' : 'bin', bin)))) {
           throw new Error(`The Node.js download doesn't contain ${bin}.`)
         }
       }

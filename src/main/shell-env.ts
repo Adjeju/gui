@@ -1,8 +1,9 @@
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { delimiter, isAbsolute, join } from 'node:path'
 import { app } from 'electron'
-import { nodeBinDir } from './node-paths'
+import { IS_WINDOWS } from '../shared/platform'
+import { nodeBinDir, nodeExecutable } from './node-paths'
 import { DEFAULT_SHELL } from './os'
 import { execFile, scrubInheritedEnv } from './process'
 
@@ -53,6 +54,7 @@ export function shellEnvLoader(read: ShellRead, home = homedir()) {
   const added: string[] = []
 
   async function load() {
+    if (IS_WINDOWS) return buildEnv(null, home)
     const output = await read(FIRST_READ_MS)
     if (output !== null) return buildEnv(output, home)
     console.warn(
@@ -72,9 +74,9 @@ export function shellEnvLoader(read: ShellRead, home = homedir()) {
       return
     }
     const next = buildEnv(output, home)
-    const path = (next.PATH ?? '').split(':')
+    const path = (next.PATH ?? '').split(delimiter)
     for (const dir of added) if (!path.includes(dir)) path.push(dir)
-    next.PATH = path.filter(Boolean).join(':')
+    next.PATH = path.filter(Boolean).join(delimiter)
     for (const key of Object.keys(env)) delete env[key]
     Object.assign(env, next)
     console.log("[gui] read the login shell's environment; using it from now on")
@@ -100,8 +102,8 @@ export function shellEnvLoader(read: ShellRead, home = homedir()) {
     async addToPath(dir: string) {
       const env = await this.get()
       if (!added.includes(dir)) added.push(dir)
-      const path = (env.PATH ?? '').split(':')
-      if (!path.includes(dir)) env.PATH = [...path, dir].filter(Boolean).join(':')
+      const path = (env.PATH ?? '').split(delimiter)
+      if (!path.includes(dir)) env.PATH = [...path, dir].filter(Boolean).join(delimiter)
     },
   }
 }
@@ -124,9 +126,26 @@ function readLoginShell(timeoutMs: number): Promise<string | null> {
   })
 }
 
+/**
+ * Windows: a program started from the Start menu already has the user's whole environment,
+ * and there is no login shell to ask. Its PATH is named `Path`; Gui reads and sets `PATH`,
+ * so it's renamed (process.ts keeps one spelling for children).
+ */
+function windowsEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  let path: string | undefined
+  for (const [key, value] of Object.entries(base)) {
+    if (key.toUpperCase() === 'PATH') path ??= value
+    else env[key] = value
+  }
+  if (path !== undefined) env.PATH = path
+  return env
+}
+
 /** The env Gui gives what it starts: the shell's (`output`), or the fallback when null. */
 function buildEnv(output: string | null, home: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...scrubInheritedEnv(process.env) }
+  const base = scrubInheritedEnv(process.env)
+  const env: NodeJS.ProcessEnv = IS_WINDOWS ? windowsEnv(base) : { ...base }
   if (output !== null) {
     const start = output.lastIndexOf(MARKER)
     for (const entry of output.slice(start + MARKER.length).split('\0')) {
@@ -140,8 +159,8 @@ function buildEnv(output: string | null, home: string): NodeJS.ProcessEnv {
   const testPath = !app.isPackaged ? process.env.GUI_PATH : undefined
   // A relative entry (`./node_modules/.bin`, or an empty one, which means `.`) would find
   // `git` or `gh` inside whatever project a command runs in.
-  const path = new Set((testPath ?? env.PATH ?? '').split(':').filter((p) => isAbsolute(p)))
-  if (testPath === undefined) {
+  const path = new Set((testPath ?? env.PATH ?? '').split(delimiter).filter((p) => isAbsolute(p)))
+  if (testPath === undefined && !IS_WINDOWS) {
     if (output === null && isAbsolute(home)) {
       for (const dir of USER_BIN_DIRS) {
         const full = join(home, dir)
@@ -151,11 +170,12 @@ function buildEnv(output: string | null, home: string): NodeJS.ProcessEnv {
     for (const p of FALLBACK_PATHS) path.add(p)
   }
   // Gui's own Node.js, for Macs without one (node-runtime.ts). Last, so the user's wins.
-  if (existsSync(join(nodeBinDir(), 'node'))) path.add(nodeBinDir())
-  env.PATH = [...path].join(':')
+  if (existsSync(nodeExecutable())) path.add(nodeBinDir())
+  env.PATH = [...path].join(delimiter)
 
   for (const key of Object.keys(env)) {
-    if (key.startsWith('ELECTRON_') || key === 'NODE_OPTIONS') delete env[key]
+    const name = IS_WINDOWS ? key.toUpperCase() : key
+    if (name.startsWith('ELECTRON_') || name === 'NODE_OPTIONS') delete env[key]
   }
   return env
 }
