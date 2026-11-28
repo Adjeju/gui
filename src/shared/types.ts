@@ -587,8 +587,11 @@ export interface TabInfo {
 /** A new version of Gui, as the toolbar's update button offers it (update-button.ts) */
 export interface UpdateOffer {
   version: string
-  /** restart: it's downloaded, and Restart to Update installs it */
-  action: 'restart'
+  /**
+   * restart: it's downloaded, and Restart to Update installs it. download: a .deb install,
+   * which can't update itself, so the button opens the download page.
+   */
+  action: 'restart' | 'download'
   /** Words beside the button's icon; null for the icon alone */
   label: string | null
 }

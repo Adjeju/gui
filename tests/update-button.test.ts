@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { RESTART_LABEL, updateButton, WORDS_AFTER } from '../src/main/update-button'
+import { DOWNLOAD_LABEL, RESTART_LABEL, updateButton, WORDS_AFTER } from '../src/main/update-button'
 import type { UpdateOffer } from '../src/shared/types'
 
 const HOUR = 60 * 60 * 1000
@@ -82,5 +82,22 @@ describe('a downloaded update', () => {
     expect(button.current()?.label).toBeNull()
     button.resumed()
     expect(button.current()?.label).toBe(RESTART_LABEL)
+  })
+})
+
+describe('a .deb install', () => {
+  test('a newer version always says “New version: download”', () => {
+    const { button, shown, awake } = setup()
+    button.download('1.1.0')
+    expect(shown).toEqual([{ version: '1.1.0', action: 'download', label: DOWNLOAD_LABEL }])
+    button.download('1.1.0')
+    awake(WORDS_AFTER * 2)
+    expect(shown).toHaveLength(1)
+    button.download('1.2.0')
+    expect(button.current()).toEqual({
+      version: '1.2.0',
+      action: 'download',
+      label: DOWNLOAD_LABEL,
+    })
   })
 })

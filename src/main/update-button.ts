@@ -12,6 +12,7 @@ export interface UpdateButtonOptions {
 /** How long a version waits as an icon alone before the button says what it does. */
 export const WORDS_AFTER = 24 * 60 * 60 * 1000
 export const RESTART_LABEL = 'Restart to update'
+export const DOWNLOAD_LABEL = 'New version: download'
 
 /**
  * What the toolbar's update button shows, decided here so every window agrees.
@@ -19,6 +20,7 @@ export const RESTART_LABEL = 'Restart to update'
  * - A downloaded version shows as the icon alone. Once this running Gui has offered the same
  *   version for WORDS_AFTER, by the wall clock, the button says "Restart to update" too. A
  *   newer version starts the day over; so does a relaunch.
+ * - A version a .deb install can't take itself always says "New version: download".
  */
 export function updateButton(options: UpdateButtonOptions) {
   let offer: UpdateOffer | null = null
@@ -35,7 +37,7 @@ export function updateButton(options: UpdateButtonOptions) {
   function words() {
     cancelTimer?.()
     cancelTimer = null
-    if (!offer || offer.label) return
+    if (offer?.action !== 'restart' || offer.label) return
     const left = since + WORDS_AFTER - options.now()
     if (left <= 0) show({ ...offer, label: RESTART_LABEL })
     else cancelTimer = options.setTimer(words, left)
@@ -48,6 +50,14 @@ export function updateButton(options: UpdateButtonOptions) {
       since = options.now()
       show({ version, action: 'restart', label: null })
       words()
+    },
+
+    /** A newer version a .deb install has to download and install itself. */
+    download(version: string) {
+      if (offer?.action === 'download' && offer.version === version) return
+      cancelTimer?.()
+      cancelTimer = null
+      show({ version, action: 'download', label: DOWNLOAD_LABEL })
     },
 
     /** The computer woke: timers don't count sleep, so the day may be up already. */

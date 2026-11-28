@@ -269,13 +269,16 @@ export function Toolbar({ state }: { state: WindowState }) {
 
 /**
  * A new version of Gui: one quiet button restarts into it, as the app menu's Restart to Update
- * does. An icon, with words beside it once main says so
+ * does, or for a .deb opens the download page. An icon, with words beside it once main says so
  * (update-button.ts) and while there's room (`words`). Right after the address bar, so only
  * the bar gives up room for it and no other control moves when it appears.
  */
 function UpdateButton({ offer, words }: { offer: UpdateOffer | null; words: boolean }) {
   if (!offer) return null
-  const label = `Restart to update to ${offer.version}`
+  const label =
+    offer.action === 'download'
+      ? `Download version ${offer.version}`
+      : `Restart to update to ${offer.version}`
   if (offer.label && words) {
     return (
       <Button

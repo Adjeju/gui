@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { app, BrowserWindow, dialog, powerMonitor, autoUpdater as squirrel } from 'electron'
+import { app, BrowserWindow, dialog, net, powerMonitor, autoUpdater as squirrel } from 'electron'
 import type { AppUpdater } from 'electron-updater'
 import { IS_MAC } from '../shared/platform'
 import type { UpdateOffer } from '../shared/types'
@@ -7,6 +7,8 @@ import { signingIn } from './account'
 import { track } from './analytics'
 import { updateFailure } from './analytics-queue'
 import { appEnding } from './crash-reports'
+import { DOWNLOAD_PAGE, debCheck, debPrompts } from './deb-updates'
+import { openExternal } from './desktop-open'
 import { downloading } from './download'
 import { idleInstall, keepsAwakeAlways, stillTried } from './idle-install'
 import { keepAwake } from './keep-awake'
@@ -28,9 +30,11 @@ let updater: Promise<AppUpdater> | null = null
 /**
  * Whether this copy can replace itself with a new version: the Mac app (Squirrel.Mac installs
  * it) and the Linux AppImage (electron-updater swaps the file; the AppImage runtime sets
- * APPIMAGE). A .deb is updated by installing the new one, so it never looks for one.
+ * APPIMAGE). A .deb is updated by installing the new one: it only reads the feed (`isDeb`).
  */
 const updatesItself = IS_MAC || Boolean(process.env.APPIMAGE)
+/** A .deb install: it only reads the feed, and says when there's a newer version to download. */
+const isDeb = process.platform === 'linux' && !updatesItself
 
 /** The downloaded version a restart installs, once there is one. */
 let ready: string | null = null
@@ -175,8 +179,63 @@ function forgetIdleQuit() {
   if (still !== idleQuitFor) setPrefs({ idleQuitFor: still })
 }
 
-/** Restart to Update (the app menu, the window's toolbar): restarts into the downloaded version. */
+/** How long a .deb install waits for its feed before the check counts as failed */
+const FEED_TIMEOUT = 30 * 1000
+
+/** Check for Updates… on a .deb install (deb-updates.ts) */
+const deb = debPrompts({
+  check: () => debSchedule.checkByHand(),
+  dialog: { showMessageBox, showErrorBox: (title, content) => dialog.showErrorBox(title, content) },
+  version: () => app.getVersion(),
+  openDownload: () => void openExternal(DOWNLOAD_PAGE),
+})
+
+/** When a .deb install reads its feed: as often as any other install (update-schedule.ts) */
+const debSchedule = updateSchedule({
+  check: checkDeb,
+  handsOff: false,
+  now: Date.now,
+  setTimer,
+  // Nothing downloads, so no stage can fail.
+  countFailed: () => undefined,
+})
+
+/** One read of the .deb's feed; a newer version shows on the toolbar's button. */
+async function checkDeb() {
+  try {
+    const result = await debCheck({
+      fetchFeed: async (url) => {
+        const response = await net.fetch(url, {
+          // So usegui.com counts this update check as it counts the others (www/worker.js).
+          headers: { 'User-Agent': `Gui/${app.getVersion()}` },
+          cache: 'no-store',
+          signal: AbortSignal.timeout(FEED_TIMEOUT),
+        })
+        if (!response.ok) throw new Error(`The update feed answered ${response.status}.`)
+        return response.text()
+      },
+      version: app.getVersion(),
+      arch: process.arch,
+    })
+    if (result.isUpdateAvailable) button.download(result.updateInfo.version)
+    return result
+  } catch (error) {
+    const reason = error instanceof Error ? error : new Error(String(error))
+    console.error('Update check failed:', reason)
+    deb.failed(reason)
+    throw reason
+  }
+}
+
+/**
+ * The toolbar's update button and the app menu's Restart to Update: restarts into the
+ * downloaded version, or for a .deb opens the download page.
+ */
 export function restartToUpdate() {
+  if (button.current()?.action === 'download') {
+    void openExternal(DOWNLOAD_PAGE)
+    return
+  }
   void prompts.restartToUpdate()
 }
 
@@ -237,12 +296,20 @@ function failed(error: Error) {
 /**
  * Keeps an installed Gui up to date from the feed in electron-builder.yml (`publish`). New
  * versions download in the background; once one is ready Gui offers Restart to Update, quietly
- * in the app menu and the toolbar, and otherwise installs it when the user next quits. Squirrel.Mac only applies an update signed
- * by the same Developer ID, so only official releases check; builds from source never do, and
- * neither does a copy that can't replace itself (`updatesItself`).
+ * in the app menu and the toolbar, and otherwise installs it when the user next quits.
+ * Squirrel.Mac only applies an update signed by the same Developer ID, so only official
+ * releases check; builds from source never do. A .deb install can't replace itself, so it only
+ * reads its feed on the same schedule and offers the download page for a newer version.
  */
 export function startUpdates({ outsideAgentsBusy }: { outsideAgentsBusy: () => boolean }) {
-  if (!officialBuild || !updatesItself) return
+  if (!officialBuild) return
+  if (isDeb) {
+    debSchedule.start()
+    powerMonitor.on('resume', () => debSchedule.resumed())
+    app.on('before-quit', () => debSchedule.stop())
+    return
+  }
+  if (!updatesItself) return
   outsideCall = outsideAgentsBusy
   forgetIdleQuit()
   schedule.start()
@@ -267,11 +334,8 @@ export async function checkForUpdatesByHand() {
     })
     return
   }
-  if (!updatesItself) {
-    await dialog.showMessageBox({
-      message: 'Gui installed from a .deb doesn’t update itself',
-      detail: 'Download the newest version from https://usegui.com/download and install it.',
-    })
+  if (isDeb) {
+    await deb.checkByHand()
     return
   }
   await prompts.checkByHand()
