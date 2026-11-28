@@ -15,6 +15,10 @@ export const releases: Release[] = [
     date: '2026-11-28',
     changes: [
       'When an update’s download fails, Gui tries again after a minute, then after 5 and 15, instead of waiting four hours. It also checks for updates when your computer wakes.',
+      'On a Mac, when an update is ready and Gui has had no window open and nothing running for 15 minutes, Gui quits to install it, so the next time you open Gui it is the new version. It stays open when keep awake is set to the whole time Gui is open, or when tools for outside agents are on.',
+      'The update button says “Restart to update” in words once an update has waited a day.',
+      'A Gui run from outside your Applications folder offers to move itself there, since it can update only from there.',
+      'Gui installed from a .deb says when a new version is out, with a button that opens the download page.',
       'A project that needs a newer Node.js than your computer has runs on Gui’s own, so a new project starts even where Node.js is old.',
       'When a start command ends before your app came up, Gui shows the failed-start card with Fix, instead of only Restart.',
       'If your login shell is slow to answer, Gui reads it again in the background, then finds your agents and tools without a restart.',
