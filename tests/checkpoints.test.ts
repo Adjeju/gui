@@ -785,8 +785,11 @@ describe.skipIf(!gitRuns)('a folder inside the project with a repository of its 
     expect(link).toBe(`160000 commit ${git(lib, 'rev-parse', 'HEAD')}\tvendor/lib`)
     expect(recorded(root, ran.after)).toEqual(['src/app.ts', 'vendor/lib'])
 
-    // The programs do work: git run in that repository itself runs both.
+    // The programs do work: git run in that repository itself runs both. Status asks the
+    // file monitor; hashing the file always runs its filter (status only does when it can't
+    // tell from the file's size and time that it changed).
     git(lib, 'status', '--porcelain')
+    git(lib, 'hash-object', 'x.ts')
     expect(readFileSync(marker, 'utf8')).toContain('fsmonitor.sh')
     expect(readFileSync(marker, 'utf8')).toContain('clean.sh')
   })
