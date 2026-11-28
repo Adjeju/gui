@@ -21,6 +21,7 @@ const sections = [
   ['github', 'GitHub'],
   ['shortcuts', 'Keyboard shortcuts'],
   ['data', 'Your data'],
+  ['linux-keyring', 'Signing in on Linux'],
   ['help', 'Help'],
 ] as const
 
@@ -399,6 +400,21 @@ const shortcuts = [
     <strong>Share usage data</strong> in <strong>Settings&nbsp;→ Account</strong>. The{' '}
     <a href="/privacy">Privacy</a> page has the details.
   </p>
+
+  <h2 id="linux-keyring">Signing in on Linux</h2>
+  <p>
+    Gui keeps your sign-in encrypted in your desktop’s keyring, and never keeps it without one. If
+    Gui says that signing in needs a keyring, set one up:
+  </p>
+  <ul>
+    <li>
+      On GNOME, Cinnamon, XFCE, Hyprland, Sway and most other desktops, install{' '}
+      <code>gnome-keyring</code> and <code>libsecret</code>, and make sure that the keyring starts
+      and unlocks when you log in. KeePassXC also works, with its Secret Service turned on.
+    </li>
+    <li>On KDE Plasma, turn on KWallet in System Settings.</li>
+  </ul>
+  <p>Then quit Gui and open it again. Gui finds the keyring only when it opens.</p>
 
   <h2 id="help">Help</h2>
   <p>

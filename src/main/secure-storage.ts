@@ -1,8 +1,13 @@
+/** The site's help for setting up a keyring on Linux; the sign-in screens show it as a link. */
+export const KEYRING_HELP = 'https://usegui.com/docs#linux-keyring'
+
 /**
  * Why the session can't be kept safely on this machine, or null when it can. On Linux,
  * Electron's `basic_text` store uses a fixed key, so it counts as no store; so does
  * `unknown`, which Electron reports only before the app is ready. `gnome_libsecret` that
  * isn't available means no Secret Service answered: none is running, or it's locked.
+ * Chromium picks the store and reads its key once, when Gui opens, so Gui must be opened
+ * again after a keyring is set up.
  */
 export function secureStorageProblem(
   platform: NodeJS.Platform,
@@ -14,8 +19,8 @@ export function secureStorageProblem(
   const backend = linuxBackend()
   if (available && backend !== 'basic_text' && backend !== 'unknown') return null
   if (backend === 'gnome_libsecret')
-    return 'Signing in needs a keyring, such as GNOME Keyring or KeePassXC, running and unlocked. Start one, then try again.'
-  return 'Signing in needs a keyring, such as GNOME Keyring or KWallet. Set one up, then try again.'
+    return `Signing in needs a keyring, such as GNOME Keyring or KeePassXC, running and unlocked. Start one, then quit Gui and open it again. Help: ${KEYRING_HELP}`
+  return `Signing in needs a keyring: GNOME Keyring with libsecret, or KWallet on KDE. Set one up, then quit Gui and open it again. Help: ${KEYRING_HELP}`
 }
 
 /**

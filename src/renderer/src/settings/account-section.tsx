@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { AccountProfile } from '../../../shared/account'
 import { SYSTEM_NAME } from '../../../shared/platform'
 import type { SettingsState } from '../../../shared/types'
+import { SignInError } from '../app/sign-in'
 import { gui } from '../lib/api'
 import { readableError } from '../lib/errors'
 import { InlineError } from '../lib/field'
@@ -291,7 +292,7 @@ function SignedOut({ expired }: { expired: boolean }) {
           </div>
         </>
       )}
-      {error && <InlineError>{error}</InlineError>}
+      {error && <SignInError message={error} />}
     </IdentityCard>
   )
 }

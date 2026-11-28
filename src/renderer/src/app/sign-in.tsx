@@ -7,6 +7,30 @@ import { Button, Spinner } from '../lib/ui'
 
 const CANCELLED = 'Sign-in was cancelled.'
 
+/** A usegui.com help page that a sign-in error ends with (secure-storage.ts `KEYRING_HELP`). */
+const HELP = /(https:\/\/usegui\.com\/\S*[^\s.,])/
+
+/** Why sign-in didn't start or finish, with the help page it names as a link. */
+export function SignInError({ message }: { message: string }) {
+  const [before, help, after] = message.split(HELP)
+  return (
+    <InlineError>
+      {before}
+      {help && (
+        <a
+          className="font-medium underline underline-offset-2"
+          href={help}
+          target="_blank"
+          rel="noreferrer"
+        >
+          {help.replace('https://', '')}
+        </a>
+      )}
+      {after}
+    </InlineError>
+  )
+}
+
 /**
  * The start screen until there's a Gui account. Signing in happens in the browser, on WorkOS
  * AuthKit (Google, GitHub, or email); once it's done, main tells every window and this
@@ -59,7 +83,7 @@ export function SignIn() {
         </Button>
       )}
 
-      {error && <InlineError>{error}</InlineError>}
+      {error && <SignInError message={error} />}
 
       <div className="pt-4">
         <p className="text-pretty text-small text-subtle">

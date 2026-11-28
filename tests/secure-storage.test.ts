@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { linuxPasswordStore, secureStorageProblem } from '../src/main/secure-storage'
+import { KEYRING_HELP, linuxPasswordStore, secureStorageProblem } from '../src/main/secure-storage'
 
 const backend = (name: string) => () => name
 
@@ -22,6 +22,19 @@ describe('secureStorageProblem', () => {
     const problem = secureStorageProblem('linux', false, backend('gnome_libsecret'))
     expect(problem).toContain('running and unlocked')
     expect(problem).toContain('KeePassXC')
+  })
+
+  test('Linux says what to install, to open Gui again, and where the help is', () => {
+    for (const problem of [
+      secureStorageProblem('linux', false, backend('gnome_libsecret')),
+      secureStorageProblem('linux', true, backend('basic_text')),
+    ]) {
+      expect(problem).toContain('GNOME Keyring')
+      expect(problem).toContain('quit Gui and open it again')
+      expect(problem).toEndWith(`Help: ${KEYRING_HELP}`)
+    }
+    expect(secureStorageProblem('linux', true, backend('basic_text'))).toContain('KWallet on KDE')
+    expect(secureStorageProblem('darwin', false, backend('unknown'))).not.toContain(KEYRING_HELP)
   })
 
   test('Linux accepts a real keyring', () => {
