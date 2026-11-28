@@ -22,6 +22,8 @@ export const releases: Release[] = [
       'Gui uses your own Claude Code from 2.1.296 and Codex from 0.164.0, instead of only the exact version it bundles. When yours is older, Gui shows both versions and both ways forward: update yours, or let Gui install its own copy.',
       'When a message fails because the agent has no model to use, its connection dropped, or you declined what it asked, the chat says so plainly.',
       'On Linux, the files on a GitHub Release have no version in their name, so an AppImage downloaded there keeps its name when it updates.',
+      'On Linux without a keyring, the sign-in screen says what to install and links to a short help section.',
+      'Usage data says how a Gui sign-in ended: done, cancelled, expired, failed or no keyring. It contains nothing about your account.',
       'A page in the preview opens a browser tab only right after you click or press a key in it.',
       'Checkpoints never run a program named in the config of a repository inside your project.',
       'New Website and Dashboard projects start from a plain, minimal page in the style of usegui.com: one light typeface, near-black on off-white, hairline rules, in light and dark. The old starters had a purple accent, pill buttons and cards.',
