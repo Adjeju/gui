@@ -78,6 +78,11 @@ import TextPage from '../components/TextPage.astro'
     </li>
     <li>Gui updates. The event contains the old version and the new version.</li>
     <li>
+      You sign in to Gui, or the sign-in does not finish. The event contains the result from a
+      fixed list: done, cancelled, expired, failed, or no keyring. It does not contain your
+      account.
+    </li>
+    <li>
       Gui finds an update but cannot download it or install it. The event contains which step
       failed and the reason from a fixed list: no connection, the connection stopped, the server
       was too slow, a server error, the file did not match, the signature did not match, the disk

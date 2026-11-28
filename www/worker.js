@@ -478,6 +478,8 @@ const UPDATE_FAILURES = [
 ]
 /** Why an installed agent couldn't be used (the app's analytics-queue.ts `AGENT_UNAVAILABLE`) */
 const AGENT_UNAVAILABLE = ['signed_out', 'too_old', 'agent_quit', 'offline', 'timeout', 'error']
+/** How a Gui sign-in ended (the app's analytics-queue.ts `SIGN_IN_RESULTS`) */
+const SIGN_IN_RESULTS = ['done', 'cancelled', 'expired', 'failed', 'no_keyring']
 /** @type {Record<string, Record<string, RegExp | string[]>>} */
 const EVENTS = {
   app_opened: { version: VERSION, os: NAME, osVersion: VERSION, arch: NAME },
@@ -503,6 +505,7 @@ const EVENTS = {
   },
   update_installed: { from: VERSION, to: VERSION },
   update_failed: { stage: ['download', 'install'], reason: UPDATE_FAILURES },
+  signed_in: { result: SIGN_IN_RESULTS },
 }
 /** A batch is a few kilobytes; much more isn't one. */
 const MAX_USAGE_BYTES = 64_000

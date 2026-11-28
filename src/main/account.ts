@@ -11,6 +11,8 @@ import {
   type AccountState,
   invalidatesAccountSession,
 } from '../shared/account'
+import { track } from './analytics'
+import type { SignInResult } from './analytics-queue'
 import { openExternal } from './desktop-open'
 import { officialBuild } from './official-build'
 import { secureStorageProblem } from './secure-storage'
@@ -196,6 +198,14 @@ let current: Attempt | null = null
 let starting: Promise<Attempt> | null = null
 
 export const CANCELLED = 'Sign-in was cancelled.'
+const EXPIRED = 'Sign-in expired. Try again.'
+
+/** How a Gui sign-in ended, for usage data (analytics-queue.ts `SIGN_IN_RESULTS`). */
+function signInResult(error?: Error): SignInResult {
+  if (!error) return 'done'
+  if (error.message === CANCELLED) return 'cancelled'
+  return error.message === EXPIRED ? 'expired' : 'failed'
+}
 
 function listen(server: Server) {
   return new Promise<number>((resolve, reject) => {
@@ -258,7 +268,10 @@ async function begin(link: boolean): Promise<Attempt> {
   const problem = secureStorageProblem(process.platform, safeStorage.isEncryptionAvailable(), () =>
     safeStorage.getSelectedStorageBackend(),
   )
-  if (problem) throw new Error(problem)
+  if (problem) {
+    if (!link) track('signed_in', { result: 'no_keyring' })
+    throw new Error(problem)
+  }
   starting = (async () => {
     const server = createServer()
     try {
@@ -279,11 +292,15 @@ async function begin(link: boolean): Promise<Attempt> {
       done.catch(() => undefined)
       const attempt: Attempt = { token: result.attempt, id: result.id, link, server, done, settle }
       const expiry = setTimeout(
-        () => attempt.settle(new Error('Sign-in expired. Try again.')),
+        () => attempt.settle(new Error(EXPIRED)),
         Math.max(0, result.expiresAt - Date.now()),
       )
+      // Only the first settle finds it current: a late callback or cancel isn't counted again.
       attempt.settle = (error) => {
-        if (current === attempt) current = null
+        if (current === attempt) {
+          current = null
+          if (!link) track('signed_in', { result: signInResult(error) })
+        }
         clearTimeout(expiry)
         server.close()
         settle(error)
@@ -293,6 +310,7 @@ async function begin(link: boolean): Promise<Attempt> {
       return attempt
     } catch (error) {
       server.close()
+      if (!link) track('signed_in', { result: 'failed' })
       throw error
     }
   })()

@@ -4,6 +4,7 @@ import {
   AGENT_FAILURES,
   AGENT_UNAVAILABLE,
   FRAMEWORKS,
+  SIGN_IN_RESULTS,
   TURN_STAGES,
   UPDATE_FAILURES,
 } from '../src/main/analytics-queue.ts'
@@ -1043,6 +1044,24 @@ test("every reason an agent was unavailable is on the site's list, with whether 
   expect(response.status).toBe(204)
   const kept = (await sent()).map((e) => [e.properties.reason, e.properties.current])
   expect(kept).toEqual(events.map((e) => [e.props.reason, e.props.current]))
+})
+
+test("every sign-in result is on the site's list, and nothing else is kept", async () => {
+  posthog()
+  env.POSTHOG_KEY = 'phc_test'
+  const response = await sendUsage({
+    installId: INSTALL,
+    events: [
+      ...SIGN_IN_RESULTS.map((result) => ({ event: 'signed_in', props: { result } })),
+      { event: 'signed_in', props: { result: 'Sign-in expired. Try again.', email: 'a@b.c' } },
+    ],
+  })
+  expect(response.status).toBe(204)
+  const kept = (await sent()).map((e) => {
+    const { $ip, $geoip_disable, $process_person_profile, country, ...rest } = e.properties
+    return rest
+  })
+  expect(kept).toEqual([...SIGN_IN_RESULTS.map((result) => ({ result })), {}])
 })
 
 test('agent_unavailable from an older Gui, without current, is still kept', async () => {

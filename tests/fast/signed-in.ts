@@ -1,0 +1,165 @@
+import { afterAll, beforeEach, expect, mock, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+
+// Isolated process, run by tests/signed-in.test.ts with `bun test`: account.ts's Electron,
+// browser, usage data and account service are stand-ins here, and a run keeps the first
+// stand-ins it loads. Nothing leaves the machine: the service is a fake `fetch`, and the
+// browser coming back is a request to Gui's own loopback port.
+//
+// `signed_in` is sent once each time a Gui sign-in the user started ends, and never for
+// connecting GitHub or for using the saved session.
+
+const userData = mkdtempSync(join(tmpdir(), 'gui-signed-in-'))
+const tracked: { event: string; props: unknown }[] = []
+const opened: string[] = []
+let encryption = true
+
+mock.module('electron', () => ({
+  app: { isPackaged: false, getPath: () => userData },
+  safeStorage: {
+    isEncryptionAvailable: () => encryption,
+    getSelectedStorageBackend: () => 'unknown',
+    encryptString: (value: string) => Buffer.from(`sealed:${value}`),
+    decryptString: (value: Buffer) => value.toString().replace(/^sealed:/, ''),
+  },
+}))
+mock.module('../../src/main/analytics', () => ({
+  track: (event: string, props: unknown) => tracked.push({ event, props }),
+}))
+mock.module('../../src/main/desktop-open', () => ({
+  openExternal: async (url: string) => {
+    opened.push(url)
+  },
+}))
+mock.module('../../src/main/official-build', () => ({ officialBuild: false }))
+
+const SERVICE = 'http://127.0.0.1:9'
+process.env.GUI_ACCOUNTS_URL = SERVICE
+
+/** How the fake service answers: per path, a status and body. */
+let answers: Record<string, () => { status: number; body: unknown }> = {}
+/** The loopback port Gui asked the service to send the browser back to */
+let port = 0
+/** How long the next attempt lasts */
+let lasts = 60_000
+const realFetch = globalThis.fetch
+globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  const url = new URL(String(input))
+  if (url.origin !== SERVICE) return realFetch(input, init)
+  const body = init?.body ? JSON.parse(String(init.body)) : {}
+  if (url.pathname === '/auth/start') port = body.port
+  const answer = answers[url.pathname]?.() ?? { status: 404, body: { error: 'Not found' } }
+  return new Response(JSON.stringify(answer.body), { status: answer.status })
+}) as typeof fetch
+
+const account = await import('../../src/main/account')
+
+/** The browser comes back to Gui's loopback port with a code. */
+const comeBack = () => realFetch(`http://127.0.0.1:${port}/callback?code=one-time`)
+const results = () =>
+  tracked.map(({ event, props }) => {
+    expect(event).toBe('signed_in')
+    return (props as { result: string }).result
+  })
+
+beforeEach(async () => {
+  await account.cancelSignIn()
+  rmSync(join(userData, 'github-session'), { force: true })
+  tracked.length = 0
+  opened.length = 0
+  encryption = true
+  lasts = 60_000
+  answers = {
+    '/auth/start': () => ({
+      status: 200,
+      body: { attempt: 'attempt-token', id: 'attempt-id', expiresAt: Date.now() + lasts },
+    }),
+    '/auth/token': () => ({ status: 200, body: { session: 'session-token' } }),
+    '/auth/cancel': () => ({ status: 200, body: {} }),
+    '/account': () => ({ status: 200, body: { account: { id: 'a', email: 'a@b.c' } } }),
+  }
+})
+
+afterAll(() => rmSync(userData, { recursive: true, force: true }))
+
+test('signing in sends done once, even when the browser is opened again', async () => {
+  const first = account.signIn()
+  await sleep(5)
+  const again = account.signIn()
+  await sleep(5)
+  expect(opened).toHaveLength(2)
+  expect((await comeBack()).status).toBe(200)
+  await Promise.all([first, again])
+  expect(results()).toEqual(['done'])
+  expect(account.accountState().signedIn).toBe(true)
+})
+
+test('Cancel sends cancelled once; a second Cancel and a late callback send nothing', async () => {
+  const signing = account.signIn().catch((error: Error) => error.message)
+  await sleep(5)
+  await account.cancelSignIn()
+  expect(await signing).toBe(account.CANCELLED)
+  await account.cancelSignIn()
+  expect((await comeBack().catch(() => null))?.status ?? 'closed').not.toBe(200)
+  expect(results()).toEqual(['cancelled'])
+})
+
+test('no answer before the attempt runs out sends expired once', async () => {
+  lasts = 30
+  const signing = account.signIn().catch((error: Error) => error.message)
+  expect(await signing).toBe('Sign-in expired. Try again.')
+  await account.cancelSignIn()
+  expect(results()).toEqual(['expired'])
+})
+
+test('the service refusing to start sends failed', async () => {
+  answers['/auth/start'] = () => ({ status: 503, body: { error: 'Down for a moment.' } })
+  await expect(account.signIn()).rejects.toThrow('Down for a moment.')
+  expect(results()).toEqual(['failed'])
+})
+
+test('the code exchange failing sends failed once', async () => {
+  answers['/auth/token'] = () => ({ status: 401, body: { error: 'Sign-in did not finish.' } })
+  const signing = account.signIn().catch((error: Error) => error.message)
+  await sleep(5)
+  expect((await comeBack()).status).toBe(400)
+  expect(await signing).toBe('Sign-in did not finish.')
+  expect(results()).toEqual(['failed'])
+  expect(account.accountState().signedIn).toBe(false)
+})
+
+test('no keyring sends no_keyring, before the browser opens', async () => {
+  encryption = false
+  await expect(account.signIn()).rejects.toThrow()
+  expect(opened).toEqual([])
+  expect(results()).toEqual(['no_keyring'])
+})
+
+test('connecting GitHub and using the saved session send nothing', async () => {
+  const signing = account.signIn()
+  await sleep(5)
+  await comeBack()
+  await signing
+  tracked.length = 0
+
+  answers['/auth/token'] = () => ({ status: 200, body: { session: null } })
+  const linking = account.connectGitHub()
+  await sleep(5)
+  expect((await comeBack()).status).toBe(200)
+  await linking
+  const cancelled = account.connectGitHub().catch((error: Error) => error.message)
+  await sleep(5)
+  await account.cancelSignIn()
+  expect(await cancelled).toBe(account.CANCELLED)
+  answers['/auth/start'] = () => ({ status: 503, body: { error: 'Down for a moment.' } })
+  await expect(account.connectGitHub()).rejects.toThrow()
+  encryption = false
+  await expect(account.connectGitHub()).rejects.toThrow()
+  encryption = true
+
+  expect(await account.getAccount()).toMatchObject({ id: 'a' })
+  expect(tracked).toEqual([])
+})

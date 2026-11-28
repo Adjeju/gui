@@ -107,6 +107,15 @@ export const UPDATE_FAILURES = [
 ] as const
 export type UpdateFailure = (typeof UPDATE_FAILURES)[number]
 
+/**
+ * How a Gui sign-in the user started ended (account.ts `begin`): signed in; cancelled in Gui;
+ * no answer from the browser before the attempt ran out (the tab closed, sign-in refused on
+ * the provider's page, or left open); the service or the loopback port failed, or the code
+ * exchange did; or no keyring (on a Mac, no Keychain) to keep the session in.
+ */
+export const SIGN_IN_RESULTS = ['done', 'cancelled', 'expired', 'failed', 'no_keyring'] as const
+export type SignInResult = (typeof SIGN_IN_RESULTS)[number]
+
 /** Who decides what the agent may do without asking: Gui's Ask or Auto, or the agent's own settings. */
 export type TurnMode = 'ask' | 'auto' | 'own'
 
@@ -150,6 +159,8 @@ export interface UsageEvents {
   update_installed: { from: string; to: string }
   /** A new version was found but didn't download, or Squirrel.Mac couldn't install it, and why */
   update_failed: { stage: 'download' | 'install'; reason: UpdateFailure }
+  /** A Gui sign-in the user started ended, and how; never GitHub linking */
+  signed_in: { result: SignInResult }
 }
 export type UsageEventName = keyof UsageEvents
 export type UsageProps<E extends UsageEventName> = UsageEvents[E] extends undefined
