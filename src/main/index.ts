@@ -131,6 +131,7 @@ import { nodeRuntime } from './node-runtime'
 import {
   copyOutsideSetup,
   newOutsideToken,
+  outsideAgentsBusy,
   setOutsideAgents,
   startOutsideAgents,
   stopOutsideAgents,
@@ -2359,7 +2360,7 @@ if (!app.requestSingleInstanceLock()) {
     afterFirstWindow(win.win, () => {
       // Then every other enabled agent, for the picker's search (see AGENT_SWEEP).
       if (AGENT_SWEEP) void launchChecks.then(() => agentHealth.checkInBackground())
-      startUpdates()
+      startUpdates({ outsideAgentsBusy })
       startAnalytics()
       preloadMcpSdk()
     })

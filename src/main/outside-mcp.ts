@@ -359,6 +359,8 @@ export interface OutsideServerOptions {
 
 export interface RunningOutsideServer {
   close(): void
+  /** Whether a call is still being answered */
+  busy(): boolean
 }
 
 const SIGN_IN = 'Sign in to Gui to use its tools.'
@@ -372,7 +374,11 @@ export async function startOutsideMcpServer(
 ): Promise<RunningOutsideServer> {
   const { port } = options
   const allowedHosts = [`127.0.0.1:${port}`, `localhost:${port}`]
+  /** Calls not yet answered */
+  let answering = 0
   const http: Server = createServer((req, res) => {
+    answering++
+    res.once('close', () => answering--)
     if (req.url !== OUTSIDE_MCP_PATH) {
       res.writeHead(404).end()
       return
@@ -409,5 +415,6 @@ export async function startOutsideMcpServer(
       http.close()
       http.closeAllConnections()
     },
+    busy: () => answering > 0,
   }
 }

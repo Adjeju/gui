@@ -73,6 +73,11 @@ export interface Prefs {
   commitAfterTurn: string[]
   /** A system notification when a card waits on the user away from its chat (waiting-notice.ts) */
   notifyWhenWaiting: boolean
+  /**
+   * The version Gui last quit to install while nobody was using it (updates.ts). A Gui that
+   * isn't on it doesn't quit for it again; cleared once it no longer applies.
+   */
+  idleQuitFor: string | null
 }
 
 const DEFAULTS: Prefs = {
@@ -100,6 +105,7 @@ const DEFAULTS: Prefs = {
   canvasFolder: null,
   commitAfterTurn: [],
   notifyWhenWaiting: true,
+  idleQuitFor: null,
 }
 /** More guides than anyone draws; keeps a damaged file from making thousands of views. */
 export const MAX_GUIDES = 50
@@ -239,6 +245,7 @@ export function getPrefs(): Prefs {
         typeof parsed.notifyWhenWaiting === 'boolean'
           ? parsed.notifyWhenWaiting
           : DEFAULTS.notifyWhenWaiting,
+      idleQuitFor: typeof parsed.idleQuitFor === 'string' ? parsed.idleQuitFor : null,
     }
   } catch (error) {
     // A damaged file would otherwise be replaced by defaults on the next save, losing (among

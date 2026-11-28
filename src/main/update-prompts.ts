@@ -58,6 +58,17 @@ export function updatePrompts(options: UpdatePromptsOptions) {
   let installError: Error | null = null
   /** The restart the user chose, until Gui quits or says it couldn't */
   let restarting: { version: string } | null = null
+  /** Message boxes open */
+  let open = 0
+
+  async function show(box: Parameters<UpdatePromptsOptions['dialog']['showMessageBox']>[0]) {
+    open++
+    try {
+      return await dialog.showMessageBox(box)
+    } finally {
+      open--
+    }
+  }
 
   async function restart(version: string) {
     const attempt = { version }
@@ -81,13 +92,21 @@ export function updatePrompts(options: UpdatePromptsOptions) {
     const { version } = restarting
     restarting = null
     const todo = `You’re still using version ${options.version()}. To get version ${version}, download it from https://usegui.com/download.`
-    await dialog.showMessageBox({
+    await show({
       message: `Gui couldn’t restart to install version ${version}`,
       detail: reason ? `${todo}\n\n${reason.message}` : todo,
     })
   }
 
   return {
+    /**
+     * Check for Updates… is checking, one of these dialogs is open, or a restart the user
+     * chose is under way: Gui mustn't quit on its own meanwhile.
+     */
+    busy() {
+      return checkingByHand || open > 0 || restarting !== null
+    },
+
     /** electron-updater has this version's file. It says so again on every later check. */
     downloaded(version: string) {
       // Squirrel.Mac is handed the file again each time.
@@ -101,7 +120,7 @@ export function updatePrompts(options: UpdatePromptsOptions) {
     async restartToUpdate() {
       if (!ready) return
       if (!options.inApplications()) {
-        await dialog.showMessageBox({
+        await show({
           message: `Gui ${ready} is ready`,
           detail: NOT_IN_APPLICATIONS,
         })
@@ -139,7 +158,7 @@ export function updatePrompts(options: UpdatePromptsOptions) {
       if (downloading) {
         // Handing the offered version to Squirrel.Mac: Restart to Update is already there.
         if (downloading === ready) return
-        await dialog.showMessageBox({
+        await show({
           message: `Gui is downloading version ${downloading}`,
           detail: 'You can restart to update once it’s ready.',
         })
@@ -151,7 +170,7 @@ export function updatePrompts(options: UpdatePromptsOptions) {
       if (!checkingByHand) return
       checkingByHand = false
       if (!result?.isUpdateAvailable) {
-        await dialog.showMessageBox({
+        await show({
           message: 'Gui is up to date',
           detail: `You have the latest version, ${options.version()}.`,
         })

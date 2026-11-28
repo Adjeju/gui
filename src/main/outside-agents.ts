@@ -131,6 +131,11 @@ export function outsideAgentsState(): OutsideAgentsState {
   return { on: getPrefs().outsideAgents, port: port(), error }
 }
 
+/** Whether an agent outside Gui is in the middle of a call. */
+export function outsideAgentsBusy() {
+  return server?.busy() ?? false
+}
+
 /** At quit. */
 export function stopOutsideAgents() {
   server?.close()

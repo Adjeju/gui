@@ -15,6 +15,11 @@ export function retireProject(root: string | null, completion: Promise<void>) {
   return pending
 }
 
+/** Whether a closed project is still saving its chat and letting go of what it held. */
+export function projectsClosing() {
+  return retiring.size > 0
+}
+
 export function waitForRetiredProject(root: string) {
   return retiring.get(resolve(root)) ?? Promise.resolve()
 }

@@ -285,3 +285,25 @@ describe('outside the Applications folder', () => {
     expect(state.quits).toBe(0)
   })
 })
+
+describe('busy, so Gui doesn’t quit on its own', () => {
+  test('while Check for Updates… checks and while its dialog is open', async () => {
+    const { prompts, state } = setup()
+    state.found = { isUpdateAvailable: false, updateInfo: { version: '1.0.0' } }
+    expect(prompts.busy()).toBe(false)
+    const checking = prompts.checkByHand()
+    expect(prompts.busy()).toBe(true)
+    await checking
+    expect(prompts.busy()).toBe(false)
+  })
+
+  test('while a restart the user chose is under way, until it says it couldn’t', async () => {
+    const { prompts, waits } = setup()
+    prompts.downloaded('1.1.0')
+    await prompts.restartToUpdate()
+    expect(prompts.busy()).toBe(true)
+    waits[0]()
+    await Promise.resolve()
+    expect(prompts.busy()).toBe(false)
+  })
+})

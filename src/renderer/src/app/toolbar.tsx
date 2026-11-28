@@ -15,6 +15,7 @@ import {
   isViewport,
   type PreviewState,
   type ToolbarMenuItem,
+  type UpdateOffer,
   VIEWPORTS,
   type Viewport,
   viewportSpec,
@@ -100,7 +101,8 @@ const BOARD_GAP_MIN = 8
 
 /**
  * The order the project toolbar makes room in (toolbar-fit.ts): the viewport, Rulers and
- * Screenshot go into the "…" menu, then the project button drops the branch, then the
+ * Screenshot go into the "…" menu, then the update button drops its words, then the project
+ * button drops the branch, then the
  * project's name, then Select. Back, Forward and Reload are the address field's own; Record and the chat
  * button always stay. Shortcuts are in the tooltips, never shown as keys here.
  */
@@ -108,6 +110,7 @@ const PROJECT_STEPS: FitStep[] = [
   { tool: 'viewport', to: 'hidden' },
   { tool: 'rulers', to: 'hidden' },
   { tool: 'screenshot', to: 'hidden' },
+  { tool: 'update', to: 'compact' },
   { tool: 'branch', to: 'compact' },
   { tool: 'project', to: 'compact' },
   { tool: 'select', to: 'hidden' },
@@ -219,7 +222,7 @@ export function Toolbar({ state }: { state: WindowState }) {
       {project ? (
         <>
           <AddressBar state={state} />
-          <UpdateButton version={state.updateReady} />
+          <UpdateButton offer={state.update} words={fit('update') !== 'compact'} />
 
           {shown('viewport') && (
             <ViewportButton
@@ -254,9 +257,9 @@ export function Toolbar({ state }: { state: WindowState }) {
           <ChatButton visible={state.chatVisible} />
         </>
       ) : (
-        state.updateReady && (
+        state.update && (
           <div className="ml-auto flex">
-            <UpdateButton version={state.updateReady} />
+            <UpdateButton offer={state.update} words />
           </div>
         )
       )}
@@ -265,15 +268,30 @@ export function Toolbar({ state }: { state: WindowState }) {
 }
 
 /**
- * A new version of Gui is downloaded: one quiet button restarts into it, as the app menu's
- * Restart to Update does. Right after the address bar, so only the bar gives up room for it
- * and no other control moves when it appears.
+ * A new version of Gui: one quiet button restarts into it, as the app menu's Restart to Update
+ * does. An icon, with words beside it once main says so
+ * (update-button.ts) and while there's room (`words`). Right after the address bar, so only
+ * the bar gives up room for it and no other control moves when it appears.
  */
-function UpdateButton({ version }: { version: string | null }) {
-  if (!version) return null
+function UpdateButton({ offer, words }: { offer: UpdateOffer | null; words: boolean }) {
+  if (!offer) return null
+  const label = `Restart to update to ${offer.version}`
+  if (offer.label && words) {
+    return (
+      <Button
+        variant="ghost"
+        icon={ArrowDownCircle}
+        title={label}
+        onClick={() => gui.restartToUpdate()}
+        className={cn(HIT_AREA, 'shrink-0 text-accent-text')}
+      >
+        {offer.label}
+      </Button>
+    )
+  }
   return (
     <IconButton
-      label={`Restart to update to ${version}`}
+      label={label}
       icon={ArrowDownCircle}
       onClick={() => gui.restartToUpdate()}
       className={cn(HIT_AREA, 'text-accent-text')}

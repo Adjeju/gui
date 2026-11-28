@@ -107,6 +107,32 @@ export function scrubInheritedEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return next
 }
 
+/** Children still running, which a restart would end; a child Gui stops waiting for (`unref`) leaves. */
+const running = new Set<object>()
+
+/** How many processes Gui started are still running (see `running`). */
+export function runningChildren() {
+  return running.size
+}
+
+/**
+ * Counts `child` as running until it exits, or until Gui lets it go with `unref`. One that
+ * never started (no pid) isn't counted. No 'error' listener: that would hide the error from
+ * a caller that has none.
+ */
+function track(child: ChildProcess): ChildProcess {
+  if (child.pid === undefined) return child
+  running.add(child)
+  const done = () => running.delete(child)
+  child.once('exit', done)
+  const unref = child.unref.bind(child)
+  child.unref = () => {
+    done()
+    unref()
+  }
+  return child
+}
+
 export interface SpawnProcessOptions extends SpawnOptions {
   extra?: Record<string, string | undefined>
   browser?: 'none' | false
@@ -122,10 +148,12 @@ export function spawnProcess(
   options: SpawnProcessOptions = {},
 ): ChildProcess {
   const { extra = {}, browser, env, ...rest } = options
-  return nodeSpawn(command, args, {
-    ...rest,
-    env: childEnv(env ?? process.env, extra, { browser }),
-  })
+  return track(
+    nodeSpawn(command, args, {
+      ...rest,
+      env: childEnv(env ?? process.env, extra, { browser }),
+    }),
+  )
 }
 
 export interface SpawnPtyOptions extends IPtyForkOptions {
@@ -136,14 +164,16 @@ export interface SpawnPtyOptions extends IPtyForkOptions {
 /** Starts `file` on a fresh PTY (terminals, dev servers) with the same env scrub as spawn. */
 export function spawnPty(file: string, args: string[], options: SpawnPtyOptions): IPty {
   const { extra = {}, browser, env, ...rest } = options
-  return nodeSpawnPty(file, args, {
+  const pty = nodeSpawnPty(file, args, {
     ...rest,
     env: childEnv(env ?? process.env, extra, { browser }),
   })
+  running.add(pty)
+  pty.onExit(() => running.delete(pty))
+  return pty
 }
 
-/** One-shot `execFile`, with the same env scrub as spawn when `env` is omitted or passed. */
-export const execFile: typeof nodeExecFile = ((
+const scrubbedExecFile: typeof nodeExecFile = ((
   file: string,
   argsOrOptionsOrCallback?: unknown,
   optionsOrCallback?: unknown,
@@ -169,6 +199,10 @@ export const execFile: typeof nodeExecFile = ((
     optionsOrCallback as never,
   )
 }) as typeof nodeExecFile
+
+/** One-shot `execFile`, with the same env scrub as spawn when `env` is omitted or passed. */
+export const execFile: typeof nodeExecFile = ((...args: unknown[]) =>
+  track((scrubbedExecFile as (...rest: unknown[]) => ChildProcess)(...args))) as typeof nodeExecFile
 
 export const execFileSync: typeof nodeExecFileSync = ((
   file: string,
@@ -202,6 +236,11 @@ function withEnv<T extends { env?: NodeJS.ProcessEnv }>(options: T): T {
 
 /** Agent process groups sent SIGTERM and not yet past their SIGKILL grace period. */
 const liveGroups = new Set<number>()
+
+/** Whether an agent's processes are still being stopped. */
+export function stoppingAgents() {
+  return liveGroups.size > 0
+}
 
 export function registerLiveGroup(pid: number) {
   liveGroups.add(pid)

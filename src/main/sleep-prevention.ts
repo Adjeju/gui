@@ -21,6 +21,11 @@ export class SleepPrevention {
     this.sync()
   }
 
+  /** Whether anything is working (`setWorking`), whatever the mode. */
+  get busy() {
+    return this.working.size > 0
+  }
+
   dispose() {
     this.disposed = true
     this.working.clear()

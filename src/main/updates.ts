@@ -1,10 +1,21 @@
 import { EventEmitter } from 'node:events'
-import { app, dialog, powerMonitor, autoUpdater as squirrel } from 'electron'
+import { app, BrowserWindow, dialog, powerMonitor, autoUpdater as squirrel } from 'electron'
 import type { AppUpdater } from 'electron-updater'
 import { IS_MAC } from '../shared/platform'
+import type { UpdateOffer } from '../shared/types'
+import { signingIn } from './account'
 import { track } from './analytics'
 import { updateFailure } from './analytics-queue'
+import { appEnding } from './crash-reports'
+import { downloading } from './download'
+import { idleInstall, keepsAwakeAlways, stillTried } from './idle-install'
+import { keepAwake } from './keep-awake'
 import { officialBuild } from './official-build'
+import { getPrefs, setPrefs } from './prefs'
+import { runningChildren, stoppingAgents } from './process'
+import { endingProcesses } from './process-groups'
+import { projectsClosing } from './project-handoff'
+import { updateButton } from './update-button'
 import { updatePrompts } from './update-prompts'
 import { updateSchedule } from './update-schedule'
 
@@ -20,24 +31,37 @@ let updater: Promise<AppUpdater> | null = null
  */
 const updatesItself = IS_MAC || Boolean(process.env.APPIMAGE)
 
-/** The downloaded version a restart installs, once there is one; 'change' when it's offered. */
+/** The downloaded version a restart installs, once there is one. */
 let ready: string | null = null
-export const updateOffer = new EventEmitter<{ change: [version: string] }>()
+/** What the toolbar's update button shows; 'change' when that changes. */
+export const updateOffer = new EventEmitter<{ change: [offer: UpdateOffer] }>()
 
 /** The version Restart to Update installs, or null with none downloaded. */
 export const readyUpdate = () => ready
+
+/** Runs `run` after `ms` without keeping a quitting Gui alive; the result cancels it. */
+function setTimer(run: () => void, ms: number) {
+  const timer = setTimeout(run, ms)
+  timer.unref()
+  return () => clearTimeout(timer)
+}
+
+/** The toolbar's update button, the same in every window (update-button.ts) */
+const button = updateButton({
+  now: Date.now,
+  setTimer,
+  change: (offer) => updateOffer.emit('change', offer),
+})
+
+/** What the toolbar's update button shows; null with nothing to offer. */
+export const currentOffer = () => button.current()
 
 /** When Gui checks, and the failures usage data counts (see update-schedule.ts) */
 const schedule = updateSchedule({
   check,
   handsOff: IS_MAC,
   now: Date.now,
-  setTimer: (run, ms) => {
-    const timer = setTimeout(run, ms)
-    // Must not hold a quitting Gui open.
-    timer.unref()
-    return () => clearTimeout(timer)
-  },
+  setTimer,
   // Why, as a name from a fixed list; never the error itself.
   countFailed: (stage, error) => track('update_failed', { stage, reason: updateFailure(error) }),
 })
@@ -55,9 +79,78 @@ const prompts = updatePrompts({
   afterRestartWait: (run) => void setTimeout(run, RESTART_WAIT).unref(),
   offer: (version) => {
     ready = version
-    updateOffer.emit('change', version)
+    button.restart(version)
   },
 })
+
+/** Gui is the active app. macOS says when that changes (never what it is), from launch on. */
+let frontmost = false
+/** An agent outside Gui is in the middle of a call (outside-agents.ts, given to `startUpdates`) */
+let outsideCall = () => false
+
+/** Quits into a ready update while nobody is using Gui (idle-install.ts); Macs only. */
+const idle = idleInstall({
+  windowOpen: () => BrowserWindow.getAllWindows().some((win) => !win.isDestroyed()),
+  frontmost: () => frontmost,
+  busy: {
+    agentWorking: () => keepAwake.busy,
+    processes: () => runningChildren() > 0,
+    stopping: () => endingProcesses() || stoppingAgents(),
+    projectsClosing,
+    downloading,
+    signingIn,
+    outsideCall: () => outsideCall(),
+    // A check, its dialog, a restart the user chose, or a download still on its way to Squirrel.Mac
+    updatePrompt: () => prompts.busy() || schedule.downloading() !== null,
+    quitting: appEnding,
+    keepAwakeAlways: () => keepsAwakeAlways(getPrefs().keepAwakeMode),
+    outsideTools: () => getPrefs().outsideAgents,
+  },
+  quit: quitWhileIdle,
+  setTimer,
+  tried: () => getPrefs().idleQuitFor,
+})
+
+if (IS_MAC) {
+  // Registered as Gui loads, before it has finished launching, so the first one isn't missed.
+  app.on('did-become-active', () => {
+    frontmost = true
+    idle.changed()
+  })
+  app.on('did-resign-active', () => {
+    frontmost = false
+    idle.changed()
+  })
+  app.on('browser-window-created', (_event, win) => {
+    idle.changed()
+    // Once it's gone from the list of windows.
+    win.once('closed', () => setImmediate(() => idle.changed()))
+  })
+}
+
+/**
+ * Nobody is using Gui and an update is ready: quits, and Squirrel.Mac installs the update as Gui
+ * exits (`autoInstallOnAppQuit`; electron-updater's own install without a relaunch is the same
+ * `app.quit()`, MacUpdater.js `handleUpdateDownloaded`). Gui stays closed until the user opens
+ * it, on the new version. Remembers the version, so a quit that didn't install it isn't
+ * repeated (`forgetIdleQuit`).
+ */
+function quitWhileIdle(version: string) {
+  console.log(`[gui] nobody is using Gui: quitting to install ${version}`)
+  setPrefs({ idleQuitFor: version })
+  app.quit()
+}
+
+/**
+ * Forgets the version the last idle quit went for once that no longer applies: Gui is on it,
+ * or a different version is ready (idle-install.ts `stillTried`).
+ */
+function forgetIdleQuit() {
+  const { idleQuitFor } = getPrefs()
+  if (!idleQuitFor) return
+  const still = stillTried(idleQuitFor, { running: app.getVersion(), ready })
+  if (still !== idleQuitFor) setPrefs({ idleQuitFor: still })
+}
 
 /** Restart to Update (the app menu, the window's toolbar): restarts into the downloaded version. */
 export function restartToUpdate() {
@@ -80,6 +173,7 @@ function loadUpdater() {
     autoUpdater.on('update-downloaded', (info) => {
       schedule.downloaded(info.version)
       prompts.downloaded(info.version)
+      offerIdleInstall()
     })
     // A failed check or download; the schedule counts the downloads that failed.
     autoUpdater.on('error', failed)
@@ -89,6 +183,8 @@ function loadUpdater() {
     squirrel.on('update-downloaded', () => {
       schedule.installReady()
       prompts.installReady()
+      installable = true
+      offerIdleInstall()
     })
     squirrel.on('error', (error) => {
       schedule.installFailed(error)
@@ -97,6 +193,16 @@ function loadUpdater() {
     return autoUpdater
   })
   return updater
+}
+
+/** Squirrel.Mac has said it has an update: a restart installs one. */
+let installable = false
+
+/** Once Squirrel.Mac has the update and Gui knows which version it is. */
+function offerIdleInstall() {
+  if (!IS_MAC || !officialBuild || !installable || !ready || !app.isInApplicationsFolder()) return
+  forgetIdleQuit()
+  idle.ready(ready)
 }
 
 function failed(error: Error) {
@@ -111,13 +217,21 @@ function failed(error: Error) {
  * by the same Developer ID, so only official releases check; builds from source never do, and
  * neither does a copy that can't replace itself (`updatesItself`).
  */
-export function startUpdates() {
+export function startUpdates({ outsideAgentsBusy }: { outsideAgentsBusy: () => boolean }) {
   if (!officialBuild || !updatesItself) return
+  outsideCall = outsideAgentsBusy
+  forgetIdleQuit()
   schedule.start()
   // Timers don't count sleep, and a laptop often wakes onto another network. Electron's main
   // process has no event for coming back online; a check that fails offline tries again soon.
-  powerMonitor.on('resume', () => schedule.resumed())
-  app.on('before-quit', () => schedule.stop())
+  powerMonitor.on('resume', () => {
+    schedule.resumed()
+    button.resumed()
+  })
+  app.on('before-quit', () => {
+    schedule.stop()
+    idle.stop()
+  })
 }
 
 /** Gui → Check for Updates…: says what it found, unlike the quiet background checks. */

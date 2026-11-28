@@ -78,6 +78,7 @@ import {
   type StartCommandInput,
   type TabStatus,
   type TerminalId,
+  type UpdateOffer,
   type VariationAction,
   type Viewport,
   type ViewportFrame,
@@ -204,7 +205,7 @@ import {
   trust,
   trustedScripts,
 } from './trust'
-import { readyUpdate, updateOffer } from './updates'
+import { currentOffer, updateOffer } from './updates'
 import { Variations } from './variations'
 import { placePreview, ViewportEmulation, type Zoom, zoomed } from './viewport'
 import { WaitingNotice } from './waiting-notice'
@@ -672,7 +673,7 @@ export class ProjectTab implements ChatPanelOwner {
       setup: null,
       branch: null,
       developerTools: shownTools(developerTools.state),
-      updateReady: readyUpdate(),
+      update: currentOffer(),
       board: null,
       recentBoards: null,
     }
@@ -5084,7 +5085,7 @@ export class ProjectTab implements ChatPanelOwner {
   private onDeveloperTools = (status: DeveloperToolsStatus) =>
     this.patch({ developerTools: shownTools(status) })
 
-  private onUpdateReady = (updateReady: string) => this.patch({ updateReady })
+  private onUpdateReady = (update: UpdateOffer | null) => this.patch({ update })
 
   /**
    * Stops the tab's dev server, terminals and agent and closes its pages; it's out of its

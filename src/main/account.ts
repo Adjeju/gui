@@ -259,6 +259,11 @@ async function onLoopback(attempt: Attempt, req: IncomingMessage, res: ServerRes
   }
 }
 
+/** Whether a sign-in is under way, waiting for the browser to come back. */
+export function signingIn() {
+  return current !== null || starting !== null
+}
+
 /** The sign-in under way, or a new one. Opening the browser again keeps the same one. */
 async function begin(link: boolean): Promise<Attempt> {
   if (current?.link === link) return current

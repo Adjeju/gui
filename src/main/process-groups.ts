@@ -91,6 +91,11 @@ interface Ending {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
+/** Whether processes are still being ended: a closed project's terminals and dev server. */
+export function endingProcesses() {
+  return ending.size > 0
+}
+
 /**
  * Ends the PTYs' processes and everything they started, without blocking Gui: reads the
  * process table, sends `signal` to every group, and kills whatever is left after `graceMs`.

@@ -12,12 +12,29 @@ export interface DownloadProgress {
   total: number | null
 }
 
+/** Downloads under way */
+let downloads = 0
+
+/** Whether anything is downloading. */
+export function downloading() {
+  return downloads > 0
+}
+
 /**
  * Downloads `url` to `file` (readable only by the user), reporting progress, and returns
  * the file's `algorithm` digest in `encoding` for the caller to check against its pin.
  * Gives up when no bytes arrive for a minute. `what` names it in errors ("Node.js").
  */
-export async function download(
+export async function download(...args: Parameters<typeof downloadFile>): Promise<string> {
+  downloads++
+  try {
+    return await downloadFile(...args)
+  } finally {
+    downloads--
+  }
+}
+
+async function downloadFile(
   url: string,
   file: string,
   {

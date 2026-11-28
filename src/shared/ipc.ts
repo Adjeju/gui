@@ -500,7 +500,7 @@ export interface GuiApi {
   installNode(): void
   /** Opens macOS's installer for Apple's developer tools, which git needs (`WindowState.developerTools`) */
   installDeveloperTools(): void
-  /** Restarts Gui into the downloaded version (`WindowState.updateReady`) */
+  /** Restarts Gui into the downloaded version (`WindowState.update`) */
   restartToUpdate(): void
   /**
    * Gets the agent working in one step: downloads it if Gui can (or opens its install

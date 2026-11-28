@@ -584,6 +584,15 @@ export interface TabInfo {
 }
 
 /** The window's active tab: its project, preview and chat, and the window's tab strip */
+/** A new version of Gui, as the toolbar's update button offers it (update-button.ts) */
+export interface UpdateOffer {
+  version: string
+  /** restart: it's downloaded, and Restart to Update installs it */
+  action: 'restart'
+  /** Words beside the button's icon; null for the icon alone */
+  label: string | null
+}
+
 export interface WindowState {
   project: ProjectInfo | null
   devServer: DevServerState
@@ -612,8 +621,8 @@ export interface WindowState {
    * installing them; null when it can (or hasn't been needed yet). Undo and sharing need git.
    */
   developerTools: 'missing' | 'installing' | null
-  /** A new version of Gui is downloaded: Restart to Update installs it. Null with none */
-  updateReady: string | null
+  /** A new version of Gui, for the toolbar's update button; null with none */
+  update: UpdateOffer | null
   /** The window's tabs, in order; the strip shows once there are two or more */
   tabs: TabInfo[]
   /** The canvas this tab shows, when it's a canvas rather than a project; null otherwise */
