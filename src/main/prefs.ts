@@ -78,6 +78,8 @@ export interface Prefs {
    * isn't on it doesn't quit for it again; cleared once it no longer applies.
    */
   idleQuitFor: string | null
+  /** The user said Not Now to moving Gui to the Applications folder (move-to-applications.ts) */
+  moveDeclined: boolean
 }
 
 const DEFAULTS: Prefs = {
@@ -106,6 +108,7 @@ const DEFAULTS: Prefs = {
   commitAfterTurn: [],
   notifyWhenWaiting: true,
   idleQuitFor: null,
+  moveDeclined: false,
 }
 /** More guides than anyone draws; keeps a damaged file from making thousands of views. */
 export const MAX_GUIDES = 50
@@ -246,6 +249,7 @@ export function getPrefs(): Prefs {
           ? parsed.notifyWhenWaiting
           : DEFAULTS.notifyWhenWaiting,
       idleQuitFor: typeof parsed.idleQuitFor === 'string' ? parsed.idleQuitFor : null,
+      moveDeclined: parsed.moveDeclined === true,
     }
   } catch (error) {
     // A damaged file would otherwise be replaced by defaults on the next save, losing (among

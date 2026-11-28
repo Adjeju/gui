@@ -10,6 +10,7 @@ import { appEnding } from './crash-reports'
 import { downloading } from './download'
 import { idleInstall, keepsAwakeAlways, stillTried } from './idle-install'
 import { keepAwake } from './keep-awake'
+import { moveToApplications } from './move-to-applications'
 import { officialBuild } from './official-build'
 import { getPrefs, setPrefs } from './prefs'
 import { runningChildren, stoppingAgents } from './process'
@@ -56,6 +57,27 @@ const button = updateButton({
 /** What the toolbar's update button shows; null with nothing to offer. */
 export const currentOffer = () => button.current()
 
+/** Squirrel.Mac can't replace a Gui run from its disk image or from Downloads. True on Linux. */
+const inApplications = () => !IS_MAC || app.isInApplicationsFolder()
+
+/** A dialog that goes with the focused Gui window as a sheet, or on its own with none. */
+function showMessageBox(box: Parameters<typeof dialog.showMessageBox>[0]) {
+  const win = BrowserWindow.getFocusedWindow()
+  return win ? dialog.showMessageBox(win, box) : dialog.showMessageBox(box)
+}
+
+/** Offers to move Gui to the Applications folder, where it can update (move-to-applications.ts) */
+const move = moveToApplications({
+  outside: () => officialBuild && !inApplications(),
+  declined: () => getPrefs().moveDeclined,
+  decline: () => setPrefs({ moveDeclined: true }),
+  focused: () => BrowserWindow.getFocusedWindow() !== null,
+  dialog: { showMessageBox },
+  // An older copy already there goes to the Trash; one that's running takes over and this one
+  // quits (Electron's default for each conflict). The move then quits and opens the moved copy.
+  move: () => app.moveToApplicationsFolder(),
+})
+
 /** When Gui checks, and the failures usage data counts (see update-schedule.ts) */
 const schedule = updateSchedule({
   check,
@@ -72,9 +94,10 @@ const prompts = updatePrompts({
     downloading: () => schedule.downloading(),
     quitAndInstall: async () => (await loadUpdater()).quitAndInstall(),
   },
-  dialog,
+  dialog: { showMessageBox, showErrorBox: (title, content) => dialog.showErrorBox(title, content) },
   version: () => app.getVersion(),
-  inApplications: () => !IS_MAC || app.isInApplicationsFolder(),
+  inApplications,
+  offerMove: (message) => move.offer(message),
   // Only ever says the restart didn't happen; unref'd so it can't hold a quitting Gui open.
   afterRestartWait: (run) => void setTimeout(run, RESTART_WAIT).unref(),
   offer: (version) => {
@@ -165,7 +188,8 @@ function loadUpdater() {
   updater ??= import('electron-updater').then((module) => {
     // CommonJS: its named exports are on the default export.
     const { autoUpdater } = module.default
-    autoUpdater.autoDownload = true
+    // Squirrel.Mac would refuse it: a check only says a version exists (`move.updateFound`).
+    autoUpdater.autoDownload = inApplications()
     autoUpdater.autoInstallOnAppQuit = true
     // So usegui.com can count update checks by version (www/worker.js); nothing else about the user.
     autoUpdater.requestHeaders = { 'User-Agent': `Gui/${app.getVersion()}` }
@@ -266,5 +290,20 @@ async function check() {
   }
   // Fails through the 'error' event too (AppUpdater.js:271). The download it starts
   // (`autoDownload`) is the schedule's to wait for.
-  return autoUpdater.checkForUpdates()
+  const result = await autoUpdater.checkForUpdates()
+  // Outside the Applications folder nothing downloads; Check for Updates… says so itself.
+  if (result?.isUpdateAvailable && !inApplications() && !prompts.busy()) {
+    move.updateFound(result.updateInfo.version)
+  }
+  return result
+}
+
+/**
+ * Once the first window shows: offers to move a Gui run from outside the Applications folder
+ * there, when that window (or a later one) has the keyboard.
+ */
+export function offerMoveToApplications() {
+  if (!officialBuild || inApplications()) return
+  app.on('browser-window-focus', () => move.windowFocused())
+  move.firstWindow()
 }

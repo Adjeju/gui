@@ -26,6 +26,11 @@ export interface UpdatePromptsOptions {
   version(): string
   /** Squirrel.Mac can't replace a Gui run from its disk image or from Downloads. True on Linux. */
   inApplications(): boolean
+  /**
+   * Outside the Applications folder: says `message`, that Gui has to be in Applications to
+   * update, and offers to move it there (move-to-applications.ts).
+   */
+  offerMove(message: string): Promise<void>
   /** Calls `run` once a restart has had long enough to happen; must not keep Gui alive. */
   afterRestartWait(run: () => void): void
   /**
@@ -34,9 +39,6 @@ export interface UpdatePromptsOptions {
    */
   offer(version: string): void
 }
-
-const NOT_IN_APPLICATIONS =
-  'To update, move Gui to your Applications folder and open it from there.'
 
 /**
  * When Gui speaks up about an update, and what it says; `updates.ts` does the updating.
@@ -61,14 +63,18 @@ export function updatePrompts(options: UpdatePromptsOptions) {
   /** Message boxes open */
   let open = 0
 
-  async function show(box: Parameters<UpdatePromptsOptions['dialog']['showMessageBox']>[0]) {
+  /** While a dialog is open, counted in `busy`. */
+  async function opened<T>(dialogShown: Promise<T>) {
     open++
     try {
-      return await dialog.showMessageBox(box)
+      return await dialogShown
     } finally {
       open--
     }
   }
+
+  const show = (box: Parameters<UpdatePromptsOptions['dialog']['showMessageBox']>[0]) =>
+    opened(dialog.showMessageBox(box))
 
   async function restart(version: string) {
     const attempt = { version }
@@ -120,10 +126,7 @@ export function updatePrompts(options: UpdatePromptsOptions) {
     async restartToUpdate() {
       if (!ready) return
       if (!options.inApplications()) {
-        await show({
-          message: `Gui ${ready} is ready`,
-          detail: NOT_IN_APPLICATIONS,
-        })
+        await opened(options.offerMove(`Gui ${ready} is ready`))
         return
       }
       await restart(ready)
@@ -151,7 +154,8 @@ export function updatePrompts(options: UpdatePromptsOptions) {
     /**
      * Gui → Check for Updates…: says when Gui is up to date, the check failed, or a version is
      * still downloading. A new version downloads quietly and is offered (`offer`) when it's
-     * ready, like a background check's.
+     * ready, like a background check's; outside the Applications folder, where nothing
+     * downloads, it says so and offers the move instead.
      */
     async checkByHand() {
       const downloading = updater.downloading()
@@ -174,6 +178,11 @@ export function updatePrompts(options: UpdatePromptsOptions) {
           message: 'Gui is up to date',
           detail: `You have the latest version, ${options.version()}.`,
         })
+        return
+      }
+      // Nothing downloads outside the Applications folder: it couldn't be installed.
+      if (!options.inApplications()) {
+        await opened(options.offerMove(`Gui ${result.updateInfo.version} is available`))
       }
     },
   }

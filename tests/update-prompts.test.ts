@@ -6,10 +6,6 @@ const COULD_NOT = {
   detail:
     'You’re still using version 1.0.0. To get version 1.1.0, download it from https://usegui.com/download.',
 }
-const MOVE = {
-  message: 'Gui 1.1.0 is ready',
-  detail: 'To update, move Gui to your Applications folder and open it from there.',
-}
 
 const available = (version: string): UpdateCheck => ({
   isUpdateAvailable: true,
@@ -21,6 +17,8 @@ function setup({ inApplications = true } = {}) {
   const shown: Array<{ message: string; detail: string; buttons?: string[] }> = []
   const errors: string[][] = []
   const offered: string[] = []
+  /** What `offerMove` was asked to say */
+  const moves: string[] = []
   /** What `afterRestartWait` was given: calling one is the wait running out. */
   const waits: Array<() => void> = []
   const state = {
@@ -55,11 +53,14 @@ function setup({ inApplications = true } = {}) {
     },
     version: () => '1.0.0',
     inApplications: () => inApplications,
+    offerMove: async (message) => {
+      moves.push(message)
+    },
     afterRestartWait: (run) => waits.push(run),
     offer: (version) => offered.push(version),
   })
   const messages = () => shown.map((box) => box.message)
-  return { prompts, shown, messages, errors, offered, waits, state }
+  return { prompts, shown, messages, errors, offered, waits, state, moves }
 }
 
 describe('a downloaded update', () => {
@@ -275,14 +276,30 @@ describe('in the background', () => {
 })
 
 describe('outside the Applications folder', () => {
-  test('Restart to Update says where Gui has to be instead of restarting', async () => {
-    const { prompts, shown, offered, state } = setup({ inApplications: false })
+  test('Restart to Update offers the move instead of restarting', async () => {
+    const { prompts, shown, offered, state, moves } = setup({ inApplications: false })
     prompts.downloaded('1.1.0')
     expect(offered).toEqual(['1.1.0'])
-    expect(shown).toEqual([])
     await prompts.restartToUpdate()
-    expect(shown).toEqual([MOVE])
+    expect(moves).toEqual(['Gui 1.1.0 is ready'])
+    expect(shown).toEqual([])
     expect(state.quits).toBe(0)
+  })
+
+  test('Check for Updates… with a new version says it exists and offers the move', async () => {
+    const { prompts, shown, state, moves } = setup({ inApplications: false })
+    state.found = available('1.1.0')
+    await prompts.checkByHand()
+    expect(moves).toEqual(['Gui 1.1.0 is available'])
+    expect(shown).toEqual([])
+  })
+
+  test('Check for Updates… with nothing new says Gui is up to date', async () => {
+    const { prompts, messages, state, moves } = setup({ inApplications: false })
+    state.found = { isUpdateAvailable: false, updateInfo: { version: '1.0.0' } }
+    await prompts.checkByHand()
+    expect(moves).toEqual([])
+    expect(messages()).toEqual(['Gui is up to date'])
   })
 })
 

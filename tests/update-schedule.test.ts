@@ -504,3 +504,26 @@ describe('once Gui starts to quit', () => {
     expect(t.checks).toHaveLength(1)
   })
 })
+
+describe('a check that finds a version and downloads nothing', () => {
+  // Outside the Applications folder (autoDownload off), or a .deb reading its feed.
+  for (const handsOff of [true, false]) {
+    test(`is a check like any other, not a failure, and doesn't loop (handsOff ${handsOff})`, async () => {
+      const t = setup({ handsOff })
+      t.schedule.start()
+      await settle()
+      t.checks[0].resolve({ isUpdateAvailable: true, updateInfo: { version: '1.1.0' } })
+      await settle()
+      expect(t.schedule.downloading()).toBeNull()
+      expect(t.counted).toEqual([])
+      await t.awake(CHECK_EVERY - 1)
+      expect(t.checks).toHaveLength(1)
+      await t.awake(1)
+      expect(t.checks).toHaveLength(2)
+      t.checks[1].resolve({ isUpdateAvailable: true, updateInfo: { version: '1.1.0' } })
+      await settle()
+      expect(t.pending()).toHaveLength(1)
+      expect(t.counted).toEqual([])
+    })
+  }
+})

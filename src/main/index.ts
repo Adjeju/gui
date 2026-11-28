@@ -179,6 +179,7 @@ import { prepareTranscription } from './transcribe'
 import { isTrusted } from './trust'
 import {
   checkForUpdatesByHand,
+  offerMoveToApplications,
   readyUpdate,
   restartToUpdate,
   startUpdates,
@@ -2360,6 +2361,7 @@ if (!app.requestSingleInstanceLock()) {
     afterFirstWindow(win.win, () => {
       // Then every other enabled agent, for the picker's search (see AGENT_SWEEP).
       if (AGENT_SWEEP) void launchChecks.then(() => agentHealth.checkInBackground())
+      offerMoveToApplications()
       startUpdates({ outsideAgentsBusy })
       startAnalytics()
       preloadMcpSdk()
