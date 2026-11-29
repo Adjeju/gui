@@ -2,6 +2,7 @@ import { app } from 'electron'
 import type { DeviceKind } from '../../shared/device'
 import { type DeviceDriver, DeviceError } from './driver'
 import { FakeDevice, type FakeStage } from './fake'
+import { IPhone } from './iphone'
 
 /** A phone with no driver yet. */
 const missing = (): DeviceDriver => ({
@@ -19,7 +20,7 @@ const missing = (): DeviceDriver => ({
 })
 
 const drivers: Record<DeviceKind, () => DeviceDriver> = {
-  iphone: missing,
+  iphone: () => new IPhone(),
   android: missing,
 }
 

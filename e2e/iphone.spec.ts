@@ -1,0 +1,259 @@
+import { execFileSync } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { join } from 'node:path'
+import type { GuiSession } from './helpers/session'
+import { expect, test } from './helpers/test'
+
+// The iPhone preview with a real simulator (main/device/iphone.ts): boots one, so only on
+// request. Nothing shows: the simulator has no window, and Gui's is hidden with GUI_E2E_HIDDEN=1.
+test.skip(process.env.GUI_E2E_REAL_IPHONE !== '1', 'GUI_E2E_REAL_IPHONE=1 boots a simulator')
+test.setTimeout(6 * 60_000)
+
+const BOOT = { timeout: 3 * 60_000 }
+
+interface Heard {
+  kind: string
+  at: number
+  value?: string
+  x?: number
+  y?: number
+}
+
+let server: Server
+let heard: Heard[] = []
+test.beforeEach(async () => {
+  heard = []
+  server = createServer((request, response) => {
+    let body = ''
+    request.on('data', (data) => {
+      body += data
+    })
+    request.on('end', () => {
+      if (body) heard.push(JSON.parse(body) as Heard)
+      response.end()
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+})
+test.afterEach(() => {
+  server.closeAllConnections()
+  server.close()
+})
+
+/** A page that says what it's touched by and what is typed: the top half, then a field. */
+const page = (port: number) => `<!doctype html>
+<meta name="viewport" content="width=device-width,user-scalable=no" />
+<title>Phone</title>
+<style>
+  body { margin: 0; touch-action: none }
+  canvas { position: fixed; top: 0; width: 100%; height: 20% }
+  input { position: fixed; top: 50%; left: 0; width: 100%; height: 30%; font-size: 20px }
+</style>
+<canvas width="60" height="60"></canvas><input />
+<script>
+  const say = (message) =>
+    fetch('http://127.0.0.1:${port}/', {
+      method: 'POST',
+      mode: 'no-cors',
+      body: JSON.stringify({ at: Date.now(), ...message }),
+    })
+  if (/iPhone/.test(navigator.userAgent)) {
+    addEventListener('touchstart', (event) => {
+      const { clientX: x, clientY: y } = event.changedTouches[0]
+      say({ kind: 'touch', x, y })
+    })
+    const field = document.querySelector('input')
+    field.addEventListener('focus', () => say({ kind: 'focus' }))
+    field.addEventListener('input', () => say({ kind: 'typed', value: field.value }))
+    field.addEventListener('keydown', (event) => say({ kind: 'key', value: event.key }))
+    say({ kind: 'load', x: innerWidth, y: innerHeight })
+    const context = document.querySelector('canvas').getContext('2d')
+    let hue = 0
+    const draw = () => {
+      context.fillStyle = 'hsl(' + (hue = (hue + 3) % 360) + ', 90%, 50%)'
+      context.fillRect(0, 0, 60, 60)
+      requestAnimationFrame(draw)
+    }
+    draw()
+  }
+</script>`
+
+/** Gui's simulators of a development copy: their names, and whether they run. */
+function simulators() {
+  const listed = execFileSync('/usr/bin/xcrun', ['simctl', 'list', '-j', 'devices'], {
+    encoding: 'utf8',
+  })
+  const { devices } = JSON.parse(listed) as {
+    devices: Record<string, { name: string; state: string }[]>
+  }
+  return Object.values(devices)
+    .flat()
+    .filter(({ name }) => name.startsWith('Gui Dev iPhone'))
+}
+const booted = () => simulators().filter(({ state }) => state !== 'Shutdown')
+
+function running(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const helpers = ({ app }: GuiSession) =>
+  app.evaluate(({ app }) =>
+    app
+      .getAppMetrics()
+      .filter((each) => each.name === 'Gui iPhone')
+      .map((each) => each.pid),
+  )
+
+const screen = ({ chrome }: GuiSession) => chrome.locator('[data-device-screen]')
+
+const device = async (session: GuiSession) => (await session.state()).preview.device
+
+async function showPhone(session: GuiSession) {
+  await session.chrome.evaluate(() => {
+    const store = window as unknown as { painted: number; first: number }
+    store.painted = 0
+    store.first = 0
+    const { drawImage } = CanvasRenderingContext2D.prototype
+    CanvasRenderingContext2D.prototype.drawImage = function (
+      this: CanvasRenderingContext2D,
+      ...args: unknown[]
+    ) {
+      store.painted++
+      store.first ||= Date.now()
+      return (drawImage as (...args: unknown[]) => void).apply(this, args)
+    } as typeof drawImage
+  })
+  const began = Date.now()
+  await session.chrome.evaluate(() => window.gui.setPreviewTarget('iphone'))
+  await expect
+    .poll(async () => {
+      const state = await device(session)
+      if (state.status === 'failed' || state.status === 'needs_setup')
+        throw new Error(state.message)
+      return state.status
+    }, BOOT)
+    .toBe('running')
+  const ran = Date.now() - began
+  const first = () => session.chrome.evaluate(() => (window as unknown as { first: number }).first)
+  await expect.poll(first).toBeGreaterThan(0)
+  console.log(`[e2e] running after ${ran} ms, first picture after ${(await first()) - began} ms`)
+  return began
+}
+
+test('a web page on an iPhone, touched and typed into', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite' })
+  const { chrome } = session
+  const { port } = server.address() as AddressInfo
+  await session.waitForPreview()
+  writeFileSync(join(session.fixture.root, 'index.html'), page(port))
+  console.log(`[e2e] simulators before: ${JSON.stringify(simulators())}`)
+  const began = await showPhone(session)
+  const state = await device(session)
+  if (state.status !== 'running') throw new Error('Not running')
+  expect(state.orientation).toBe('portrait')
+  expect(state.screen.height).toBeGreaterThan(state.screen.width)
+  console.log(`[e2e] ${state.name} ${JSON.stringify(state.screen)} @${state.scale}x`)
+  expect(booted()).toHaveLength(1)
+  const [helper] = await helpers(session)
+  if (!helper) throw new Error('No helper')
+
+  await expect.poll(() => heard.some(({ kind }) => kind === 'load'), BOOT).toBe(true)
+  console.log(`[e2e] page on the phone after ${Date.now() - began} ms`)
+  expect(heard.find(({ kind }) => kind === 'load')?.x).toBe(state.screen.width / state.scale)
+
+  // Decoded and drawn, at the stream's own speed once the phone has settled.
+  const painted = () =>
+    chrome.evaluate(
+      () =>
+        new Promise<number>((resolve) => {
+          const store = window as unknown as { painted: number }
+          const from = store.painted
+          setTimeout(() => resolve((store.painted - from) / 4), 4000)
+        }),
+    )
+  let fps = 0
+  await expect
+    .poll(async () => {
+      fps = await painted()
+      return fps
+    }, BOOT)
+    .toBeGreaterThan(30)
+  console.log(`[e2e] ${fps.toFixed(1)} pictures a second`)
+
+  const box = await screen(session).boundingBox()
+  if (!box) throw new Error('No phone on screen')
+  await chrome.evaluate(() => {
+    const store = window as unknown as { pressed: number }
+    addEventListener(
+      'pointerdown',
+      () => {
+        store.pressed = Date.now()
+      },
+      true,
+    )
+  })
+  const touches = () => heard.filter(({ kind }) => kind === 'touch')
+  // Safari's own first screens may take the first one.
+  await expect
+    .poll(async () => {
+      await chrome.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.36)
+      return touches().length
+    }, BOOT)
+    .toBeGreaterThan(0)
+  const late: number[] = []
+  for (let i = 0; i < 20; i++) {
+    const before = touches().length
+    await chrome.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.36)
+    await expect.poll(() => touches().length).toBe(before + 1)
+    const pressed = await chrome.evaluate(() => (window as unknown as { pressed: number }).pressed)
+    late.push((touches().at(-1)?.at ?? 0) - pressed)
+  }
+  late.sort((a, b) => a - b)
+  console.log(`[e2e] touch, from the click to the page: ${late.join(' ')} ms`)
+  expect(touches().at(-1)?.x).toBeCloseTo((state.screen.width / state.scale) * 0.4, -1)
+
+  await chrome.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.6)
+  await expect.poll(() => heard.some(({ kind }) => kind === 'focus')).toBe(true)
+  const text = `teh "Gui" it's (A+b)  1--2`
+  await chrome.keyboard.type(text)
+  const typed = () => heard.filter(({ kind }) => kind === 'typed').at(-1)?.value
+  await expect.poll(typed).toBe(text)
+  await chrome.keyboard.press('Backspace')
+  await expect.poll(typed).toBe(text.slice(0, -1))
+  await chrome.keyboard.press('Enter')
+  await expect.poll(() => heard.some((each) => each.value === 'Enter')).toBe(true)
+  await session.shot('iphone')
+
+  // Closed, nothing of it is left running.
+  const { activeTab } = await session.state()
+  await chrome.evaluate(() => window.gui.newTab())
+  await chrome.evaluate((tab) => window.gui.closeTab(tab), activeTab)
+  await expect.poll(booted, { timeout: 30_000 }).toEqual([])
+  await expect.poll(() => helpers(session)).toEqual([])
+  expect(running(helper)).toBe(false)
+})
+
+for (const how of ['quit', 'killed']) {
+  test(`Gui ${how} with an iPhone up leaves nothing running`, async ({ launch }) => {
+    const session = await launch({ fixture: 'vite' })
+    await session.waitForPreview()
+    await showPhone(session)
+    expect(booted()).toHaveLength(1)
+    const [helper] = await helpers(session)
+    if (!helper) throw new Error('No helper')
+    if (how === 'quit') await session.close()
+    else session.app.process().kill('SIGKILL')
+    await expect.poll(booted, { timeout: 30_000 }).toEqual([])
+    await expect.poll(() => running(helper)).toBe(false)
+    expect(execFileSync('/bin/ps', ['-axo', 'args'], { encoding: 'utf8' })).not.toContain(
+      ' gui-iphone ',
+    )
+  })
+}

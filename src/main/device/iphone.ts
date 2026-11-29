@@ -1,0 +1,291 @@
+import { app } from 'electron'
+import type { DeviceFrame, DeviceInput, DeviceReason } from '../../shared/device'
+import { type DeviceDriver, DeviceError, type DeviceEvents } from './driver'
+import { type Helper, type Keeper, keepBooted, startHelper } from './iphone-process'
+import type { FromHelper } from './iphone-protocol'
+import { iPhoneProblem } from './iphone-setup'
+import { type Claim, type Run, run, Simulators, XCRUN } from './simulators'
+
+/** What the driver runs; the tests give their own. */
+export interface IPhoneTools {
+  run: Run
+  simulators: Simulators
+  keep(udid: string): Keeper
+  helper(hear: (message: FromHelper) => void): Helper | null
+  /** The simulator's first process, gone once it shuts down; null when it isn't found. */
+  rootPid(udid: string): Promise<number | null>
+  /** How often a running phone is looked at */
+  tickMs: number
+}
+
+const BOOT_MS = 120_000
+const FIRST_FRAME_MS = 90_000
+const LOAD_MS = 20_000
+const PICTURE_MS = 10_000
+/** A phone just booted, the first time above all, opens nothing for a while. */
+const OPEN_MS = 180_000
+const OPEN_RETRY_MS = 1000
+/** An idle screen still sends 5 frames a second. Looks, not time: a Mac asleep sends none. */
+const MAX_SILENT_TICKS = 8
+
+const UNSUPPORTED = 'Gui can’t show the iPhone with this version of Xcode yet.'
+const STOPPED = 'The iPhone’s screen stopped coming. Try again.'
+
+let real: IPhoneTools | null = null
+function realTools(): IPhoneTools {
+  real ??= {
+    run,
+    // Tests and development copies never touch the installed app's.
+    simulators: new Simulators(app.isPackaged ? 'Gui iPhone' : 'Gui Dev iPhone', run),
+    keep: keepBooted,
+    helper: startHelper,
+    rootPid: async (udid) => {
+      const found = await run('/usr/bin/pgrep', ['-f', `^launchd_sim .*${udid}`]).catch(() => '')
+      return Number.parseInt(found, 10) || null
+    },
+    tickMs: 1000,
+  }
+  return real
+}
+
+/** The native code loaded once in this run of Gui: Xcode's part of it doesn't go away. */
+let loadedOnce = false
+/** Tests only */
+export const forgetLoaded = () => {
+  loadedOnce = false
+}
+
+/**
+ * An iPhone simulator with no window, its screen read and touched through a helper process
+ * (iphone-helper.ts). Frames: the helper encodes H.264 and posts each packet to this process,
+ * which passes it on; nothing listens on a port. Portrait only for now: the simulator's frame
+ * stays portrait when it turns, so `rotate` is dropped, as are the keys but Home.
+ */
+export class IPhone implements DeviceDriver {
+  private on: DeviceEvents | null = null
+  private claim: Claim | null = null
+  private claiming: Promise<unknown> = Promise.resolve()
+  private keeper: Keeper | null = null
+  private helper: Helper | null = null
+  private timer: NodeJS.Timeout | null = null
+  private screen: { width: number; height: number } | null = null
+  private running = false
+  private failed = false
+  private disposed: Promise<void> | null = null
+  private silent = 0
+  private pictures = 0
+  private readonly wanted = new Map<number, (png: Uint8Array | null) => void>()
+  private readonly ended = new AbortController()
+  /** Rejects when the phone breaks, or is disposed, before it runs. */
+  private broke!: (error: DeviceError) => void
+  private readonly broken = new Promise<never>((_resolve, reject) => {
+    this.broke = reject
+  })
+
+  private firstFrame!: () => void
+  private readonly drawn = new Promise<void>((resolve) => {
+    this.firstFrame = resolve
+  })
+  private loaded!: (loads: boolean) => void
+  private readonly loads = new Promise<boolean>((resolve) => {
+    this.loaded = resolve
+  })
+
+  constructor(private readonly tools: IPhoneTools = realTools()) {
+    this.broken.catch(() => undefined)
+  }
+
+  async check() {
+    const { run, simulators } = this.tools
+    const { signal } = this.ended
+    const missing = await iPhoneProblem(run, simulators, () => this.helperLoads(), signal)
+    return missing ?? ({ status: 'off' } as const)
+  }
+
+  async start(on: DeviceEvents) {
+    this.on = on
+    const { simulators, keep, rootPid, tickMs } = this.tools
+    const claiming = simulators.claim(this.ended.signal)
+    // Disposed meanwhile, `dispose` lets it go.
+    this.claiming = claiming.then((claim) => {
+      this.claim = claim
+    })
+    this.claiming.catch(() => undefined)
+    const claim = await this.unlessBroken(claiming)
+    on.state({ status: 'starting', name: claim.model })
+    const helper = this.startHelper()
+    if (!helper) throw new DeviceError('helper_missing', UNSUPPORTED)
+    const keeper = keep(claim.udid)
+    this.keeper = keeper
+    void keeper.over.then(() => this.fail('boot_failed', 'The iPhone simulator stopped.'))
+    await this.unlessBroken(keeper.booted, BOOT_MS, 'boot_failed')
+    const pid = await this.unlessBroken(rootPid(claim.udid))
+    // Shut down from elsewhere, its stream would only go quiet; and booted again, show a
+    // screen no touch reaches. Both end its first process.
+    this.timer = setInterval(() => this.look(pid), tickMs)
+    helper.send({ do: 'start', udid: claim.udid })
+    await this.unlessBroken(this.drawn, FIRST_FRAME_MS, 'stream_failed')
+  }
+
+  async open(url: string) {
+    const { signal } = this.ended
+    const until = Date.now() + OPEN_MS
+    while (!signal.aborted && this.claim) {
+      try {
+        const args = ['simctl', 'openurl', this.claim.udid, url]
+        await this.tools.run(XCRUN, args, { signal, timeout: OPEN_MS })
+        return
+      } catch (error) {
+        if (signal.aborted) return
+        if (Date.now() > until) {
+          console.error('[gui] iPhone couldn’t open the app', error)
+          throw new DeviceError('open_failed', 'The iPhone couldn’t open the app. Try again.')
+        }
+        await new Promise((resolve) => setTimeout(resolve, OPEN_RETRY_MS))
+      }
+    }
+  }
+
+  input(event: DeviceInput) {
+    if (!this.running || this.disposed) return
+    if (event.kind === 'touch' || event.kind === 'text') {
+      this.helper?.send({ do: 'input', input: event })
+    } else if (event.kind === 'key' && event.key === 'home' && this.claim) {
+      const args = ['simctl', 'launch', this.claim.udid, 'com.apple.springboard']
+      const { signal } = this.ended
+      this.tools
+        .run(XCRUN, args, { signal, timeout: 30_000 })
+        .catch((error: unknown) => console.error('[gui] iPhone didn’t go home', error))
+    }
+  }
+
+  async screenshot(): Promise<Uint8Array> {
+    const { helper } = this
+    if (!helper || this.disposed) throw new DeviceError('other', 'The iPhone isn’t running.')
+    const id = ++this.pictures
+    const png = await new Promise<Uint8Array | null>((resolve) => {
+      const timer = setTimeout(() => resolve(null), PICTURE_MS)
+      this.wanted.set(id, (picture) => {
+        clearTimeout(timer)
+        resolve(picture)
+      })
+      helper.send({ do: 'screenshot', id })
+    })
+    this.wanted.delete(id)
+    if (!png) throw new DeviceError('other', 'The iPhone’s screen couldn’t be read.')
+    return png
+  }
+
+  refresh() {
+    if (!this.disposed) this.helper?.send({ do: 'refresh' })
+  }
+
+  dispose(): Promise<void> {
+    if (this.disposed) return this.disposed
+    const { helper, keeper, timer } = this
+    // Now, before anything is awaited: at quit nothing after this runs.
+    this.ended.abort()
+    helper?.kill()
+    keeper?.release()
+    if (timer) clearInterval(timer)
+    this.disposed = Promise.all([helper?.over, keeper?.over, this.claiming.catch(() => undefined)])
+      .then(() => this.claim?.release())
+      .then(() => undefined)
+    for (const done of this.wanted.values()) done(null)
+    this.broke(new DeviceError('other', 'The iPhone was closed.'))
+    return this.disposed
+  }
+
+  /** Starts the helper, unless `check` did. */
+  private startHelper(): Helper | null {
+    if (this.helper) return this.helper
+    const helper = this.tools.helper((message) => this.hear(message))
+    this.helper = helper
+    void helper?.over.then(() => {
+      for (const done of this.wanted.values()) done(null)
+      this.loaded(false)
+      this.fail('stream_failed', STOPPED)
+    })
+    return helper
+  }
+
+  /** Whether the helper starts and loads its code. It stays, for the phone to use. */
+  private async helperLoads(): Promise<boolean> {
+    if (loadedOnce) return true
+    if (!this.startHelper()) return false
+    const timer = setTimeout(() => this.loaded(false), LOAD_MS)
+    loadedOnce = await this.loads
+    clearTimeout(timer)
+    return loadedOnce
+  }
+
+  private hear(message: FromHelper) {
+    if (this.disposed) return
+    if (message.is === 'loaded') this.loaded(true)
+    else if (message.is === 'screen') {
+      this.screen = { width: message.width, height: message.height }
+    } else if (message.is === 'picture') this.wanted.get(message.id)?.(message.png)
+    else if (message.is === 'frame') this.frame(message.frame)
+    else {
+      console.error(`[gui] iPhone helper failed (${message.stage})`, message.detail)
+      if (message.stage === 'load') this.loaded(false)
+      this.fail('stream_failed', UNSUPPORTED)
+    }
+  }
+
+  private frame(frame: DeviceFrame) {
+    this.silent = 0
+    if (this.failed) return
+    if (!this.running && this.claim && this.screen) {
+      this.running = true
+      this.on?.state({
+        status: 'running',
+        name: this.claim.model,
+        screen: this.screen,
+        scale: this.claim.scale,
+        orientation: 'portrait',
+      })
+      this.firstFrame()
+    }
+    this.on?.frame(frame)
+  }
+
+  private look(pid: number | null) {
+    if (pid !== null && !exists(pid)) {
+      return this.fail('boot_failed', 'The iPhone simulator was shut down.')
+    }
+    if (this.running && ++this.silent > MAX_SILENT_TICKS) this.fail('stream_failed', STOPPED)
+  }
+
+  /** It can't go on: said once, to whoever waits for it to start or watches it run. */
+  private fail(reason: DeviceReason, message: string) {
+    if (this.failed || this.disposed) return
+    this.failed = true
+    if (this.running) this.on?.state({ status: 'failed', reason, message })
+    this.broke(new DeviceError(reason, message))
+  }
+
+  private unlessBroken<T>(
+    work: Promise<T>,
+    ms?: number,
+    reason: 'boot_failed' | 'stream_failed' = 'boot_failed',
+  ) {
+    if (!ms) return Promise.race([work, this.broken])
+    let timer: NodeJS.Timeout | undefined
+    const late = new Promise<never>((_resolve, reject) => {
+      const message =
+        reason === 'boot_failed' ? 'The iPhone simulator took too long to boot.' : UNSUPPORTED
+      timer = setTimeout(() => reject(new DeviceError(reason, message)), ms)
+    })
+    return Promise.race([work, this.broken, late]).finally(() => clearTimeout(timer))
+  }
+}
+
+function exists(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}

@@ -8,9 +8,17 @@ import {
   spawn as nodeSpawn,
   type SpawnOptions,
 } from 'node:child_process'
+import { type UtilityProcess, utilityProcess } from 'electron'
 import { type IPty, type IPtyForkOptions, spawn as nodeSpawnPty } from 'node-pty'
 
-export type { ChildProcess, ExecFileException, ExecFileOptions, ExecFileSyncOptions, SpawnOptions }
+export type {
+  ChildProcess,
+  ExecFileException,
+  ExecFileOptions,
+  ExecFileSyncOptions,
+  SpawnOptions,
+  UtilityProcess,
+}
 
 /**
  * What an agent's terminal marks its commands with. Gui started from one inherits them, and
@@ -173,6 +181,42 @@ export function spawnPty(file: string, args: string[], options: SpawnPtyOptions)
   return pty
 }
 
+/** Utility processes still running, killed at quit (killLeftoverProcesses). */
+const utilities = new Set<UtilityProcess>()
+
+/**
+ * Runs the script at `path` in an Electron utility process named `serviceName`, with the same
+ * env scrub as spawn: for native code that mustn't be able to take Gui down with it.
+ */
+export function forkUtility(path: string, args: string[], serviceName: string): UtilityProcess {
+  const child = utilityProcess.fork(path, args, {
+    serviceName,
+    stdio: 'ignore',
+    env: childEnv(process.env) as Record<string, string>,
+  })
+  running.add(child)
+  utilities.add(child)
+  child.once('exit', () => {
+    running.delete(child)
+    utilities.delete(child)
+  })
+  return child
+}
+
+/** Ends a utility process at once, whatever its native code is doing. */
+export function killUtility(child: UtilityProcess) {
+  if (!utilities.has(child)) return
+  // Still starting, it has no pid, and Electron's own kill does nothing.
+  if (child.pid === undefined) child.once('spawn', () => killUtility(child))
+  else {
+    try {
+      process.kill(child.pid, 'SIGKILL')
+    } catch {
+      // already gone
+    }
+  }
+}
+
 const scrubbedExecFile: typeof nodeExecFile = ((
   file: string,
   argsOrOptionsOrCallback?: unknown,
@@ -268,10 +312,11 @@ export function killProcessGroup(pid: number, signal: NodeJS.Signals, leaderAliv
 }
 
 /**
- * Kills what's left of every stopped tracked group now. Quitting can't wait out the grace
+ * Kills what's left of every stopped tracked group, and utility processes, now. Quitting can't wait out the grace
  * period: the timer that would send SIGKILL dies with the app.
  */
 export function killLeftoverProcesses() {
   for (const pid of liveGroups) killProcessGroup(pid, 'SIGKILL', false)
   liveGroups.clear()
+  for (const child of utilities) killUtility(child)
 }
