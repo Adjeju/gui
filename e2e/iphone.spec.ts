@@ -86,7 +86,7 @@ function simulators() {
     encoding: 'utf8',
   })
   const { devices } = JSON.parse(listed) as {
-    devices: Record<string, { name: string; state: string }[]>
+    devices: Record<string, { name: string; state: string; udid: string }[]>
   }
   return Object.values(devices)
     .flat()
@@ -273,3 +273,44 @@ for (const how of ['quit', 'killed']) {
     )
   })
 }
+
+test('two tabs have a phone each; one shut down elsewhere fails, and can be tried again', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  const { chrome } = session
+  await session.waitForPreview()
+  await showPhone(session)
+  const { activeTab, project } = await session.state()
+  // Opened again, the project is on a phone as it was left.
+  await chrome.evaluate((root) => window.gui.openRecent(root), project?.root ?? '')
+  await expect.poll(async () => (await session.state()).activeTab).not.toBe(activeTab)
+  await expect.poll(async () => (await device(session)).status, BOOT).toBe('running')
+  expect(booted().map(({ name }) => name)).toEqual(['Gui Dev iPhone', 'Gui Dev iPhone 2'])
+  expect(await helpers(session)).toHaveLength(2)
+  await chrome.evaluate((tab) => window.gui.closeTab(tab), activeTab)
+  await expect.poll(() => booted().map(({ name }) => name)).toEqual(['Gui Dev iPhone 2'])
+
+  // Nothing moving on its screen isn't a screen that stopped.
+  await chrome.getByRole('button', { name: 'Home', exact: true }).click()
+  const idle = Date.now() + 15_000
+  await expect
+    .poll(async () => {
+      expect((await device(session)).status).toBe('running')
+      return Date.now() > idle
+    }, BOOT)
+    .toBe(true)
+
+  const udid = booted()[0]?.udid ?? ''
+  const shut = Date.now()
+  execFileSync('/usr/bin/xcrun', ['simctl', 'shutdown', udid])
+  await expect
+    .poll(() => device(session), { intervals: [50] })
+    .toMatchObject({ status: 'failed', reason: 'boot_failed' })
+  console.log(`[e2e] shut down elsewhere, failed after ${Date.now() - shut} ms`)
+  await expect.poll(() => helpers(session)).toEqual([])
+  await chrome.getByRole('button', { name: 'Try again' }).click()
+  await expect.poll(async () => (await device(session)).status, BOOT).toBe('running')
+  // The first is free again.
+  expect(booted().map(({ name }) => name)).toEqual(['Gui Dev iPhone'])
+})
