@@ -5,15 +5,17 @@ import {
   useRef,
   useState,
 } from 'react'
-import { deviceFromView, viewPoint } from '../../../shared/coords'
+import { deviceFromView, deviceRectFromView, viewPoint, viewRectFrom } from '../../../shared/coords'
 import {
   DEVICE_PORT,
   type DeviceFrame,
   type DeviceInput,
   type RunningDevice,
 } from '../../../shared/device'
+import type { Point, Rect } from '../../../shared/types'
 import { gui } from '../lib/api'
 import { Button } from '../lib/ui'
+import { DRAG_THRESHOLD, DraggedArea, DragHint, isArea, PickHint, rectBetween } from '../pick/area'
 import { DeviceFrame as FrameEdge } from './device-frame'
 import { FramePainter } from './device-frames'
 import {
@@ -32,7 +34,16 @@ const LINE = 16
  * A phone's screen in the web preview's place, and the pointer, wheel and keys (while it has
  * the keyboard) that go to it.
  */
-export function DeviceScreen({ device, session }: { device: RunningDevice; session: string }) {
+export function DeviceScreen({
+  device,
+  session,
+  selecting,
+}: {
+  device: RunningDevice
+  session: string
+  /** Design mode is on: a drag picks an area, and the phone gets none of it */
+  selecting: boolean
+}) {
   const area = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const [size, setSize] = useState({ width: 0, height: 0 })
@@ -101,6 +112,7 @@ export function DeviceScreen({ device, session }: { device: RunningDevice; sessi
         ref={canvas}
         aria-label={`${device.name} screen`}
         tabIndex={0}
+        inert={selecting}
         data-device-screen=""
         className="absolute touch-none bg-surface"
         style={{ left: bounds.x, top: bounds.y, width: bounds.width, height: bounds.height }}
@@ -134,6 +146,98 @@ export function DeviceScreen({ device, session }: { device: RunningDevice; sessi
           for (const input of pastedInputs(event.clipboardData.getData('text/plain'))) send(input)
         }}
       />
+      {selecting && (
+        <AreaPick
+          bounds={bounds}
+          scale={placed.scale * scale}
+          onPick={(area) =>
+            gui.pickDeviceArea(session, deviceRectFromView(viewRectFrom(area), placed.scale))
+          }
+        />
+      )}
+    </div>
+  )
+}
+
+/**
+ * Design mode over the phone's screen at `bounds`, as over the page (pick/overlay.tsx), but
+ * for areas only: there's no element to click. `scale` is view pixels per point.
+ */
+function AreaPick({
+  bounds,
+  scale,
+  onPick,
+}: {
+  bounds: Rect
+  scale: number
+  onPick: (area: Rect) => void
+}) {
+  const overlay = useRef<HTMLDivElement>(null)
+  const press = useRef<{ start: Point; dragging: boolean } | null>(null)
+  const [area, setArea] = useState<Rect | null>(null)
+  const [hint, setHint] = useState(true)
+
+  // Esc is heard here.
+  useEffect(() => overlay.current?.focus({ preventScroll: true }), [])
+
+  const pointAt = (event: ReactPointerEvent): Point => {
+    const corner = event.currentTarget.getBoundingClientRect()
+    return {
+      x: Math.min(Math.max(event.clientX - corner.left, 0), bounds.width),
+      y: Math.min(Math.max(event.clientY - corner.top, 0), bounds.height),
+    }
+  }
+  const letGo = () => {
+    press.current = null
+    setArea(null)
+  }
+
+  return (
+    <div
+      ref={overlay}
+      role="application"
+      aria-label="Design mode"
+      tabIndex={-1}
+      data-device-pick=""
+      className="absolute cursor-crosshair touch-none overflow-hidden outline-none"
+      style={{ left: bounds.x, top: bounds.y, width: bounds.width, height: bounds.height }}
+      onPointerDown={(event) => {
+        if (event.button !== 0) return
+        event.currentTarget.setPointerCapture(event.pointerId)
+        press.current = { start: pointAt(event), dragging: false }
+      }}
+      onPointerMove={(event) => {
+        const pressed = press.current
+        if (!pressed) return
+        const at = pointAt(event)
+        const moved = Math.hypot(at.x - pressed.start.x, at.y - pressed.start.y)
+        if (!pressed.dragging && moved < DRAG_THRESHOLD) return
+        pressed.dragging = true
+        setHint(false)
+        setArea(rectBetween(pressed.start, at))
+      }}
+      onPointerUp={(event) => {
+        const pressed = press.current
+        if (!pressed || event.button !== 0) return
+        letGo()
+        const picked = rectBetween(pressed.start, pointAt(event))
+        if (pressed.dragging && isArea(picked)) onPick(picked)
+      }}
+      onPointerCancel={letGo}
+      onContextMenu={(event) => event.preventDefault()}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape') return
+        // Focus mode's Esc is for later.
+        event.preventDefault()
+        // Mid-drag it lets go of the area, and picking goes on.
+        if (press.current?.dragging) letGo()
+        else gui.stopSelecting()
+      }}
+    >
+      {area && <DraggedArea area={area} scale={scale} room={bounds} />}
+      <PickHint shown={hint}>
+        <DragHint />
+      </PickHint>
     </div>
   )
 }

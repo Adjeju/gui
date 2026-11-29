@@ -169,7 +169,7 @@ export function Toolbar({ state }: { state: WindowState }) {
     padding,
     sliding,
   })
-  const uncapturable = captureBlocked(preview, false)
+  const uncapturable = captureBlocked(preview, false, appUp(state))
   const capturable = uncapturable === null
   const shown = (tool: string) => fit(tool) !== 'hidden'
 
@@ -241,7 +241,10 @@ export function Toolbar({ state }: { state: WindowState }) {
             )}
             {/* Mounted while it's in the "…" menu too: ⇧⌘S opens its menu from here. */}
             <ScreenshotButton unavailable={uncapturable} hidden={!shown('screenshot')} />
-            <RecordButton state={state} unavailable={uncapturable} />
+            <RecordButton
+              state={state}
+              unavailable={preview.target === 'web' ? uncapturable : NOT_ON_PHONE}
+            />
           </div>
 
           {overflowing && (
@@ -844,11 +847,16 @@ async function screenshotUnder(button: HTMLElement | null) {
  */
 /**
  * Why the capture tools (Screenshot, Record, Select) can't be used just now, or null when they
- * can. They stay in the tab order then, aria-disabled, with this as their tooltip, so the
+ * can; a phone needs the app `up` (Record has none of a phone). They stay in the tab order then, aria-disabled, with this as their tooltip, so the
  * keyboard reaches them and hears why rather than skipping a dimmed button.
  */
-function captureBlocked(preview: PreviewState, board: boolean): string | null {
-  if (preview.target !== 'web') return NOT_ON_PHONE
+function captureBlocked(preview: PreviewState, board: boolean, up = true): string | null {
+  if (preview.target !== 'web') {
+    if (!up) return 'Start the dev server to capture'
+    return preview.device.status === 'running'
+      ? null
+      : `The ${DEVICE_NAMES[preview.target]} isn’t running`
+  }
   if (preview.website) return 'Only your own app can be captured'
   if (!preview.visible)
     return board ? 'Open a frame to capture it' : 'Start the dev server to capture'

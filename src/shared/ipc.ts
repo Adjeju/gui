@@ -1,6 +1,7 @@
 import type { AccountProfile, AccountState } from './account'
 import type { BoardCamera, FramePreset, SharpRequest } from './board'
 import type { ChatTurnUpdate } from './chat-transport'
+import type { DeviceRect } from './coords'
 import type { DeviceInput, PreviewTarget } from './device'
 import type { FindCommand, FindResult } from './find'
 import type { GitHubState } from './github'
@@ -138,6 +139,7 @@ export const Send = {
   pickHover: 'pick:hover',
   pickElement: 'pick:element',
   pickArea: 'pick:area',
+  pickDeviceArea: 'pick:device-area',
   editPreviewText: 'pick:edit-text',
   pickWheel: 'pick:wheel',
   endGuide: 'pick:end-guide',
@@ -575,6 +577,8 @@ export interface GuiApi {
   pickElement(at: Point): void
   /** A drag picks the area `rect` as a screenshot, after what's picked */
   pickArea(rect: Rect): void
+  /** The same over the phone's screen, in its pixels; the chrome only */
+  pickDeviceArea(session: string, rect: DeviceRect): void
   /** A double-click at `at` edits the text there in place, in the page; it ends picking */
   editPreviewText(at: Point): void
   /** The wheel over the overlay scrolls the page under it */

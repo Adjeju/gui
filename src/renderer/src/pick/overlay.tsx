@@ -18,19 +18,19 @@ import { cn } from '../lib/cn'
 import { ChevronLeft, ChevronRight, Undo2, X } from '../lib/icons'
 import { trackDrag } from '../lib/pointer-drag'
 import { Button, Counter, IconButton, Kbd } from '../lib/ui'
+import {
+  AreaLabel,
+  DRAG_THRESHOLD,
+  DraggedArea,
+  DragHint,
+  isArea,
+  PickHint,
+  place,
+  rectBetween,
+} from './area'
 
-/** A press that moves less than this is a click; further, a drag for an area. */
-const DRAG_THRESHOLD = 4
-/** Smaller than this either way, a drag is taken as a click after all. */
-const MIN_AREA = 8
 /** A double-click's second click, until main says the system's interval (picker.ts) */
 const SECOND_CLICK_MS = 400
-/** The label's height (h-5) */
-const LABEL_HEIGHT = 20
-/** Between the label and the outline, so the label doesn't sit on what's above the element */
-const LABEL_GAP = 4
-/** Labels this close to the right edge hang from the outline's right end instead */
-const LABEL_ROOM = 180
 
 const IDLE: PickOverlayState = { hover: null, picked: [], busy: false, scale: 1, run: 0 }
 
@@ -119,7 +119,7 @@ export function PickOverlay() {
     if (!pressed || event.button !== 0) return
     const at = pointAt(event)
     const area = rectBetween(pressed.start, at)
-    if (pressed.dragging && area.width >= MIN_AREA && area.height >= MIN_AREA) {
+    if (pressed.dragging && isArea(area)) {
       gui.pickArea(area)
     } else if (pressed.second) {
       gui.editPreviewText(pressed.start)
@@ -161,6 +161,7 @@ export function PickOverlay() {
   // The bar on its own: this overlay is only as big as it is (main/picker.ts).
   if (variations) return variations
   const area = drag ? rectBetween(drag.start, drag.end) : null
+  const view = { width: window.innerWidth, height: window.innerHeight }
 
   return (
     <div
@@ -208,30 +209,25 @@ export function PickOverlay() {
       {state.hover && !area && (
         <>
           <Outline rect={state.hover.rect} kind="hover" />
-          <Label rect={state.hover.rect}>
+          <AreaLabel rect={state.hover.rect} room={view}>
             {state.hover.name && <span className="shrink-0 font-medium">{state.hover.name}</span>}
             {state.hover.component && (
               <span className="min-w-0 truncate opacity-75">{state.hover.component}</span>
             )}
             <span className="shrink-0 tabular-nums opacity-75">{state.hover.size}</span>
-          </Label>
+          </AreaLabel>
         </>
       )}
-      {area && (
-        <>
-          <div
-            className="pointer-events-none absolute rounded-sm border border-accent bg-accent-soft"
-            // The page outside the area dims, the way a screenshot tool shows what it takes.
-            style={{ ...place(area), boxShadow: '0 0 0 100vmax var(--scrim)' }}
-          />
-          <Label rect={area} below>
-            <span className="tabular-nums">
-              {Math.round(area.width / state.scale)} × {Math.round(area.height / state.scale)}
-            </span>
-          </Label>
-        </>
-      )}
-      <Hint shown={hintRun !== 0 && hintRun === state.run} />
+      {area && <DraggedArea area={area} scale={state.scale} room={view} />}
+      <PickHint shown={hintRun !== 0 && hintRun === state.run}>
+        <span>
+          <span className="font-medium text-fg">Click</span> an element
+        </span>
+        <DragHint />
+        <span>
+          <span className="font-medium text-fg">Double-click</span> text to edit it
+        </span>
+      </PickHint>
     </div>
   )
 }
@@ -580,79 +576,3 @@ function Outline({
     </div>
   )
 }
-
-/** The outline's name tag: over its top-left corner, or inside it when there's no room above. */
-function Label({
-  rect,
-  below = false,
-  children,
-}: {
-  rect: Rect
-  below?: boolean
-  children: ReactNode
-}) {
-  const nearRight = rect.x > window.innerWidth - LABEL_ROOM
-  const top = below
-    ? Math.min(rect.y + rect.height + LABEL_GAP, window.innerHeight - LABEL_HEIGHT)
-    : rect.y >= LABEL_HEIGHT + LABEL_GAP
-      ? rect.y - LABEL_HEIGHT - LABEL_GAP
-      : Math.max(rect.y + LABEL_GAP, 2)
-  const right = Math.max(2, window.innerWidth - rect.x - rect.width)
-  const left = Math.max(2, rect.x)
-  // Never past the view's far edge: a long name truncates instead.
-  const horizontal = nearRight
-    ? { right, maxWidth: window.innerWidth - right - 2 }
-    : { left, maxWidth: window.innerWidth - left - 2 }
-  return (
-    <div
-      data-label=""
-      className="pointer-events-none absolute flex h-5 items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-sm bg-accent px-1.5 text-caption text-accent-fg shadow-raised"
-      style={{ top, ...horizontal }}
-    >
-      {children}
-    </div>
-  )
-}
-
-function Hint({ shown }: { shown: boolean }) {
-  return (
-    <div
-      aria-hidden={!shown}
-      className={cn(
-        // As wide as its words, up to the overlay's width less the margins (a phone frame is
-        // narrow): then whole phrases wrap to a second row, never a phrase across two.
-        'pointer-events-none absolute top-2 right-2 left-2 flex w-fit flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-line bg-overlay px-2.5 py-1.5 text-small text-muted shadow-popover transition-opacity duration-(--motion-panel) *:whitespace-nowrap',
-        shown
-          ? 'opacity-100'
-          : 'opacity-0 duration-(--motion-exit) ease-in motion-reduce:duration-(--motion-fade)',
-      )}
-    >
-      {/* Gestures in words, keys as keycaps */}
-      <span>
-        <span className="font-medium text-fg">Click</span> an element
-      </span>
-      <span>
-        <span className="font-medium text-fg">Drag</span> for a screenshot
-      </span>
-      <span>
-        <span className="font-medium text-fg">Double-click</span> text to edit it
-      </span>
-      <span className="flex items-center gap-1">
-        <Kbd>Esc</Kbd> when done
-      </span>
-    </div>
-  )
-}
-
-function rectBetween(a: Point, b: Point): Rect {
-  const x = Math.min(a.x, b.x)
-  const y = Math.min(a.y, b.y)
-  return { x, y, width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y) }
-}
-
-const place = (rect: Rect) => ({
-  left: rect.x,
-  top: rect.y,
-  width: rect.width,
-  height: rect.height,
-})

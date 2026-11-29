@@ -185,8 +185,7 @@ export function onScreen(
   point: DevicePoint,
   screen: { width: number; height: number },
 ): DevicePoint {
-  const within = (value: number, size: number) =>
-    Math.min(Math.max(Math.round(value), 0), size - 1)
+  const within = (value: number, size: number) => Math.min(Math.max(Math.round(value), 0), size - 1)
   return devicePoint(within(point.x, screen.width), within(point.y, screen.height))
 }
 

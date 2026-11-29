@@ -1,7 +1,9 @@
 import { isAbsolute, relative, resolve, sep } from 'node:path'
-import { dialog, type NativeImage } from 'electron'
+import { dialog, type NativeImage, nativeImage } from 'electron'
 import { MAX_PNG_BYTES } from '../shared/bounded'
+import { type DeviceRect, shotRectFromDevice } from '../shared/coords'
 import type { ImageAttachment, PreviewFrame, ProjectInfo, Rect } from '../shared/types'
+import { encodeWithin, fitWithin } from './agent-image'
 import type { DeveloperToolsStatus } from './developer-tools'
 import { firstCommandWord, type InstallTarget } from './setup'
 import type { TabState } from './tab-host'
@@ -68,6 +70,28 @@ export function previewFrame(before: Rect, after: Rect): PreviewFrame | null {
     height: after.height,
     before: { ...before, x: before.x - after.x, y: before.y - after.y },
   }
+}
+
+/** A picked area's picture is this wide at most, as the page's is (inspector.ts `capture`). */
+const CROP_WIDTH = 1200
+
+/** `area` of a screenshot of a phone's `screen`, small enough for the agent. */
+export function cropScreen(
+  png: Uint8Array,
+  area: DeviceRect,
+  screen: { width: number; height: number },
+) {
+  const image = nativeImage.createFromBuffer(Buffer.from(png))
+  if (image.isEmpty()) throw new Error('the screen couldn’t be read')
+  const { x, y, width, height } = shotRectFromDevice(area, image.getSize().width / screen.width)
+  const cropped = image.crop({
+    x: Math.round(x),
+    y: Math.round(y),
+    width: Math.max(1, Math.round(width)),
+    height: Math.max(1, Math.round(height)),
+  })
+  const { data, mimeType } = encodeWithin(fitWithin(cropped, { width: CROP_WIDTH }))
+  return { data: data.toString('base64'), mimeType }
 }
 
 /** "<project> 2026-10-03 at 14.05.09", the way macOS names screenshots. */

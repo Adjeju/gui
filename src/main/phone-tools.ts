@@ -174,7 +174,9 @@ export class PhoneTools {
       throw new Error('Take preview_screenshot first: x and y are in its pixels.')
     const { width, height } = state.screen
     if (shot.screen.width !== width || shot.screen.height !== height)
-      throw new Error(`The ${this.name} was turned since the last preview_screenshot: take another.`)
+      throw new Error(
+        `The ${this.name} was turned since the last preview_screenshot: take another.`,
+      )
     return { session, shot }
   }
 

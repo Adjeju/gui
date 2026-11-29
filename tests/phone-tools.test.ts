@@ -1,0 +1,281 @@
+import { describe, expect, test } from 'bun:test'
+import type { EncodableImage } from '../src/main/agent-image'
+import { registerPreviewTools } from '../src/main/mcp-preview-tools'
+import { PhoneTools, type ShownPhone } from '../src/main/phone-tools'
+import { PreviewTools } from '../src/main/preview-tools'
+import { describeRegion, describeViewport } from '../src/main/prompt'
+import { shotPoint } from '../src/shared/coords'
+import type { DeviceInput, DeviceState } from '../src/shared/device'
+
+// The agent's tools with a phone in the web page's place: which work there, and where a place
+// in the screenshot it was shown is on the phone.
+
+const SCREEN = { width: 1179, height: 2556 }
+
+class Picture implements EncodableImage {
+  constructor(
+    readonly width: number,
+    readonly height: number,
+  ) {}
+  getSize() {
+    return { width: this.width, height: this.height }
+  }
+  toPNG() {
+    return Buffer.from('png')
+  }
+  toJPEG() {
+    return Buffer.from('jpeg')
+  }
+  resize({ width, height }: { width: number; height: number }) {
+    return new Picture(width, height) as this
+  }
+  isEmpty() {
+    return false
+  }
+}
+
+function phone() {
+  const inputs: DeviceInput[] = []
+  const urls: (string | null)[] = []
+  let state: DeviceState = {
+    status: 'running',
+    name: 'iPhone 17',
+    screen: SCREEN,
+    scale: 3,
+    orientation: 'portrait',
+  }
+  const session = {
+    id: 'one',
+    get state() {
+      return state
+    },
+    input: (input: DeviceInput) => void inputs.push(input),
+    screenshot: async () => new Uint8Array([1]),
+    setUrl: (url: string | null) => void urls.push(url),
+    reopen: () => void urls.push('again'),
+  }
+  const shown: ShownPhone = { name: 'iPhone', session, shown: true }
+  let showing: ShownPhone | null = shown
+  return {
+    host: () => showing,
+    inputs,
+    urls,
+    /** The touches as short lines */
+    touches: () =>
+      inputs.map((input) =>
+        input.kind === 'touch' ? `${input.phase} ${input.at.x},${input.at.y}` : input.kind,
+      ),
+    set: (next: Partial<ShownPhone> | null) => {
+      showing = next && { ...shown, ...next }
+    },
+    become: (next: DeviceState) => {
+      state = next
+    },
+  }
+}
+
+function phoneTools() {
+  const on = phone()
+  const tools = new PhoneTools(
+    on.host,
+    () => {},
+    () => new Picture(SCREEN.width, SCREEN.height),
+  )
+  return { on, tools }
+}
+
+describe('places on the phone', () => {
+  test('are in the pixels of the last screenshot, which fits the agent', async () => {
+    const { on, tools } = phoneTools()
+    await expect(tools.tap(shotPoint(1, 1))).rejects.toThrow('Take preview_screenshot first')
+    const shot = await tools.screenshot()
+    expect(shot).toMatchObject({ width: 904, height: 1960 })
+    await tools.tap(shotPoint(452, 980))
+    expect(on.touches()).toEqual(['down 590,1278', 'up 590,1278'])
+    await expect(tools.tap(shotPoint(904, 10))).rejects.toThrow('outside the 904×1960')
+    on.inputs.splice(0)
+    await tools.tap(shotPoint(903.9, 1959.9))
+    expect(on.touches()[0]).toBe('down 1178,2555')
+  })
+
+  test('a drag goes the other way, to the screen’s edge at most, and lifts where it ends', async () => {
+    const { on, tools } = phoneTools()
+    await tools.screenshot()
+    await tools.scroll(shotPoint(452, 980), shotPoint(0, 5000))
+    const touches = on.touches()
+    expect(touches[0]).toBe('down 590,1278')
+    expect(touches.at(-1)).toBe('up 590,0')
+    expect(touches.slice(1, -1).every((line) => line.startsWith('move 590,'))).toBe(true)
+    on.inputs.splice(0)
+    await tools.scroll(null, shotPoint(-100, 0))
+    expect(on.touches()[0]).toBe('down 590,1278')
+    expect(on.touches().at(-1)).toBe('up 720,1278')
+    await expect(tools.scroll(null, shotPoint(0, 0))).rejects.toThrow('nowhere')
+  })
+
+  test('gestures go one at a time', async () => {
+    const { on, tools } = phoneTools()
+    await tools.screenshot()
+    await Promise.all([tools.tap(shotPoint(0, 0)), tools.tap(shotPoint(100, 0)), tools.type('a')])
+    expect(on.touches()).toEqual(['down 0,0', 'up 0,0', 'down 130,0', 'up 130,0', 'text'])
+  })
+
+  test('a turned phone, or another, needs another screenshot', async () => {
+    const { on, tools } = phoneTools()
+    await tools.screenshot()
+    on.become({
+      status: 'running',
+      name: 'iPhone 17',
+      screen: { width: 2556, height: 1179 },
+      scale: 3,
+      orientation: 'landscape',
+    })
+    await expect(tools.tap(shotPoint(1, 1))).rejects.toThrow('was turned')
+  })
+
+  test('nothing reaches a phone that isn’t on screen', async () => {
+    const { on, tools } = phoneTools()
+    await tools.screenshot()
+    on.set({ shown: false })
+    await expect(tools.tap(shotPoint(1, 1))).rejects.toThrow("isn't on screen now")
+    on.set({})
+    on.become({ status: 'failed', reason: 'stream_failed', message: 'The phone stopped.' })
+    await expect(tools.screenshot()).rejects.toThrow('The phone stopped.')
+    expect(on.inputs).toEqual([])
+  })
+
+  test('typing and keys', async () => {
+    const { on, tools } = phoneTools()
+    await tools.type('hi')
+    for (const key of ['Enter', 'Space', 'Backspace', 'Home'] as const) await tools.press(key)
+    expect(on.inputs).toEqual([
+      { kind: 'text', text: 'hi' },
+      { kind: 'text', text: '\n' },
+      { kind: 'text', text: ' ' },
+      { kind: 'text', text: '\b' },
+      { kind: 'key', key: 'home' },
+    ])
+    expect(() => tools.press('Tab')).toThrow('only Enter, Space, Backspace, Home')
+  })
+})
+
+type Call = (args: Record<string, unknown>) => Promise<{
+  isError?: boolean
+  content: { type: string; text?: string }[]
+}>
+
+/** Every tool, registered on a preview whose page fails the test if anything touches it. */
+function registered() {
+  const on = phone()
+  const untouchable = new Proxy(
+    {},
+    {
+      get() {
+        throw new Error('The hidden page was touched')
+      },
+    },
+  ) as never
+  const tools = new PreviewTools({
+    wc: untouchable,
+    inspector: untouchable,
+    problems: untouchable,
+    website: untouchable,
+    guides: untouchable,
+    pointer: untouchable,
+    viewScale: () => 1,
+    devOrigin: () => 'http://localhost:5173',
+    phone: on.host,
+  } as unknown as ConstructorParameters<typeof PreviewTools>[0])
+  const calls = new Map<string, Call>()
+  const server = {
+    registerTool: (name: string, _config: unknown, call: Call) => void calls.set(name, call),
+  }
+  registerPreviewTools(server as never, tools, {} as never)
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const result = await calls.get(name)?.(args)
+    const said = result?.content.map((item) => item.text ?? '').join('\n') ?? ''
+    return { error: result?.isError === true, said }
+  }
+  return { on, call }
+}
+
+describe('the tools on a phone', () => {
+  for (const [name, args] of [
+    ['preview_snapshot', {}],
+    ['preview_click', { selector: 'button' }],
+    ['preview_hover', { selector: 'button' }],
+    ['preview_type', { selector: 'input', text: 'hi' }],
+    ['preview_press', { key: 'Enter', selector: 'input' }],
+    ['preview_scroll', { deltaY: 100, selector: 'main' }],
+    ['preview_wait', { text: 'Done' }],
+    ['preview_point', { caption: 'Here' }],
+    ['preview_variations', { set: 'hero', variants: [{ id: 'a', name: 'A' }] }],
+    ['preview_guides', { add: [{ direction: 'vertical', at: 10 }] }],
+    ['preview_screenshot', { selector: 'h1' }],
+    ['preview_screenshot', { width: 390 }],
+    ['preview_screenshot', { fullPage: true }],
+    ['preview_motion', { play: 'watch' }],
+    ['preview_inspect', { selector: 'h1' }],
+    ['preview_console', {}],
+    ['preview_open_website', { url: 'https://example.com' }],
+    ['preview_back', {}],
+  ] as const) {
+    test(`${name} ${JSON.stringify(args)} says what works there`, async () => {
+      const { on, call } = registered()
+      const { error, said } = await call(name, args)
+      expect(error).toBe(true)
+      expect(said).toStartWith("The preview is on an iPhone, where this doesn't work: use ")
+      expect(on.inputs).toEqual([])
+    })
+  }
+
+  test('the rest act on it', async () => {
+    const { on, call } = registered()
+    expect(await call('preview_type', { text: 'hi' })).toEqual({
+      error: false,
+      said: 'Typed on the iPhone.',
+    })
+    expect((await call('preview_press', { key: 'Home' })).error).toBe(false)
+    expect(on.inputs).toEqual([
+      { kind: 'text', text: 'hi' },
+      { kind: 'key', key: 'home' },
+    ])
+    expect((await call('preview_click', { x: 5 })).said).toContain('Pass `x` and `y`')
+    expect((await call('preview_click', { x: 5, y: 5 })).said).toContain('preview_screenshot first')
+    expect((await call('preview_wait', { ms: 1 })).said).toBe('Waited 1ms.')
+    expect((await call('preview_navigate', { path: '/pricing' })).said).toContain(
+      'http://localhost:5173/pricing',
+    )
+    expect((await call('preview_reload')).error).toBe(false)
+    expect(on.urls).toEqual([null, 'http://localhost:5173/pricing', 'again'])
+  })
+
+  test('back on a page, places are refused', async () => {
+    const { on, call } = registered()
+    on.set(null)
+    const { error, said } = await call('preview_type', { text: 'hi' })
+    expect(error).toBe(true)
+    expect(said).not.toContain('iPhone')
+    expect(on.inputs).toEqual([])
+  })
+})
+
+test('the prompt says the preview is a phone, and an area is of its screen', () => {
+  const screen = { name: 'iPhone', width: 393, height: 852, fixed: true, phone: true } as const
+  expect(describeViewport(screen)).toBe(
+    'The user is viewing the preview on an iPhone (393×852 points), not as a web page.',
+  )
+  expect(describeViewport({ ...screen, width: 0, height: 0 })).toContain("isn't up now")
+  const area = describeRegion({
+    kind: 'region',
+    id: 'a',
+    phone: 'iPhone',
+    url: 'http://localhost:5173/',
+    viewport: { width: 393, height: 852 },
+    rect: { x: 10, y: 20, width: 100, height: 50 },
+    screenshot: null,
+    container: null,
+  })
+  expect(area).toContain("Area: 100×50 points at (10, 20) of the iPhone's screen")
+  expect(area).toContain('http://localhost:5173/')
+})

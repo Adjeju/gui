@@ -31,9 +31,18 @@ import {
   isFrameId,
   parseManifest,
 } from '../shared/board'
-import { viewPointFrom } from '../shared/coords'
+import {
+  type DeviceRect,
+  deviceRect,
+  deviceRectFromPoints,
+  onScreenRect,
+  pointsFromDevice,
+  viewPointFrom,
+  viewRectFrom,
+} from '../shared/coords'
 import {
   DEVICE_KINDS,
+  DEVICE_NAMES,
   type DeviceInput,
   type DeviceState,
   type PreviewTarget,
@@ -45,7 +54,7 @@ import {
   type FrameArrangement,
   type GuidePointerPhase,
 } from '../shared/ipc'
-import { RULER_SIZE } from '../shared/layout'
+import { placeFrame, RULER_SIZE } from '../shared/layout'
 import { REVEAL_IN_FILES, YOUR_COMPUTER } from '../shared/platform'
 import { PreviewText } from '../shared/preview-text'
 import { SHORTCUTS } from '../shared/shortcuts'
@@ -139,6 +148,7 @@ import { nodeRuntime } from './node-runtime'
 import { nodeRanges, nodeVersionIn, oldestAllowed, wantsGuiNode } from './node-version'
 import type { OutsideTarget } from './outside-mcp'
 import { prefersReducedMotion } from './panel-flight'
+import type { ShownPhone } from './phone-tools'
 import { type Outlined, Picker } from './picker'
 import { getPrefs, recordRecentModel, saveAgentSetting, savePreviewTarget, setPrefs } from './prefs'
 import type { AgentPointer } from './preview-interactions'
@@ -189,6 +199,7 @@ import { ChatPanel, type ChatPanelOwner } from './tab-chat-panel'
 import {
   appRoot,
   chatImage,
+  cropScreen,
   frameError,
   inCanvas,
   needsNode,
@@ -544,6 +555,8 @@ export class ProjectTab implements ChatPanelOwner {
   private clickPick: { before: Picked[]; dropped: boolean } | null = null
   /** The screenshot menu is open or its capture is running. */
   private screenshotting = false
+  /** The app's address as a phone was last sent it */
+  private phoneSent: { device: DeviceSession; url: string | null } | null = null
   disposed = false
   private opening: string | null = null
   /** Pending "after" capture and re-highlight of the element a finished turn edited. */
@@ -1158,7 +1171,9 @@ export class ProjectTab implements ChatPanelOwner {
         const status = describeServer(this.state)
           .split('\n')[0]
           .replace(/^Status: /, '')
-        return `Dev server: ${status}.`
+        const { target } = this.state.preview
+        const phone = target === 'web' ? '' : ` Preview: on an ${DEVICE_NAMES[target]}.`
+        return `Dev server: ${status}.${phone}`
       },
       live,
       closed: resources.signal,
@@ -1631,6 +1646,7 @@ export class ProjectTab implements ChatPanelOwner {
       setStartCommand: (input) => this.setStartCommandForAgent(input),
       guide: (node, caption) => this.guideStep(this.picker, node, caption),
       pointer: this.agentPointer(this.picker),
+      phone: () => (current() ? this.shownPhone() : null),
       variations: (input) => this.variations.show(input),
       // A late call from an opening since replaced mustn't touch the next project's guides.
       guides: {
@@ -2409,7 +2425,7 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   private onDevServer(state: DevServerState) {
-    this.resources.device?.setUrl(this.phoneUrl(state))
+    this.sendPhoneUrl(state)
     const held = this.heldExit
     if (held?.generation === this.resources.generation && state.status === 'exited') {
       held.state = state
@@ -2429,6 +2445,7 @@ export class ProjectTab implements ChatPanelOwner {
       return
     }
     this.patch({ devServer: state })
+    this.endLostSelecting()
     if (state.status === 'running' && state.url && !wasRunning) {
       track('preview_opened')
       void this.loadPreview(state.url)
@@ -2522,8 +2539,20 @@ export class ProjectTab implements ChatPanelOwner {
       if (!this.disposed)
         this.patchPreview({ target, device: state, deviceSession: id, still: null })
     }
-    const session = showDevice(resources, target, createDriver(target), changed)
-    session.setUrl(this.phoneUrl())
+    showDevice(resources, target, createDriver(target), changed)
+    this.sendPhoneUrl()
+  }
+
+  /**
+   * The app's address to the phone, when it changed: the agent may have opened another of its
+   * pages there meanwhile.
+   */
+  private sendPhoneUrl(devServer = this.state.devServer) {
+    const { device } = this.resources
+    const url = this.phoneUrl(devServer)
+    if (!device || (this.phoneSent?.device === device && this.phoneSent.url === url)) return
+    this.phoneSent = { device, url }
+    device.setUrl(url)
   }
 
   /** The app's address for a phone: its server's, or else the one the user typed. */
@@ -2543,6 +2572,23 @@ export class ProjectTab implements ChatPanelOwner {
   /** A phone is in the web page's place, or on its way there. */
   get showsPhone() {
     return this.state.preview.target !== 'web'
+  }
+
+  /** The phone's screen is on the canvas: it's running, and so is the app. */
+  private get phoneShown() {
+    const { device } = this.resources
+    return this.showsPhone && device?.state.status === 'running' && this.phoneUrl() !== null
+  }
+
+  /** The phone as the agent's tools use it; null while the preview is a page's. */
+  private shownPhone(): ShownPhone | null {
+    const { target } = this.state.preview
+    if (target === 'web') return null
+    return {
+      name: DEVICE_NAMES[target],
+      session: this.resources.device,
+      shown: this.phoneShown,
+    }
   }
 
   /** The preview shows a page, not a phone. */
@@ -2919,13 +2965,21 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   async setSelecting(on: boolean) {
-    if (on === this.picker.picking) return
+    if (on === (this.picker.picking || (this.showsPhone && this.state.preview.selecting))) return
     if (!on) {
       this.patchPreview({ selecting: false })
       return
     }
     // What's picked goes to the chat: an opening without one starts it.
     this.startHeldChat()
+    if (this.showsPhone) {
+      if (!this.phoneShown || !this.resources.chat || this.host.sheetShown) return
+      // The chrome draws the phone, and what's dragged out over it (device-screen.tsx).
+      if (this.host.win.isFocused()) this.host.win.webContents.focus()
+      this.panel.untuck()
+      this.patchPreview({ selecting: true })
+      return
+    }
     // Only pick from the local app: what's picked is sent to the agent.
     const local = isLoopback(this.preview.webContents.getURL()) && !this.website
     if (!this.pageShown || !this.resources.chat || !local) return
@@ -2981,6 +3035,13 @@ export class ProjectTab implements ChatPanelOwner {
         this.inspectArea(area, project),
       ),
     )
+  }
+
+  /** A drag over the phone's screen while selecting: picks that area of it as a screenshot. */
+  pickDeviceArea(session: string, rect: DeviceRect) {
+    const { device } = this.resources
+    if (!this.state.preview.selecting || !this.phoneShown || device?.id !== session) return
+    this.queuePick(() => this.readPick(null, () => this.inspectDeviceArea(device, rect)))
   }
 
   pickHover(at: Point | null) {
@@ -3386,18 +3447,19 @@ export class ProjectTab implements ChatPanelOwner {
 
   /**
    * Reads a pick and puts it in the selection, after what's there; the keyboard goes to the
-   * message box, where its marker is. `pending` is outlined meanwhile. A pick that failed says
-   * why in the composer.
+   * message box, where its marker is. `pending` is outlined meanwhile (null: an area of the
+   * phone's screen). A pick that failed says why in the composer.
    */
   private async readPick(
-    pending: Outlined,
+    pending: Outlined | null,
     read: (project: ProjectInfo) => Promise<Picked>,
     /** The pick was dropped while it was read (a double-click's first click) */
     dropped: () => boolean = () => false,
   ) {
     const project = this.state.project
     const chat = this.resources.chat
-    if (!project || !chat || !isLoopback(this.preview.webContents.getURL())) return
+    if (!project || !chat) return
+    if (pending && !isLoopback(this.preview.webContents.getURL())) return
     this.pendingPick = pending
     this.picker.setBusy(true)
     this.syncOutlined()
@@ -3408,11 +3470,15 @@ export class ProjectTab implements ChatPanelOwner {
       this.cancelRehighlight()
       chat.addToSelection(picked)
       this.panel.focusAfterPick()
-      this.panel.dodge(picked.rect, this.placement, this.emulation.scale)
+      if (pending) this.panel.dodge(picked.rect, this.placement, this.emulation.scale)
+      else if (isRegion(picked)) {
+        const { bounds, scale } = placeFrame(picked.viewport, this.previewArea())
+        this.panel.dodge(picked.rect, bounds, scale)
+      }
     } catch (error) {
       if (chat !== this.resources.chat || dropped()) return
       const message = error instanceof Error ? error.message : String(error)
-      const what = pending.kind === 'region' ? 'area' : 'element'
+      const what = pending?.kind === 'element' ? 'element' : 'area'
       chat.setSelectionError(`Couldn't read that ${what}: ${message}`)
     } finally {
       this.pendingPick = null
@@ -3450,6 +3516,29 @@ export class ProjectTab implements ChatPanelOwner {
     }
   }
 
+  /** A screenshot of an area of the phone's screen, whose places are in its points. */
+  private async inspectDeviceArea(device: DeviceSession, rect: DeviceRect): Promise<RegionContext> {
+    const { state } = device
+    if (state.status !== 'running') throw new Error('the phone isn’t running')
+    const { screen, scale } = state
+    const area = onScreenRect(rect, screen)
+    if (area.width < 2 || area.height < 2) throw new Error('it has no size on the screen')
+    const shot = cropScreen(await device.screenshot(), area, screen)
+    const inPoints = pointsFromDevice(area, scale)
+    const whole = pointsFromDevice(deviceRect(0, 0, screen.width, screen.height), scale)
+    return {
+      kind: 'region',
+      id: randomUUID(),
+      phone: DEVICE_NAMES[device.kind],
+      url: this.phoneUrl() ?? '',
+      viewport: { width: whole.width, height: whole.height },
+      rect: inPoints,
+      screenshot: `data:${shot.mimeType};base64,${shot.data}`,
+      crop: { area: inPoints, element: inPoints },
+      container: null,
+    }
+  }
+
   /**
    * Where the pointer is over the preview (its coordinates), so picking outlines what's under
    * it at once, without waiting for it to move; null when it's elsewhere.
@@ -3484,7 +3573,9 @@ export class ProjectTab implements ChatPanelOwner {
   private syncOutlined() {
     const outlined = (this.resources.chat?.meta.selection ?? []).flatMap((picked): Outlined[] => {
       if (isRegion(picked)) {
-        return picked.crop ? [{ id: picked.id, kind: 'region', area: picked.crop.area }] : []
+        return picked.crop && !picked.phone
+          ? [{ id: picked.id, kind: 'region', area: picked.crop.area }]
+          : []
       }
       const node = this.pickedNodes.get(picked.id)
       return node === undefined ? [] : [{ id: picked.id, kind: 'element', node }]
@@ -3513,7 +3604,8 @@ export class ProjectTab implements ChatPanelOwner {
       return
     }
     if (isRegion(target)) {
-      if (target.crop) void this.inspector.highlightArea(target.crop.area).catch(() => undefined)
+      if (target.crop && !target.phone)
+        void this.inspector.highlightArea(target.crop.area).catch(() => undefined)
       return
     }
     const node = this.pickedNodes.get(target.id)
@@ -3554,6 +3646,16 @@ export class ProjectTab implements ChatPanelOwner {
   private promptViewport(): PromptViewport | null {
     // On a canvas's board there's no page in sight; the canvas block says what is.
     if (this.resources.board && !this.resources.board.openId) return null
+    const phone = this.shownPhone()
+    if (phone) {
+      const state = phone.session?.state
+      const size =
+        phone.shown && state?.status === 'running'
+          ? pointsFromDevice(deviceRect(0, 0, state.screen.width, state.screen.height), state.scale)
+          : { width: 0, height: 0 }
+      const { width, height } = size
+      return { name: phone.name, width, height, fixed: true, phone: true }
+    }
     // The user's own, while the agent's check shows another for a moment.
     const { name, size } = viewportSpec(this.agentViewport.user ?? this.state.preview.viewport)
     if (size) return { name, ...size, fixed: true }
@@ -4420,11 +4522,14 @@ export class ProjectTab implements ChatPanelOwner {
   /**
    * Shows the changed element in the turn, next to how it looked when it was picked: framed
    * like the pick's crop, so the two line up (see `matchingArea`). An area is the same part
-   * of the page again.
+   * of the page again, or of the phone's screen. On a phone, anything else is its whole screen.
    */
   private async captureAfter(chat: ChatController, turnId: string, shown: Picked) {
     const tools = this.resources.previewTools
-    if (!tools || chat !== this.resources.chat || !this.state.preview.visible) return
+    if (!tools || chat !== this.resources.chat) return
+    if (this.showsPhone) return this.captureAfterOnPhone(chat, turnId, shown)
+    // An area of the phone's screen is nowhere on the page.
+    if (!this.state.preview.visible || (isRegion(shown) && shown.phone)) return
     const crop = shown.crop ?? null
     const options = isRegion(shown)
       ? { area: crop?.area }
@@ -4433,6 +4538,32 @@ export class ProjectTab implements ChatPanelOwner {
     if (chat !== this.resources.chat) return
     const frame = shot && crop ? previewFrame(crop.area, shot.area) : null
     chat.setPreviewAfter(turnId, thumbnail(shot), frame)
+  }
+
+  private async captureAfterOnPhone(chat: ChatController, turnId: string, shown: Picked) {
+    const { device } = this.resources
+    if (!device || !this.phoneShown || device.state.status !== 'running') return
+    const { screen, scale } = device.state
+    const png = await device.screenshot().catch(() => null)
+    if (
+      !png ||
+      nativeImage.createFromBuffer(Buffer.from(png)).isEmpty() ||
+      chat !== this.resources.chat
+    )
+      return
+    const whole = deviceRect(0, 0, screen.width, screen.height)
+    const inPoints = pointsFromDevice(whole, scale)
+    // The same area, unless the phone is turned or is another since.
+    const same =
+      isRegion(shown) &&
+      shown.phone === DEVICE_NAMES[device.kind] &&
+      shown.viewport.width === inPoints.width &&
+      shown.viewport.height === inPoints.height
+    const area =
+      same && shown.crop
+        ? onScreenRect(deviceRectFromPoints(viewRectFrom(shown.crop.area), scale), screen)
+        : whole
+    chat.setPreviewAfter(turnId, thumbnail(cropScreen(png, area, screen)), null)
   }
 
   /**
@@ -4453,8 +4584,7 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** Re-finds an element after hot reload (its old node is gone) and highlights it. */
   private async highlightSelector(selector: string | undefined) {
-    if (!selector || !this.state.preview.visible || this.resources.chat?.meta.selection.length)
-      return
+    if (!selector || !this.pageShown || this.resources.chat?.meta.selection.length) return
     const generation = this.rehighlightGeneration
     // A turn or pick can start while this waits on the inspector; checked again under its lock.
     const current = () =>
@@ -4574,12 +4704,8 @@ export class ProjectTab implements ChatPanelOwner {
       // Inspect mode's hover highlight is drawn into the page, so leave it first.
       if (this.state.preview.selecting) await this.setSelecting(false)
       // At the display's own resolution, and without the selection highlight.
-      const shot = await tools.screenshot({
-        fullPage: action === 'copy-full-page',
-        fullResolution: true,
-      })
+      const png = await this.captureForUser(tools, action === 'copy-full-page')
       const name = screenshotName(project.name)
-      const png = Buffer.from(shot.data, 'base64')
       switch (action) {
         case 'copy':
         case 'copy-full-page':
@@ -4601,8 +4727,19 @@ export class ProjectTab implements ChatPanelOwner {
     }
   }
 
-  /** Like the agent's tools: only the local app, never a page it linked to or a website. */
+  private async captureForUser(tools: PreviewTools, fullPage: boolean) {
+    const { device } = this.resources
+    if (this.showsPhone && device) return Buffer.from(await device.screenshot())
+    const shot = await tools.screenshot({ fullPage, fullResolution: true })
+    return Buffer.from(shot.data, 'base64')
+  }
+
+  /**
+   * Like the agent's tools: the phone, or only the local app, never a page it linked to or a
+   * website.
+   */
   private canCapture() {
+    if (this.showsPhone) return this.phoneShown
     return (
       this.pageShown &&
       this.state.preview.website === null &&
@@ -4620,7 +4757,8 @@ export class ProjectTab implements ChatPanelOwner {
       ): MenuItemConstructorOptions => ({ label, enabled, click: () => resolve(action) })
       Menu.buildFromTemplate([
         item('Copy Screenshot', 'copy'),
-        item('Copy Full Page', 'copy-full-page'),
+        // A phone's screen is all there is.
+        ...(this.showsPhone ? [] : [item('Copy Full Page', 'copy-full-page')]),
         item('Save Screenshot…', 'save'),
         { type: 'separator' },
         item('Attach to Chat', 'attach', this.resources.chat !== null),
@@ -4708,7 +4846,8 @@ export class ProjectTab implements ChatPanelOwner {
       // Back in sight mid-turn: held again.
       if (websiteShown) this.holdWebsite()
     }
-    // Picking needs the page on screen, where the overlay lies over it.
+    // Picking needs the page (or the phone) on screen, where the overlay lies over it.
+    if (covered && this.showsPhone && preview.selecting) void this.setSelecting(false)
     if (this.picker.picking) {
       if (visible) this.picker.setBounds(bounds)
       else void this.setSelecting(false)
@@ -5157,8 +5296,9 @@ export class ProjectTab implements ChatPanelOwner {
     this.host.tabChanged(this, true)
   }
 
-  /** The preview shows the local app, so the chat can offer to pick an element. */
+  /** The preview shows the local app, so the chat can offer to pick from it. */
   private get canSelect() {
+    if (this.showsPhone) return this.phoneShown
     const { selectable, website } = this.state.preview
     return this.pageShown && selectable && website === null
   }
@@ -5172,16 +5312,23 @@ export class ProjectTab implements ChatPanelOwner {
     const preview = this.state.preview
     this.resources.chat?.setCanSelect(this.canSelect)
     // The address the user typed came up, or went.
-    if (preview.visible !== visible) this.resources.device?.setUrl(this.phoneUrl())
+    if (preview.visible !== visible) this.sendPhoneUrl()
     // Picking draws the floating chat as a bubble (see `bubbled`).
     if (preview.visible !== visible || preview.selecting !== selecting) this.layout()
-    if (preview.selecting === selecting) return
+    if (this.endLostSelecting() || preview.selecting === selecting) return
     if (!preview.selecting && this.picker.picking) {
       this.picker.stop()
       this.syncHighlight()
     }
     this.resources.chat?.setSelecting(preview.selecting)
     if (!preview.selecting) this.panel.attentionShown()
+  }
+
+  /** Picking on the phone ends once its screen isn't there to pick from. */
+  private endLostSelecting() {
+    if (!this.state.preview.selecting || this.picker.picking || this.phoneShown) return false
+    this.patchPreview({ selecting: false })
+    return true
   }
 
   private send(channel: string, payload: unknown) {

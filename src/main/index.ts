@@ -33,6 +33,7 @@ import {
   MAX_RECORDING_MS,
   MAX_THUMBNAIL,
 } from '../shared/bounded'
+import { deviceRect } from '../shared/coords'
 import { DEVICE_KINDS, DEVICE_NAMES, isDeviceInput, isPreviewTarget } from '../shared/device'
 import { type FindAction, MAX_FIND_TEXT } from '../shared/find'
 import {
@@ -1511,6 +1512,10 @@ function registerIpc() {
   on(Send.pickHover, (tab, at) => (at === null || isPoint(at)) && tab.pickHover(at))
   on(Send.pickElement, (tab, at) => isPoint(at) && tab.pickElement(at))
   on(Send.pickArea, (tab, rect) => isRect(rect) && tab.pickArea(rect))
+  onWindow(Send.pickDeviceArea, (win, session, rect) => {
+    if (isString(session) && isRect(rect))
+      win.activeTab.pickDeviceArea(session, deviceRect(rect.x, rect.y, rect.width, rect.height))
+  })
   on(Send.editPreviewText, (tab, at) => isPoint(at) && tab.editTextAt(at))
   on(Send.pickWheel, (tab, at, dx, dy) => {
     if (isPoint(at) && isNumber(dx) && isNumber(dy)) tab.pickWheel(at, dx, dy)

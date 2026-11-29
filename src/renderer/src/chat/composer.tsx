@@ -300,7 +300,8 @@ export function Composer({
         {unseenProblem && <ProblemsLine meta={meta} running={running} />}
         {firstMessage && meta.canSelect && meta.selection.length === 0 && !unseenProblem && (
           <Line tone="info" icon={MousePointer2}>
-            Click something in design mode <Kbd>{shortcutText('selectElement')}</Kbd>, or just ask.
+            Point something out in design mode <Kbd>{shortcutText('selectElement')}</Kbd>, or just
+            ask.
           </Line>
         )}
         <QueuedMessages meta={meta} running={running} />

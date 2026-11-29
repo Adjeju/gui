@@ -8,12 +8,19 @@ import {
   boardViewPoint,
   boardViewRect,
   boardViewRectFromBoard,
+  deviceFromShot,
   deviceFromView,
   devicePoint,
   deviceRect,
+  deviceRectFromPoints,
   deviceRectFromView,
+  onScreen,
+  onScreenRect,
   pageFromViewport,
   pagePoint,
+  pointsFromDevice,
+  shotPoint,
+  shotRectFromDevice,
   viewFromDevice,
   viewFromViewport,
   viewPoint,
@@ -62,4 +69,23 @@ test('a phone’s pixels are its view’s over the scale it’s drawn at', () =>
   expect(viewFromDevice(devicePoint(40, 80), 0.25)).toEqual(viewPoint(10, 20))
   expect(deviceRectFromView(viewRect(1, 2, 3, 4), 0.5)).toEqual(deviceRect(2, 4, 6, 8))
   expect(viewRectFromDevice(deviceRect(2, 4, 6, 8), 0.5)).toEqual(viewRect(1, 2, 3, 4))
+})
+
+test('a screenshot’s pixels are the phone’s at the size it was shown', () => {
+  expect(deviceFromShot(shotPoint(10, 20), 0.5)).toEqual(devicePoint(20, 40))
+  expect({ ...shotRectFromDevice(deviceRect(20, 40, 60, 80), 0.5) }).toEqual({
+    x: 10,
+    y: 20,
+    width: 30,
+    height: 40,
+  })
+})
+
+test('a phone’s points are its pixels over its scale, and places stay on its screen', () => {
+  const screen = { width: 1179, height: 2556 }
+  expect(pointsFromDevice(deviceRect(300, 600, 90, 30), 3)).toEqual(viewRect(100, 200, 30, 10))
+  expect(deviceRectFromPoints(viewRect(100, 200, 30, 10), 3)).toEqual(deviceRect(300, 600, 90, 30))
+  expect(onScreen(devicePoint(-4, 9000), screen)).toEqual(devicePoint(0, 2555))
+  expect(onScreen(devicePoint(1178.7, 10.4), screen)).toEqual(devicePoint(1178, 10))
+  expect(onScreenRect(deviceRect(-10, 10.5, 20, 9000), screen)).toEqual(deviceRect(0, 10, 10, 2546))
 })
