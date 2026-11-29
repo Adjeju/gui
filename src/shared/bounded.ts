@@ -171,6 +171,9 @@ export function boundedTool<T extends ToolText>(tool: T): T {
   return bounded
 }
 
+/** Phone screen frames sent to the page that draws them and not yet drawn (main/device/frames.ts). */
+export const MAX_DEVICE_FRAMES_IN_FLIGHT = 4
+
 /**
  * Usage events (main/analytics.ts) waiting to be sent, including ones a failed send kept for
  * the next try; past it the oldest go. One request carries at most a batch of them.

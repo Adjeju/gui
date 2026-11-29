@@ -32,6 +32,12 @@ import {
   parseManifest,
 } from '../shared/board'
 import { viewPointFrom } from '../shared/coords'
+import {
+  DEVICE_KINDS,
+  type DeviceInput,
+  type DeviceState,
+  type PreviewTarget,
+} from '../shared/device'
 import type { FindResult } from '../shared/find'
 import {
   type ChatMenuChoice,
@@ -106,6 +112,9 @@ import { Checkpoints } from './checkpoints'
 import { openExternal } from './desktop-open'
 import { DevServer } from './dev-server'
 import { type DeveloperToolsStatus, developerTools } from './developer-tools'
+import type { FramePort } from './device/frames'
+import { createDriver, deviceUnavailable } from './device/registry'
+import { type DeviceSession, showDevice } from './device/session'
 import { ExternalOpens, USER_GESTURES } from './external-opens'
 import { Guides } from './guides'
 import {
@@ -131,7 +140,7 @@ import { nodeRanges, nodeVersionIn, oldestAllowed, wantsGuiNode } from './node-v
 import type { OutsideTarget } from './outside-mcp'
 import { prefersReducedMotion } from './panel-flight'
 import { type Outlined, Picker } from './picker'
-import { getPrefs, recordRecentModel, saveAgentSetting, setPrefs } from './prefs'
+import { getPrefs, recordRecentModel, saveAgentSetting, savePreviewTarget, setPrefs } from './prefs'
 import type { AgentPointer } from './preview-interactions'
 import { PreviewMorph } from './preview-morph'
 import { PreviewTools, SETTLE_MS } from './preview-tools'
@@ -295,6 +304,16 @@ type ScreenshotAction = 'copy' | 'copy-full-page' | 'save' | 'attach'
 type ScreenshotResult = 'copied' | 'saved' | 'attached'
 
 let lastTabId = 0
+
+/** The preview of the web page, with no phone. */
+const WEB_TARGET = {
+  target: 'web',
+  device: { status: 'off' },
+  deviceSession: null,
+} as const satisfies Partial<PreviewState>
+
+/** The app's address, once its server is up and until it isn't. */
+const runningUrl = ({ status, url }: DevServerState) => (status === 'running' ? url : null)
 
 const idleDevServer = (): DevServerState => ({
   status: 'idle',
@@ -651,6 +670,8 @@ export class ProjectTab implements ChatPanelOwner {
         canGoBack: false,
         canGoForward: false,
         error: null,
+        ...WEB_TARGET,
+        devices: DEVICE_KINDS.filter((kind) => !deviceUnavailable(kind)),
         viewport: 'desktop',
         frame: null,
         zoom: 1,
@@ -1035,6 +1056,7 @@ export class ProjectTab implements ChatPanelOwner {
       this.resources.terminals = terminals
 
       this.patch({ project, setup, devServer: devServer.state, drawer: closedDrawer(), branch })
+      this.showTarget(getPrefs().previewTargets[root] ?? 'web')
       this.layout()
       track('project_opened', { framework: startFramework(project, choosing) })
 
@@ -2182,6 +2204,7 @@ export class ProjectTab implements ChatPanelOwner {
         viewport: isCustomViewport(this.state.preview.viewport)
           ? 'desktop'
           : this.state.preview.viewport,
+        ...WEB_TARGET,
         url: null,
         error: null,
         visible: false,
@@ -2384,6 +2407,7 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   private onDevServer(state: DevServerState) {
+    this.resources.device?.setUrl(runningUrl(state))
     const held = this.heldExit
     if (held?.generation === this.resources.generation && state.status === 'exited') {
       held.state = state
@@ -2465,6 +2489,46 @@ export class ProjectTab implements ChatPanelOwner {
     if (this.preview.webContents.getURL() === 'about:blank') {
       void this.loadPreview(this.state.preview.url)
     } else this.preview.webContents.reloadIgnoringCache()
+  }
+
+  /** The user's choice of the web page or a phone, kept for the project; a failed phone tries again. */
+  setPreviewTarget(target: PreviewTarget) {
+    const { project, preview } = this.state
+    // A canvas has no app to show on a phone.
+    if (!project || !this.resources.devServer) return
+    if (target !== 'web' && !preview.devices.includes(target)) return
+    savePreviewTarget(project.root, target)
+    this.showTarget(target)
+    this.layout()
+  }
+
+  private showTarget(target: PreviewTarget) {
+    const { resources } = this
+    const { device, devServer } = resources
+    if (target === 'web' || !this.state.preview.devices.includes(target)) {
+      void resources.closeDevice()
+      if (this.state.preview.target !== 'web') this.patchPreview(WEB_TARGET)
+      return
+    }
+    if (device?.kind === target && !device.over) return
+    const changed = (state: DeviceState, { id }: DeviceSession) => {
+      if (!this.disposed) this.patchPreview({ target, device: state, deviceSession: id })
+    }
+    const session = showDevice(resources, target, createDriver(target), changed)
+    if (devServer) session.setUrl(runningUrl(devServer.state))
+  }
+
+  /** Sends the phone's frames to `port`; false when `session` isn't the phone shown. */
+  watchDevice(session: string, port: FramePort) {
+    const { device } = this.resources
+    if (device?.id !== session || device.over) return false
+    device.watch(port)
+    return true
+  }
+
+  deviceInput(session: string, input: DeviceInput) {
+    const { device } = this.resources
+    if (device?.id === session) device.input(input)
   }
 
   /** The user's pick (toolbar, View menu, ⌃1–⌃4): theirs, and the agent's checks come back to it. */
@@ -4571,7 +4635,8 @@ export class ProjectTab implements ChatPanelOwner {
     const { bounds, emulation } = placePreview(viewport, area, this.zoomOf(viewport))
     this.placement = bounds
     const covered = this.host.sheetShown
-    const visible = preview.visible && area.width > 0 && !covered
+    // A phone shows in the page's place.
+    const visible = preview.visible && preview.target === 'web' && area.width > 0 && !covered
     // Nothing on screen to morph into: the new layout is simply there.
     if (!visible) this.morph.finish(false)
     // Desktop's zoom emulates too, without a frame.
@@ -5045,8 +5110,8 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** The preview shows the local app, so the chat can offer to pick an element. */
   private get canSelect() {
-    const { visible, selectable, website } = this.state.preview
-    return visible && selectable && website === null
+    const { visible, selectable, website, target } = this.state.preview
+    return visible && selectable && website === null && target === 'web'
   }
 
   /** `also` changes the rest of the tab's state in the same change, drawn in the same frame. */

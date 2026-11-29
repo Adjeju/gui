@@ -1,6 +1,7 @@
 import type { BoardSession } from './board-session'
 import type { ChatController } from './chat'
 import type { DevServer } from './dev-server'
+import type { DeviceSession } from './device/session'
 import type { RunningMcpServer } from './mcp-server'
 import type { PreviewTools } from './preview-tools'
 import type { Recordings } from './recordings'
@@ -15,6 +16,8 @@ interface HistoryClaims {
 /** One project opening's lifetime, including resources created before it becomes visible. */
 export class ProjectResources {
   devServer: DevServer | null = null
+  /** The phone the preview shows, when it isn't the web page (device/session.ts) */
+  device: DeviceSession | null = null
   terminals: Terminals | null = null
   chat: ChatController | null = null
   recordings: Recordings | null = null
@@ -33,6 +36,8 @@ export class ProjectResources {
   heldChat: (() => void) | null = null
   /** Why the app didn't start, each reason counted once for usage data (tab.ts) */
   readonly startFailures = new Set<string>()
+  /** Phones this opening has closed, until they've let go of what they held */
+  private deviceClosed: Promise<void> = Promise.resolve()
   private claimedFile: string | null = null
   private disposed = false
   private completion: Promise<void> | null = null
@@ -92,6 +97,16 @@ export class ProjectResources {
     return true
   }
 
+  /** Ends the phone, if there is one; settles once every phone of this opening has exited. */
+  closeDevice(): Promise<void> {
+    const { device, deviceClosed } = this
+    this.device = null
+    if (device) {
+      this.deviceClosed = Promise.allSettled([deviceClosed, device.dispose()]).then(() => undefined)
+    }
+    return this.deviceClosed
+  }
+
   dispose(): Promise<void> {
     if (this.completion) return this.completion
     this.gen++
@@ -138,6 +153,7 @@ export class ProjectResources {
     const exited = Promise.all([
       safely(() => devServer?.dispose()),
       safely(() => terminals?.dispose()),
+      safely(() => this.closeDevice()),
     ]).catch((error: unknown) => console.error('[gui] project process teardown failed', error))
     const saved = safely(() => chat?.dispose())
     safely(() => mcp?.close())

@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import { readFileSync, renameSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { app } from 'electron'
+import { type DeviceKind, isDeviceKind, type PreviewTarget } from '../shared/device'
 import { DRAWER_HEIGHT } from '../shared/layout'
 import { currentModelValue, parseRecents, withRecent } from '../shared/recent-models'
 import {
@@ -65,6 +66,8 @@ export interface Prefs {
   rulers: boolean
   /** Each project's ruler guides, by project root; kept here, never in the project */
   guides: Record<string, RulerGuide[]>
+  /** Projects whose preview is a phone, by project root; any other shows its web page */
+  previewTargets: Record<string, DeviceKind>
   /** Agents outside Gui may use its tools (outside-agents.ts); off until the user turns it on */
   outsideAgents: boolean
   /** Where the last new canvas went, where New Canvas's sheet starts; null for Gui's own data */
@@ -103,6 +106,7 @@ const DEFAULTS: Prefs = {
   keepAwakeMode: 'off',
   rulers: false,
   guides: {},
+  previewTargets: {},
   outsideAgents: false,
   canvasFolder: null,
   commitAfterTurn: [],
@@ -176,6 +180,14 @@ function guides(value: unknown): Prefs['guides'] {
   )
 }
 
+function previewTargets(value: unknown): Prefs['previewTargets'] {
+  return Object.fromEntries(
+    Object.entries(stringRecord(value)).filter(
+      (entry): entry is [string, DeviceKind] => isAbsolute(entry[0]) && isDeviceKind(entry[1]),
+    ),
+  )
+}
+
 function length(value: unknown, fallback: number) {
   return typeof value === 'number' && value > 0 && value <= MAX_LENGTH
     ? Math.round(value)
@@ -238,6 +250,7 @@ export function getPrefs(): Prefs {
         : DEFAULTS.keepAwakeMode,
       rulers: parsed.rulers === true,
       guides: guides(parsed.guides),
+      previewTargets: previewTargets(parsed.previewTargets),
       outsideAgents: parsed.outsideAgents === true,
       canvasFolder:
         typeof parsed.canvasFolder === 'string' && isAbsolute(parsed.canvasFolder)
@@ -272,6 +285,7 @@ export function getPrefs(): Prefs {
       agentSettings: {},
       recentModels: [],
       guides: {},
+      previewTargets: {},
     }
   }
   return cached
@@ -332,4 +346,9 @@ export function recordRecentModel(entry: RecentModel) {
   )
     return
   setPrefs({ recentModels: withRecent(list, entry) })
+}
+
+export function savePreviewTarget(root: string, target: PreviewTarget) {
+  const { [root]: _old, ...others } = getPrefs().previewTargets
+  setPrefs({ previewTargets: target === 'web' ? others : { ...others, [root]: target } })
 }

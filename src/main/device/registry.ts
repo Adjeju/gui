@@ -1,0 +1,43 @@
+import { app } from 'electron'
+import type { DeviceKind } from '../../shared/device'
+import { type DeviceDriver, DeviceError } from './driver'
+import { FakeDevice, type FakeStage } from './fake'
+
+/** A phone with no driver yet. */
+const missing = (): DeviceDriver => ({
+  check: async () => ({
+    status: 'needs_setup',
+    reason: 'helper_missing',
+    message: 'This version of Gui can’t show this phone yet.',
+  }),
+  start: () => Promise.reject(new DeviceError('helper_missing', 'There’s nothing to start.')),
+  open: async () => {},
+  input: () => {},
+  screenshot: () => Promise.reject(new DeviceError('helper_missing', 'There’s no screen.')),
+  refresh: () => {},
+  dispose: async () => {},
+})
+
+const drivers: Record<DeviceKind, () => DeviceDriver> = {
+  iphone: missing,
+  android: missing,
+}
+
+/**
+ * Tests only: an unpackaged build with GUI_E2E_DEVICE=1 shows FakeDevice for every phone, the
+ * last one made in globalThis.guiFakeDevice; GUI_E2E_DEVICE=<stage> fails there (FakeStage).
+ */
+const fake = app.isPackaged ? undefined : process.env.GUI_E2E_DEVICE
+
+export function createDriver(kind: DeviceKind): DeviceDriver {
+  if (!fake) return drivers[kind]()
+  const device = new FakeDevice({ fail: fake === '1' ? undefined : (fake as FakeStage) })
+  Object.assign(globalThis, { guiFakeDevice: device })
+  return device
+}
+
+/** Why this machine can't show that phone, whatever is installed on it; null when it can. */
+export function deviceUnavailable(kind: DeviceKind): string | null {
+  if (fake || kind !== 'iphone' || process.platform === 'darwin') return null
+  return 'iPhone previews need macOS.'
+}

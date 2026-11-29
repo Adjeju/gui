@@ -19,6 +19,7 @@ import {
   ipcMain,
   Menu,
   type MenuItemConstructorOptions,
+  MessageChannelMain,
   session,
   shell,
   systemPreferences,
@@ -32,6 +33,7 @@ import {
   MAX_RECORDING_MS,
   MAX_THUMBNAIL,
 } from '../shared/bounded'
+import { isDeviceInput, isPreviewTarget } from '../shared/device'
 import { type FindAction, MAX_FIND_TEXT } from '../shared/find'
 import {
   Events,
@@ -1488,6 +1490,20 @@ function registerIpc() {
   })
   on(Send.zoomPreview, (tab, step) => {
     if (step === 1 || step === -1 || step === 0) tab.zoom(step)
+  })
+  on(Send.setPreviewTarget, (tab, target) => {
+    if (isPreviewTarget(target)) tab.setPreviewTarget(target)
+  })
+  // A phone's screen and its input: the window's chrome only, for the tab it shows.
+  onWindow(Send.watchDevice, (win, session) => {
+    if (!isString(session)) return
+    const { port1, port2 } = new MessageChannelMain()
+    if (win.activeTab.watchDevice(session, port1))
+      win.win.webContents.postMessage(Events.devicePort, session, [port2])
+    else port1.close()
+  })
+  onWindow(Send.deviceInput, (win, session, input) => {
+    if (isString(session) && isDeviceInput(input)) win.activeTab.deviceInput(session, input)
   })
   on(Send.toggleSelect, (tab) => void tab.toggleSelect())
   on(Send.stopSelecting, (tab) => void tab.setSelecting(false))

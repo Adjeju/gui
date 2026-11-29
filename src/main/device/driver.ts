@@ -1,0 +1,52 @@
+import type {
+  DeviceFrame,
+  DeviceInput,
+  DeviceProblem,
+  DeviceReason,
+  DeviceState,
+  RunningDevice,
+} from '../../shared/device'
+
+/** What a driver tells its session, from `start` until `dispose`. */
+export interface DeviceEvents {
+  frame(frame: DeviceFrame): void
+  /** Starting with a name, running (again after it turned), or failed since it ran */
+  state(state: Extract<DeviceState, { status: 'starting' }> | RunningDevice | DeviceProblem): void
+}
+
+/**
+ * One phone, for one session: checked, started, used and disposed once. A session that fails
+ * is disposed, and trying again makes a new driver.
+ *
+ * Frames and input go through the main process. A driver that talks to a helper must not let
+ * a renderer connect to it: a page in the web preview could reach the same loopback port.
+ */
+export interface DeviceDriver {
+  /** What's missing on this machine; `off` when nothing is. */
+  check(): Promise<Extract<DeviceState, { status: 'off' | 'needs_setup' }>>
+  /**
+   * Boots the phone and streams its screen. Reports running before it resolves; rejects with
+   * a DeviceError when it can't. `dispose` while it's under way ends it.
+   */
+  start(on: DeviceEvents): Promise<void>
+  /** Opens a page in the phone's browser: an address on this machine, 127.0.0.1 or [::1]. */
+  open(url: string): Promise<void>
+  /** Never throws: input a phone can't take is dropped. */
+  input(event: DeviceInput): void
+  /** The screen now, as a PNG. */
+  screenshot(): Promise<Uint8Array>
+  /** Sends a whole picture soon (a JPEG, or an H.264 key frame): someone started watching. */
+  refresh(): void
+  /** Ends everything it started; settles once that has exited. May be called at any time. */
+  dispose(): Promise<void>
+}
+
+/** A driver's failure, with the reason the user's card and usage data go by. */
+export class DeviceError extends Error {
+  constructor(
+    readonly reason: DeviceReason,
+    message: string,
+  ) {
+    super(message)
+  }
+}

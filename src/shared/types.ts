@@ -1,4 +1,5 @@
 import type { BoardCamera, BoardFrameLayout, BoardSection } from './board'
+import type { DeviceKind, DeviceState, PreviewTarget } from './device'
 import type { ShortcutId } from './shortcuts'
 
 /** A built-in agent's id, or `custom:<name>` for one the user added in agents.json */
@@ -479,6 +480,14 @@ export interface PreviewState {
   canGoBack: boolean
   canGoForward: boolean
   error: PreviewError | null
+  /** The web page (this view), or a phone in its place */
+  target: PreviewTarget
+  /** The phones this machine can show */
+  devices: DeviceKind[]
+  /** The phone, `off` while the target is the web page */
+  device: DeviceState
+  /** The phone's id, for `watchDevice` and `deviceInput`: each start has its own; null with none */
+  deviceSession: string | null
   viewport: Viewport
   /** The device frame the preview is shown in; null for Desktop, which fills the canvas */
   frame: ViewportFrame | null

@@ -1,6 +1,7 @@
 import type { AccountProfile, AccountState } from './account'
 import type { BoardCamera, FramePreset, SharpRequest } from './board'
 import type { ChatTurnUpdate } from './chat-transport'
+import type { DeviceInput, PreviewTarget } from './device'
 import type { FindCommand, FindResult } from './find'
 import type { GitHubState } from './github'
 import type { SymbolImages } from './symbols'
@@ -129,6 +130,9 @@ export const Send = {
   reload: 'preview:reload',
   setViewport: 'preview:viewport',
   zoomPreview: 'preview:zoom',
+  setPreviewTarget: 'preview:target',
+  watchDevice: 'device:watch',
+  deviceInput: 'device:input',
   toggleSelect: 'preview:select',
   stopSelecting: 'preview:select-stop',
   pickHover: 'pick:hover',
@@ -284,6 +288,8 @@ export const Events = {
   guideStrips: 'guides:strips',
   /** Edit → Find, Find Next or Find Previous, for a find bar in the chrome (`FindCommand`) */
   find: 'find',
+  /** A session's id and, transferred with it, the port its frames come through */
+  devicePort: 'device:port',
   /** The preview's matches as Chromium finds them (`FindResult`) */
   findResult: 'find:result',
   settings: 'settings',
@@ -545,6 +551,15 @@ export interface GuiApi {
   setViewport(viewport: Viewport): void
   /** Zooms the viewport shown in (`step` 1), out (-1), or back to 100% or fitting (0) */
   zoomPreview(step: 1 | -1 | 0): void
+  /**
+   * Shows the project's page in the web preview or on a phone (`PreviewState.devices`), and
+   * keeps it for the project. The phone already chosen, once it failed, is tried again.
+   */
+  setPreviewTarget(target: PreviewTarget): void
+  /** Asks for the port the phone's frames come through (shared/device.ts); the chrome only */
+  watchDevice(session: string): void
+  /** Dropped unless `session` is the phone shown and it's running; the chrome only */
+  deviceInput(session: string, input: DeviceInput): void
   toggleSelect(): void
   /** Ends element picking (the chat bubble's click, Esc over the preview) */
   stopSelecting(): void

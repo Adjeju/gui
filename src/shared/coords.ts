@@ -1,7 +1,7 @@
 /**
  * Distinct coordinate spaces. Mixing them is a type error: for the preview, page (document)
  * CSS pixels, viewport CSS pixels, and the preview view's scaled pixels are not
- * interchangeable; nor, for the canvas board, are board and board-view pixels (below).
+ * interchangeable; nor are a phone's pixels, nor the canvas board's and board view's (below).
  */
 
 declare const pagePx: unique symbol
@@ -104,6 +104,48 @@ export function viewRectFromViewport(rect: ViewportRect, scale: number): ViewRec
 
 export function viewportRectFromView(rect: ViewRect, scale: number): ViewportRect {
   return viewportRect(rect.x / scale, rect.y / scale, rect.width / scale, rect.height / scale)
+}
+
+/*
+ * A phone's screen (shared/device.ts) has its own pixels, from its top-left corner as it's
+ * turned now. The view it's drawn in is in view pixels, from the same corner; `scale` is view
+ * pixels per device pixel.
+ */
+
+declare const devicePx: unique symbol
+
+export interface DevicePoint {
+  readonly x: number
+  readonly y: number
+  readonly [devicePx]: never
+}
+
+export interface DeviceRect {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+  readonly [devicePx]: never
+}
+
+export const devicePoint = (x: number, y: number) => ({ x, y }) as DevicePoint
+export const deviceRect = (x: number, y: number, width: number, height: number) =>
+  ({ x, y, width, height }) as DeviceRect
+
+export function deviceFromView(point: ViewPoint, scale: number): DevicePoint {
+  return devicePoint(point.x / scale, point.y / scale)
+}
+
+export function viewFromDevice(point: DevicePoint, scale: number): ViewPoint {
+  return viewPoint(point.x * scale, point.y * scale)
+}
+
+export function deviceRectFromView(rect: ViewRect, scale: number): DeviceRect {
+  return deviceRect(rect.x / scale, rect.y / scale, rect.width / scale, rect.height / scale)
+}
+
+export function viewRectFromDevice(rect: DeviceRect, scale: number): ViewRect {
+  return viewRect(rect.x * scale, rect.y * scale, rect.width * scale, rect.height * scale)
 }
 
 /*

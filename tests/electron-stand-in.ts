@@ -20,6 +20,7 @@ export const ELECTRON_EXPORTS = {
   ipcMain: { on: noop, handle: noop },
   ipcRenderer: {},
   Menu: {},
+  MessageChannelMain: class {},
   nativeImage: { createFromDataURL: () => ({ isEmpty: () => true }) },
   nativeTheme: { on: noop, shouldUseDarkColors: false },
   net: {},

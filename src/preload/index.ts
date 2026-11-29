@@ -1,4 +1,5 @@
 import { contextBridge, type IpcRendererEvent, ipcRenderer } from 'electron'
+import { DEVICE_PORT } from '../shared/device'
 import { Events, type GuiApi, Invoke, Send } from '../shared/ipc'
 import {
   type AllRequestArgs,
@@ -122,6 +123,9 @@ const api: GuiApi = {
   reload: send(Send.reload),
   setViewport: send(Send.setViewport),
   zoomPreview: send(Send.zoomPreview),
+  setPreviewTarget: send(Send.setPreviewTarget),
+  watchDevice: send(Send.watchDevice),
+  deviceInput: send(Send.deviceInput),
   toggleSelect: send(Send.toggleSelect),
   stopSelecting: send(Send.stopSelecting),
   pickHover: send(Send.pickHover),
@@ -272,6 +276,7 @@ contextBridge.exposeInMainWorld('gui', api)
 // The page's own, which the preload's (Node) types don't include.
 declare function requestAnimationFrame(callback: (time: number) => void): number
 declare function cancelAnimationFrame(handle: number): void
+declare const window: { postMessage(message: unknown, origin: string, ports: unknown[]): void }
 let displayFrame = 0
 const sendDisplayFrame = () => {
   displayFrame = requestAnimationFrame(sendDisplayFrame)
@@ -280,4 +285,12 @@ const sendDisplayFrame = () => {
 ipcRenderer.on(Events.displayFrames, (_event, on: boolean) => {
   cancelAnimationFrame(displayFrame)
   displayFrame = on ? requestAnimationFrame(sendDisplayFrame) : 0
+})
+
+/*
+ * A phone's frames go straight to the page through a port of their own (shared/device.ts):
+ * the context bridge can't pass one, and would copy every frame again.
+ */
+ipcRenderer.on(Events.devicePort, (event, session: string) => {
+  window.postMessage({ type: DEVICE_PORT, session }, '*', event.ports)
 })
