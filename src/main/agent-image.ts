@@ -6,6 +6,13 @@ import { MAX_PNG_BYTES } from '../shared/bounded'
  */
 export const MAX_AGENT_IMAGE_BYTES = MAX_PNG_BYTES
 
+/**
+ * Images stay in the agent's session, and the API rejects any side over 2000 px once a
+ * request holds many of them; keep both sides under it with room for rounding.
+ */
+export const MAX_IMAGE_WIDTH = 1600
+export const MAX_IMAGE_HEIGHT = 1960
+
 /** The part of Electron's NativeImage that encoding needs (tests pass their own). */
 export interface EncodableImage {
   getSize(): { width: number; height: number }
@@ -59,6 +66,21 @@ export function encodeWithin(
       quality: 'good',
     })
   }
+}
+
+/** `image`, made smaller if it must be to fit `width` by `height`. */
+export function fitWithin<T extends EncodableImage>(
+  image: T,
+  { width = MAX_IMAGE_WIDTH, height = MAX_IMAGE_HEIGHT } = {},
+): T {
+  const size = image.getSize()
+  const scale = Math.min(1, width / size.width, height / size.height)
+  if (scale === 1) return image
+  return image.resize({
+    width: Math.max(1, Math.round(size.width * scale)),
+    height: Math.max(1, Math.round(size.height * scale)),
+    quality: 'good',
+  })
 }
 
 /** How many bytes base64 `data` decodes to. */

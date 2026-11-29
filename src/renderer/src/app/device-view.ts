@@ -3,8 +3,9 @@ import {
   deviceFromView,
   devicePoint,
   deviceRect,
+  onScreen,
+  pointsFromDevice,
   type ViewPoint,
-  viewRectFromDevice,
 } from '../../../shared/coords'
 import { type DeviceInput, MAX_DEVICE_TEXT, type RunningDevice } from '../../../shared/device'
 import { placeFrame } from '../../../shared/layout'
@@ -22,7 +23,7 @@ type Screen = Pick<RunningDevice, 'screen' | 'scale'>
  * `scale` is view pixels per device pixel, as the converters in shared/coords.ts take it.
  */
 export function placeDevice({ screen, scale }: Screen, area: Rect) {
-  const points = viewRectFromDevice(deviceRect(0, 0, screen.width, screen.height), 1 / scale)
+  const points = pointsFromDevice(deviceRect(0, 0, screen.width, screen.height), scale)
   const placed = placeFrame(points, area)
   return { bounds: placed.bounds, scale: placed.scale / scale }
 }
@@ -31,11 +32,7 @@ const clamp = (value: number, min: number, max: number) => Math.min(max, Math.ma
 
 /** The device pixel at `at` in the view, or the nearest one on the screen. */
 export function devicePixelAt(at: ViewPoint, scale: number, screen: Screen['screen']): DevicePoint {
-  const { x, y } = deviceFromView(at, scale)
-  return devicePoint(
-    clamp(Math.round(x), 0, screen.width - 1),
-    clamp(Math.round(y), 0, screen.height - 1),
-  )
+  return onScreen(deviceFromView(at, scale), screen)
 }
 
 interface Key {

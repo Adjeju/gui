@@ -7,11 +7,19 @@ import {
   viewportRectFrom,
 } from '../shared/coords'
 import type { ElementContext, Rect, RulerGuide, StartCommandInput } from '../shared/types'
-import { base64Bytes, type DecodedImage, encodeWithin, MAX_AGENT_IMAGE_BYTES } from './agent-image'
+import {
+  base64Bytes,
+  type DecodedImage,
+  encodeWithin,
+  MAX_AGENT_IMAGE_BYTES,
+  MAX_IMAGE_HEIGHT,
+  MAX_IMAGE_WIDTH,
+} from './agent-image'
 import { CaptureInterrupted } from './errors'
 import { alignGuides, describeAlignment } from './guide-alignment'
 import type { ForcedState, Inspector, InspectorSession } from './inspector'
 import { isLoopback } from './loopback'
+import { PhoneTools, phoneRefusal, type ShownPhone } from './phone-tools'
 import { type AgentPointer, type InputPace, PreviewInteractions } from './preview-interactions'
 import { type MotionRequest, planMotion } from './preview-motion-format'
 import type { Problems } from './problems'
@@ -19,12 +27,6 @@ import { navigationTarget } from './public-address'
 import { logTail } from './startup'
 import type { VariationsInput } from './variations'
 
-/**
- * Images stay in the agent's session, and the API rejects any side over 2000 px once a
- * request holds many of them; keep both sides under it with room for rounding.
- */
-const MAX_IMAGE_WIDTH = 1600
-const MAX_IMAGE_HEIGHT = 1960
 const MAX_FULL_PAGE_HEIGHT = 8000
 /**
  * The compositor's texture limit, in device pixels: past it, a full-page capture repeats
@@ -200,6 +202,8 @@ export interface PreviewToolsDeps extends Omit<PageDeps, 'kind'> {
   /** preview_variations: shows the set's bar and version (variations.ts); what happened */
   variations: (input: VariationsInput) => Promise<string>
   website: WebsiteHost
+  /** The phone in the web page's place; null while the preview is the page's. Absent: never one. */
+  phone?: () => ShownPhone | null
   guides: GuidesHost
 }
 
@@ -875,16 +879,41 @@ export function matchingArea(before: { area: Rect; element: Rect }, element: Cli
  * opened in the preview instead, when it has (`shown`).
  */
 export class PreviewTools extends PageTools {
+  private readonly phoneTools: PhoneTools
+
   constructor(private readonly deps: PreviewToolsDeps) {
     super({ ...deps, kind: 'app' })
+    this.phoneTools = new PhoneTools(
+      () => deps.phone?.() ?? null,
+      () => this.assertLive(),
+    )
+  }
+
+  /** The phone the preview shows, and what works there; null while it shows a page. */
+  phone(): PhoneTools | null {
+    this.assertLive()
+    return this.deps.phone?.() ? this.phoneTools : null
+  }
+
+  /** With a phone in its place, the page is out of sight: nothing acts on it or reads it. */
+  private assertOnPage() {
+    this.assertLive()
+    const phone = this.deps.phone?.()
+    if (phone) throw new Error(phoneRefusal(phone.name))
+  }
+
+  protected override assertLoaded() {
+    this.assertOnPage()
+    super.assertLoaded()
   }
 
   /**
    * The page the page tools act on: the website showing in the preview, or the app. Once,
    * after the user went back to their app themselves, it says so rather than act on the app.
+   * None on a phone.
    */
   shown(): PageTools {
-    this.assertLive()
+    this.assertOnPage()
     const closed = this.deps.website.takeClosedNote()
     if (closed) throw new Error(closed)
     return this.deps.website.shown() ?? this
@@ -892,10 +921,11 @@ export class PreviewTools extends PageTools {
 
   /**
    * preview_navigate: a path, or an address on the app (on a canvas, a frame's page), closing
-   * any website. Where the preview ended up. Websites open with `openWebsite`, which asks.
+   * any website. Where the preview ended up. On a phone the page opens there. Websites open
+   * with `openWebsite`, which asks.
    */
   async navigate(input: string): Promise<string> {
-    this.assertLive()
+    const phone = this.phone()
     const target = navigationTarget(input, this.deps.devOrigin())
     if (target.kind === 'website')
       throw new Error(
@@ -904,8 +934,9 @@ export class PreviewTools extends PageTools {
           : // Not every agent can open websites (`opensWebsites`), so this doesn't say how.
             "That isn't the user's app: preview_navigate opens only its pages.",
       )
-    this.deps.website.close()
     const { url } = target
+    if (phone) return phone.open(url.toString())
+    this.deps.website.close()
     const { openFrame } = this.deps
     if (openFrame) {
       const opened = await withTimeout(
@@ -931,7 +962,7 @@ export class PreviewTools extends PageTools {
    * the app. Where it landed.
    */
   async openWebsite(input: string): Promise<string> {
-    this.assertLive()
+    this.assertOnPage()
     if (!/^https?:\/\//i.test(input.trim()))
       throw new Error("Pass a website's full address, starting with https://.")
     const target = navigationTarget(input, this.deps.devOrigin())
@@ -943,7 +974,7 @@ export class PreviewTools extends PageTools {
   }
 
   console() {
-    this.assertLive()
+    this.assertOnPage()
     return {
       url: this.deps.currentUrl(),
       messages: this.deps.problems.recentConsole(),
@@ -971,7 +1002,7 @@ export class PreviewTools extends PageTools {
   }
 
   variations(input: VariationsInput) {
-    this.assertLive()
+    this.assertOnPage()
     return this.deps.variations(input)
   }
 

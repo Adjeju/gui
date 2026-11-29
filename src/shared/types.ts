@@ -854,6 +854,8 @@ export interface ElementContext {
 export interface RegionContext {
   kind: 'region'
   id: string
+  /** The phone whose screen it's of, rather than the page: "iPhone". Its pixels are points. */
+  phone?: string
   url: string
   viewport: { width: number; height: number }
   /** The area in the viewport when it was captured (CSS pixels) */

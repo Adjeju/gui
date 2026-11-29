@@ -149,6 +149,69 @@ export function viewRectFromDevice(rect: DeviceRect, scale: number): ViewRect {
 }
 
 /*
+ * A picture of the phone's screen: the same corner, at `scale` picture pixels per device pixel.
+ * An agent names places in the pixels of the one it was shown.
+ */
+
+declare const shotPx: unique symbol
+
+export interface ShotPoint {
+  readonly x: number
+  readonly y: number
+  readonly [shotPx]: never
+}
+
+export interface ShotRect {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+  readonly [shotPx]: never
+}
+
+export const shotPoint = (x: number, y: number) => ({ x, y }) as ShotPoint
+
+export function deviceFromShot(point: ShotPoint, scale: number): DevicePoint {
+  return devicePoint(point.x / scale, point.y / scale)
+}
+
+export function shotRectFromDevice(rect: DeviceRect, scale: number): ShotRect {
+  const { x, y, width, height } = rect
+  return { x: x * scale, y: y * scale, width: width * scale, height: height * scale } as ShotRect
+}
+
+/** The device pixel nearest `point` that's on the phone's screen. */
+export function onScreen(
+  point: DevicePoint,
+  screen: { width: number; height: number },
+): DevicePoint {
+  const within = (value: number, size: number) =>
+    Math.min(Math.max(Math.round(value), 0), size - 1)
+  return devicePoint(within(point.x, screen.width), within(point.y, screen.height))
+}
+
+/** The whole device pixels `rect` covers of the phone's screen. */
+export function onScreenRect(
+  rect: DeviceRect,
+  screen: { width: number; height: number },
+): DeviceRect {
+  const left = Math.max(0, Math.floor(rect.x))
+  const top = Math.max(0, Math.floor(rect.y))
+  const right = Math.min(screen.width, Math.ceil(rect.x + rect.width))
+  const bottom = Math.min(screen.height, Math.ceil(rect.y + rect.height))
+  return deviceRect(left, top, Math.max(0, right - left), Math.max(0, bottom - top))
+}
+
+/** Device pixels in the phone's points, `scale` of them to a point: its CSS pixels. */
+export function pointsFromDevice(rect: DeviceRect, scale: number): ViewRect {
+  return viewRectFromDevice(rect, 1 / scale)
+}
+
+export function deviceRectFromPoints(rect: ViewRect, scale: number): DeviceRect {
+  return deviceRectFromView(rect, 1 / scale)
+}
+
+/*
  * The canvas board has two spaces of its own. Board pixels are where frames are kept
  * (`BoardFrameLayout`); board-view pixels are the board element's CSS pixels, from its
  * top-left corner, which the camera maps board pixels to. Device pixels are never a rect in
