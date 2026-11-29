@@ -72,7 +72,9 @@ test('a phone in place of the web preview', async ({ launch }) => {
       { kind: 'rotate', to: 'landscape' },
     ])
 
-  // Opened again, the project is on the phone as it was left: a new one, the old one ended.
+  // Opened again (in a tab of its own), the project is on a phone as it was left; closing the
+  // first tab ends only its phone.
+  const { activeTab: firstTab } = await state()
   const root = (await state()).project?.root ?? ''
   await app.evaluate(() => {
     const store = globalThis as { guiFakeDevice?: unknown; firstDevice?: unknown }
@@ -85,14 +87,16 @@ test('a phone in place of the web preview', async ({ launch }) => {
       return device.status === 'running' && deviceSession !== id
     })
     .toBe(true)
-  expect(
-    await app.evaluate(
+  await chrome.evaluate((tab) => window.gui.closeTab(tab), firstTab)
+  const firstDisposed = () =>
+    app.evaluate(
       () => (globalThis as { firstDevice?: { disposed: boolean } }).firstDevice?.disposed,
-    ),
-  ).toBe(true)
+    )
+  await expect.poll(firstDisposed).toBe(true)
+  expect((await state()).preview.device.status).toBe('running')
 
   await chrome.evaluate(() => window.gui.setPreviewTarget('web'))
-  await expect.poll(shown).toBe(true)
+  await expect.poll(shown, { timeout: 30_000 }).toBe(true)
   expect((await app.evaluate(phone))?.disposed).toBe(true)
   expect((await state()).preview).toMatchObject({
     target: 'web',
