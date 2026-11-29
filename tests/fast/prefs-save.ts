@@ -9,7 +9,9 @@ import { join } from 'node:path'
 const userData = await mkdtemp(join(tmpdir(), 'gui-prefs-save-'))
 mock.module('electron', () => ({ app: { getPath: () => userData } }))
 
-const { flushPrefsSync, getPrefs, prefsEvents, setPrefs } = await import('../../src/main/prefs')
+const { flushPrefsSync, getPrefs, prefsEvents, savePreviewTarget, setPrefs } = await import(
+  '../../src/main/prefs'
+)
 const { isAutoApprove, setAutoApprove } = await import('../../src/main/auto-approve')
 
 const file = join(userData, 'prefs.json')
@@ -34,6 +36,11 @@ try {
   assert.equal(getPrefs().rulers, true)
   assert.deepEqual(heard, [true])
   assert.equal(existsSync(file), false)
+  // A project's preview target is kept by its root; the web page, the default, isn't.
+  savePreviewTarget('/a', 'iphone')
+  savePreviewTarget('/b', 'android')
+  savePreviewTarget('/b', 'web')
+  assert.deepEqual(getPrefs().previewTargets, { '/a': 'iphone' })
   // Changes made together reach the file together.
   setPrefs({ chatSidebar: true })
   setPrefs({ chatSidebarSide: 'right' })

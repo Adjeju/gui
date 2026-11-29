@@ -44,7 +44,7 @@ export class DeviceSession {
       if (!this.going) return
       const check = await this.driver.check()
       if (!this.going) return
-      if (check.status === 'needs_setup') return this.fail(check)
+      if (check.status !== 'off') return this.fail(check)
       this.set({ status: 'starting', name: null })
       await this.driver.start(this.events)
       // Reading it through the getter: the driver changed it meanwhile.

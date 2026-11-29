@@ -23,7 +23,7 @@ export interface DeviceEvents {
  */
 export interface DeviceDriver {
   /** What's missing on this machine; `off` when nothing is. */
-  check(): Promise<Extract<DeviceState, { status: 'off' | 'needs_setup' }>>
+  check(): Promise<Extract<DeviceState, { status: 'off' }> | DeviceProblem>
   /**
    * Boots the phone and streams its screen. Reports running before it resolves; rejects with
    * a DeviceError when it can't. `dispose` while it's under way ends it.
@@ -37,7 +37,10 @@ export interface DeviceDriver {
   screenshot(): Promise<Uint8Array>
   /** Sends a whole picture soon (a JPEG, or an H.264 key frame): someone started watching. */
   refresh(): void
-  /** Ends everything it started; settles once that has exited. May be called at any time. */
+  /**
+   * Ends everything it started; settles once that has exited. May be called at any time. At
+   * quit nothing waits for it: kill helpers at once, before anything it awaits.
+   */
   dispose(): Promise<void>
 }
 

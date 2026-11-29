@@ -8,8 +8,13 @@ import {
   boardViewPoint,
   boardViewRect,
   boardViewRectFromBoard,
+  deviceFromView,
+  devicePoint,
+  deviceRect,
+  deviceRectFromView,
   pageFromViewport,
   pagePoint,
+  viewFromDevice,
   viewFromViewport,
   viewPoint,
   viewportFromPage,
@@ -17,6 +22,7 @@ import {
   viewportPoint,
   viewportRect,
   viewRect,
+  viewRectFromDevice,
   viewRectFromViewport,
 } from '../src/shared/coords'
 
@@ -49,4 +55,11 @@ describe('canvas board coordinate spaces', () => {
     expect(rect).toEqual(boardViewRect(100, 100, 720, 450))
     expect(boardRectFromBoardView(rect, camera)).toEqual(boardRect(300, 250, 1440, 900))
   })
+})
+
+test('a phone’s pixels are its view’s over the scale it’s drawn at', () => {
+  expect(deviceFromView(viewPoint(10, 20), 0.25)).toEqual(devicePoint(40, 80))
+  expect(viewFromDevice(devicePoint(40, 80), 0.25)).toEqual(viewPoint(10, 20))
+  expect(deviceRectFromView(viewRect(1, 2, 3, 4), 0.5)).toEqual(deviceRect(2, 4, 6, 8))
+  expect(viewRectFromDevice(deviceRect(2, 4, 6, 8), 0.5)).toEqual(viewRect(1, 2, 3, 4))
 })
