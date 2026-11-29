@@ -20,6 +20,7 @@ import {
   pagePoint,
   pointsFromDevice,
   shotPoint,
+  shotRect,
   shotRectFromDevice,
   viewFromDevice,
   viewFromViewport,
@@ -73,12 +74,7 @@ test('a phone’s pixels are its view’s over the scale it’s drawn at', () =>
 
 test('a screenshot’s pixels are the phone’s at the size it was shown', () => {
   expect(deviceFromShot(shotPoint(10, 20), 0.5)).toEqual(devicePoint(20, 40))
-  expect({ ...shotRectFromDevice(deviceRect(20, 40, 60, 80), 0.5) }).toEqual({
-    x: 10,
-    y: 20,
-    width: 30,
-    height: 40,
-  })
+  expect(shotRectFromDevice(deviceRect(20, 40, 60, 80), 0.5)).toEqual(shotRect(10, 20, 30, 40))
 })
 
 test('a phone’s points are its pixels over its scale, and places stay on its screen', () => {

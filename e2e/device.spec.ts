@@ -1,9 +1,12 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { WHEEL_PAUSE_MS } from '../src/renderer/src/app/device-view'
 import type { DeviceInput } from '../src/shared/device'
 import { chooseFromButtonMenu } from './helpers/menus'
 import type { GuiSession } from './helpers/session'
 import { expect, test } from './helpers/test'
+import { ask, installToolAgent, type ToolResult } from './helpers/tool-agent'
 
 // The phone preview's core (main/device/) with the fake phone: choosing it in place of the web
 // page, its frames on a port of their own, input back to it, and the choice kept per project.
@@ -186,11 +189,9 @@ test('the toolbar shows the phone, drawn in the page’s place, and a viewport t
   expect(Math.abs(box.x + box.width / 2 - (canvas.x + canvas.width / 2))).toBeLessThanOrEqual(1)
 
   // The page's own tools are off; Reload opens the app on the phone again.
-  for (const name of ['Rulers', 'Design mode', 'Screenshot', 'Record preview'])
+  for (const name of ['Rulers', 'Record preview'])
     await expect(chrome.getByRole('button', { name })).toHaveAttribute('aria-disabled', 'true')
   await expect(chrome.getByLabel('App address')).toHaveJSProperty('readOnly', true)
-  await chrome.evaluate(() => window.gui.toggleSelect())
-  expect((await session.state()).preview.selecting).toBe(false)
   expect((await app.evaluate(phone))?.opened).toHaveLength(1)
   await chrome.getByRole('button', { name: 'Reload preview' }).click()
   await expect.poll(async () => (await app.evaluate(phone))?.opened).toHaveLength(2)
@@ -414,4 +415,155 @@ test('an H.264 screen is drawn', async ({ launch }) => {
       return { width: canvas.width, green: green > 200 && red < 60 }
     })
   await expect.poll(pixel).toEqual({ width: 320, green: true })
+})
+
+const said = (result: ToolResult) => result.content.map((item) => item.text ?? '').join('\n')
+
+/** A PNG's size, from its header. */
+function pngSize(file: string) {
+  const png = readFileSync(file)
+  expect(png.subarray(1, 4).toString()).toBe('PNG')
+  return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) }
+}
+
+test('the agent sees and uses the phone, and its page tools say so', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite', env: { GUI_E2E_DEVICE: '1' } })
+  const { app } = session
+  await onPhone(session)
+  await installToolAgent(session)
+  const file = join(session.fixture.base, 'phone.png')
+  const [viewport, early, shot, tap, drag, type, home, snapshot, click, opened] = await ask(
+    session,
+    [
+      { context: 'The user is viewing the preview' },
+      { name: 'preview_click', args: { x: 5, y: 5 } },
+      { name: 'preview_screenshot', save: file },
+      { name: 'preview_click', args: { x: 120, y: 340 } },
+      { name: 'preview_scroll', args: { deltaY: 200, x: 390, y: 800 } },
+      { name: 'preview_type', args: { text: 'hello' } },
+      { name: 'preview_press', args: { key: 'Home' } },
+      { name: 'preview_snapshot' },
+      { name: 'preview_click', args: { selector: 'h1' } },
+      { name: 'preview_navigate', args: { path: '/pricing' } },
+    ],
+  )
+  expect(said(viewport)).toContain('on an iPhone (390×844 points)')
+  expect(said(early)).toContain('Take preview_screenshot first')
+  expect(said(shot)).toContain('780×1688 image')
+  expect(pngSize(file)).toEqual({ width: 780, height: 1688 })
+  expect([tap, drag, type, home, opened].map((result) => result.isError ?? false)).toEqual(
+    new Array(5).fill(false),
+  )
+  for (const result of [snapshot, click]) {
+    expect(result.isError).toBe(true)
+    expect(said(result)).toContain("The preview is on an iPhone, where this doesn't work")
+  }
+  const told = await app.evaluate(lines)
+  expect(told.slice(0, 3)).toEqual(['down 120,340', 'up 120,340', 'down 390,800'])
+  expect(told.slice(-3)).toEqual(['up 390,600', 'text hello', 'key'])
+  await expect
+    .poll(async () => ((await app.evaluate(phone))?.opened as string[] | undefined)?.at(-1))
+    .toMatch(/\/pricing$/)
+})
+
+test('Screenshot is of the phone', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite', env: { GUI_E2E_DEVICE: '1' } })
+  const { app, chrome, chat } = session
+  await onPhone(session)
+  const file = join(session.fixture.base, 'saved.png')
+  await app.evaluate(({ dialog }, filePath) => {
+    Object.assign(dialog, { showSaveDialog: async () => ({ canceled: false, filePath }) })
+  }, file)
+  const button = chrome.getByRole('button', { name: 'Screenshot', exact: true })
+  const offered = await chooseFromButtonMenu(app, button, 'Save Screenshot…')
+  expect(offered).toEqual(['Copy Screenshot', 'Save Screenshot…', 'Attach to Chat'])
+  await expect.poll(() => existsSync(file)).toBe(true)
+  await expect.poll(() => readFileSync(file).length).toBeGreaterThan(100)
+  expect(pngSize(file)).toEqual({ width: 780, height: 1688 })
+  await chooseFromButtonMenu(app, button, 'Attach to Chat')
+  await expect(chat.getByRole('img', { name: /fixture|vite/i }).first()).toBeVisible()
+})
+
+test('an area dragged in design mode goes to the chat, and the phone gets none of it', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', env: { GUI_E2E_DEVICE: '1' } })
+  const { app, chrome } = session
+  await onPhone(session)
+  const select = chrome.getByRole('button', { name: 'Design mode', exact: true })
+  const overlay = chrome.locator('[data-device-pick]')
+  const selecting = async () => (await session.state()).preview.selecting
+  const picked = async () => (await session.chatSnapshot()).meta.selection
+
+  await select.click()
+  await expect(overlay).toBeFocused()
+  await expect(overlay).toContainText('Drag for a screenshot')
+  await expect(overlay).not.toContainText('Click')
+  const box = await overlay.boundingBox()
+  if (!box) throw new Error('No overlay')
+  const scale = box.width / 390
+
+  // A click and the wheel do nothing; Esc mid-drag lets go of the area, then ends it.
+  await chrome.mouse.click(box.x + 60, box.y + 100)
+  await chrome.mouse.wheel(0, 80)
+  await chrome.keyboard.press('a')
+  await chrome.mouse.move(box.x + 60, box.y + 100)
+  await chrome.mouse.down()
+  await chrome.mouse.move(box.x + 160, box.y + 200)
+  await expect(chrome.locator('[data-dragged-area]')).toBeVisible()
+  await session.shot('phone-area')
+  await chrome.keyboard.press('Escape')
+  await expect(chrome.locator('[data-dragged-area]')).toHaveCount(0)
+  await chrome.mouse.up()
+  expect(await selecting()).toBe(true)
+  await chrome.keyboard.press('Escape')
+  await expect.poll(selecting).toBe(false)
+  await expect(overlay).toHaveCount(0)
+  expect(await picked()).toEqual([])
+
+  await chrome.evaluate(() => window.gui.toggleSelect())
+  await expect(overlay).toBeVisible()
+  await chrome.mouse.move(box.x + 50, box.y + 60)
+  await chrome.mouse.down()
+  await chrome.mouse.move(box.x + 100, box.y + 100)
+  await chrome.mouse.move(box.x + 150, box.y + 140)
+  await chrome.mouse.up()
+  await expect.poll(picked).toHaveLength(1)
+  const [area] = await picked()
+  expect(area).toMatchObject({
+    kind: 'region',
+    phone: 'iPhone',
+    viewport: { width: 390, height: 844 },
+    container: null,
+  })
+  for (const [value, wanted] of [
+    [area?.rect.x, 50 / scale],
+    [area?.rect.y, 60 / scale],
+    [area?.rect.width, 100 / scale],
+    [area?.rect.height, 80 / scale],
+  ])
+    expect(Math.abs((value ?? NaN) - (wanted ?? NaN))).toBeLessThanOrEqual(2)
+  expect(area?.screenshot).toMatch(/^data:image\/png/)
+  expect(await selecting()).toBe(true)
+  expect(await app.evaluate(lines)).toEqual([])
+
+  // Gone with the phone; on the web page it's the page's own.
+  await chooseFromButtonMenu(app, viewportButton(chrome), 'Desktop')
+  await expect.poll(() => pageShown(session)).toBe(true)
+  expect(await selecting()).toBe(false)
+  await chooseFromButtonMenu(app, viewportButton(chrome), 'iPhone')
+  await expect.poll(() => status(session)).toBe('running')
+
+  // The turn says what the area is, and its "after" is the phone's screen there.
+  await installToolAgent(session)
+  const [context] = await ask(session, [
+    { context: '<selected_area_' },
+    { css: 'body { color: red }' },
+  ])
+  expect(said(context as ToolResult)).toContain("of the iPhone's screen")
+  await expect
+    .poll(async () => (await session.chatSnapshot()).turns.at(-1)?.preview?.after ?? '', {
+      timeout: 20_000,
+    })
+    .toMatch(/^data:image/)
 })

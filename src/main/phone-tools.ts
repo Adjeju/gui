@@ -15,7 +15,9 @@ export interface ShownPhone {
   /** What the user calls it: iPhone */
   name: string
   /** Null until there is one */
-  session: Pick<DeviceSession, 'id' | 'state' | 'input' | 'screenshot' | 'setUrl' | 'reopen'> | null
+  session:
+    | ({ id: string } & Pick<DeviceSession, 'state' | 'input' | 'screenshot' | 'setUrl' | 'reopen'>)
+    | null
   /** Its screen is drawn: the phone and the app are both up */
   shown: boolean
 }

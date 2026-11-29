@@ -171,13 +171,15 @@ export interface ShotRect {
 
 export const shotPoint = (x: number, y: number) => ({ x, y }) as ShotPoint
 
+export const shotRect = (x: number, y: number, width: number, height: number) =>
+  ({ x, y, width, height }) as ShotRect
+
 export function deviceFromShot(point: ShotPoint, scale: number): DevicePoint {
   return devicePoint(point.x / scale, point.y / scale)
 }
 
 export function shotRectFromDevice(rect: DeviceRect, scale: number): ShotRect {
-  const { x, y, width, height } = rect
-  return { x: x * scale, y: y * scale, width: width * scale, height: height * scale } as ShotRect
+  return shotRect(rect.x * scale, rect.y * scale, rect.width * scale, rect.height * scale)
 }
 
 /** The device pixel nearest `point` that's on the phone's screen. */
