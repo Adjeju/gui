@@ -200,16 +200,27 @@ test('a web page on an iPhone, touched and typed into', async ({ launch }) => {
     )
   })
   const touches = () => heard.filter(({ kind }) => kind === 'touch')
-  // Safari's own first screens may take the first one.
+  // A phone just booted may answer late; every touch is in before they're timed.
   await expect
     .poll(async () => {
       await chrome.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.36)
       return touches().length
     }, BOOT)
     .toBeGreaterThan(0)
+  let before = -1
+  await expect
+    .poll(
+      () => {
+        const settled = before === touches().length
+        before = touches().length
+        return settled
+      },
+      { intervals: [2000] },
+    )
+    .toBe(true)
   const late: number[] = []
   for (let i = 0; i < 20; i++) {
-    const before = touches().length
+    before = touches().length
     await chrome.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.36)
     await expect.poll(() => touches().length).toBe(before + 1)
     const pressed = await chrome.evaluate(() => (window as unknown as { pressed: number }).pressed)
@@ -248,8 +259,13 @@ for (const how of ['quit', 'killed']) {
     expect(booted()).toHaveLength(1)
     const [helper] = await helpers(session)
     if (!helper) throw new Error('No helper')
-    if (how === 'quit') await session.close()
-    else session.app.process().kill('SIGKILL')
+    if (how === 'killed') {
+      // Only the phone is in question: a dev server outlives a killed Gui.
+      await session.chrome.evaluate(() => window.gui.stopDevServer())
+      await expect.poll(async () => (await session.state()).devServer.status).not.toBe('running')
+      session.app.process().kill('SIGKILL')
+    }
+    await session.close()
     await expect.poll(booted, { timeout: 30_000 }).toEqual([])
     await expect.poll(() => running(helper)).toBe(false)
     expect(execFileSync('/bin/ps', ['-axo', 'args'], { encoding: 'utf8' })).not.toContain(

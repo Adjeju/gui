@@ -24,7 +24,7 @@ interface Native {
     screenSize(): Promise<{ width: number; height: number; screenId?: number }>
     subscribe(
       codec: number,
-      frame: (data: Uint8Array, width: number, height: number, flags: number) => Promise<void>,
+      frame: (data: Uint8Array, width: number, height: number) => Promise<void>,
     ): Promise<unknown>
     updateStreamSettings(
       mjpegFps: number,
@@ -61,8 +61,11 @@ interface Native {
 }
 
 const AVCC = 1
-const IS_SETUP = 1
-const IS_KEY = 2
+/** A packet: its length in four bytes, what it is in one, and what it holds. */
+const HEADER = 5
+const SETUP = 1
+const KEY = 2
+const DELTA = 3
 const MAIN_SCREEN = 1
 const FPS = 60
 const BITRATE = 6_000_000
@@ -182,22 +185,29 @@ class Phone {
     if (key.shift) await this.hid.key('up', SHIFT)
   }
 
-  private async frame(data: Uint8Array, width: number, height: number, flags: number) {
-    if (flags & IS_SETUP) {
-      this.setup = readAvcC(data)
-      return
+  private async frame(data: Uint8Array, width: number, height: number) {
+    const kind = data[HEADER - 1]
+    const held = data.subarray(HEADER)
+    try {
+      if (kind === SETUP) this.setup = readAvcC(held)
+      else if (kind === KEY || kind === DELTA) this.packet(held, kind === KEY, width, height)
+    } catch (error) {
+      send({ is: 'failed', stage: 'screen', detail: said(error) })
     }
+  }
+
+  /** `annexB` copies: the native code reuses the packet's memory. */
+  private packet(data: Uint8Array, key: boolean, width: number, height: number) {
     const { setup } = this
     if (!setup) return
     if (!this.screen) {
       this.screen = { width, height }
       send({ is: 'screen', width, height })
     }
-    // `annexB` copies: the native code reuses the packet's memory once this returns.
-    if (flags & IS_KEY) {
+    if (key) {
       const config = { codec: setup.codec, width, height }
-      const packet = annexB(data, setup.parameterSets)
-      send({ is: 'frame', frame: { kind: 'h264', key: true, data: packet, config } })
+      const whole = annexB(data, setup.parameterSets)
+      send({ is: 'frame', frame: { kind: 'h264', key: true, data: whole, config } })
     } else {
       send({ is: 'frame', frame: { kind: 'h264', key: false, data: annexB(data) } })
     }

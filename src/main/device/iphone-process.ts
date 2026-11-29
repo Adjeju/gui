@@ -66,6 +66,7 @@ export function keepBooted(udid: string): Keeper {
       resolve()
     })
     void over.then(() => {
+      if (up) return
       console.error('[gui] simulator not booted', stderr.trim())
       reject(new DeviceError('boot_failed', 'The iPhone simulator couldn’t boot. Try again.'))
     })
