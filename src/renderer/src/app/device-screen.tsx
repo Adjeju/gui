@@ -90,7 +90,7 @@ export function DeviceScreen({ device, session }: { device: RunningDevice; sessi
           <Button
             variant="ghost"
             size="sm"
-            className="shrink-0"
+            className="-mr-2 shrink-0"
             onClick={() => send({ kind: 'key', key: 'home' })}
           >
             Home
@@ -147,7 +147,7 @@ function watch(session: string, canvas: HTMLCanvasElement) {
     if (event.data.session !== session) return
     const opened = event.ports[0]
     if (!opened) return
-    port?.close()
+    window.removeEventListener('message', onPort)
     port = opened
     opened.onmessage = ({ data: frame }: MessageEvent<DeviceFrame>) => {
       void painter.draw(frame).finally(() => opened.postMessage(null))

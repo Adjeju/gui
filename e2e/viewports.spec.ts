@@ -280,7 +280,8 @@ test('each viewport lays the page out at its device size, scaled to fit the wind
   await session.app.evaluate(setContentSize, LARGE_WINDOW)
   await sleep(300)
   expect(await chooseFromButtonMenu(session.app, viewport, 'Laptop')).toEqual(
-    VIEWPORTS.map(({ name }) => name),
+    // The phones this machine can show come after them.
+    [...VIEWPORTS.map(({ name }) => name), ...(process.platform === 'darwin' ? ['iPhone'] : [])],
   )
   await expect(viewport).toHaveAccessibleName('Viewport: Laptop')
   await expect(viewport).toHaveAttribute('title', 'Laptop · 1440 × 900')

@@ -162,10 +162,13 @@ test.afterAll(async () => {
     await new Promise<void>((done) => each.close(() => done()))
 })
 
-async function launchWithSite(launch: (options: LaunchOptions) => Promise<GuiSession>) {
+async function launchWithSite(
+  launch: (options: LaunchOptions) => Promise<GuiSession>,
+  env: Record<string, string> = {},
+) {
   const session = await launch({
     fixture: 'vite',
-    env: { GUI_E2E_WEBSITE: `${HOST}=${site.port}` },
+    env: { ...env, GUI_E2E_WEBSITE: `${HOST}=${site.port}` },
   })
   await session.waitForPreview()
   await installToolAgent(session)
@@ -681,4 +684,40 @@ test('mid-turn the website is the agent’s: the user’s clicks and keys wait, 
   await focusMode(true)
   await pressEscape(session, siteId)
   await waitFor(async () => !(await session.state()).focusMode, 'focus mode to end on the website')
+})
+
+test('with the app on a phone, a website stays out of sight until the web page is back', async ({
+  launch,
+}) => {
+  const session = await launchWithSite(launch, { GUI_E2E_DEVICE: '1' })
+  await session.chrome.evaluate(() => window.gui.setPreviewTarget('iphone'))
+  const phone = session.chrome.locator('[data-device-screen]')
+  await expect(phone).toBeVisible()
+  const shown = () =>
+    session.app.evaluate(
+      ({ BrowserWindow, WebContentsView }, host) =>
+        BrowserWindow.getAllWindows().some((win) =>
+          win.contentView.children.some(
+            (view) =>
+              view instanceof WebContentsView &&
+              view.webContents.getURL().includes(host) &&
+              view.getVisible(),
+          ),
+        ),
+      HOST,
+    )
+  const [opened, snapshot] = await ask(session, [
+    { name: 'preview_open_website', args: { url: site.url } },
+    { name: 'preview_snapshot' },
+  ])
+  expect(opened.isError, text(opened)).not.toBe(true)
+  expect(pageData(snapshot).url).toBe(`${site.url}/`)
+  expect(websiteOpen(session)).toBe(true)
+  expect(await shown()).toBe(false)
+  await expect(phone).toBeVisible()
+  await expect(session.chrome.getByRole('button', { name: 'Back to your app' })).toHaveCount(0)
+
+  await session.chrome.evaluate(() => window.gui.setPreviewTarget('web'))
+  await expect.poll(shown).toBe(true)
+  await expect(session.chrome.getByRole('button', { name: 'Back to your app' })).toBeVisible()
 })
