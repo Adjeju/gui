@@ -38,6 +38,8 @@ export function createDriver(kind: DeviceKind): DeviceDriver {
 
 /** Why this machine can't show that phone, whatever is installed on it; null when it can. */
 export function deviceUnavailable(kind: DeviceKind): string | null {
-  if (fake || kind !== 'iphone' || process.platform === 'darwin') return null
+  if (fake && kind === 'iphone') return null
+  if (kind === 'android') return 'Gui can’t show an Android phone yet.'
+  if (process.platform === 'darwin') return null
   return 'iPhone previews need macOS.'
 }

@@ -63,6 +63,12 @@ export class DeviceSession {
     void this.openPage()
   }
 
+  /** The app's page again, where it starts (Reload). */
+  reopen() {
+    this.opened = null
+    void this.openPage()
+  }
+
   input(event: DeviceInput) {
     if (this.going && this.current.status === 'running') this.driver.input(event)
   }

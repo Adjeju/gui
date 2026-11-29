@@ -313,7 +313,7 @@ export class ProjectWindow implements TabHost {
    */
   recordPreview(narrate?: boolean) {
     const { project, preview } = this.active.getState()
-    if (!project || !preview.visible || !preview.selectable || this.focus) return shell.beep()
+    if (!project || !this.active.pageShown || !preview.selectable || this.focus) return shell.beep()
     const detail = JSON.stringify(narrate === undefined ? null : { narrate })
     this.win.webContents
       .executeJavaScript(
@@ -330,7 +330,7 @@ export class ProjectWindow implements TabHost {
    */
   async find(action: FindAction, focus: FindContext['focus']) {
     const inTerminal = focus === 'chrome' && (await this.terminalHasKeyboard())
-    const previewShown = this.active.getState().preview.visible
+    const previewShown = this.active.pageShown
     const area = findArea({ focus, inTerminal, previewShown })
     if (!area || this.disposed) return shell.beep()
     // The preview's find bar is under the toolbar, which focus mode hides.

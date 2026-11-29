@@ -1,0 +1,135 @@
+import {
+  type DevicePoint,
+  deviceFromView,
+  devicePoint,
+  deviceRect,
+  type ViewPoint,
+  viewRectFromDevice,
+} from '../../../shared/coords'
+import { type DeviceInput, MAX_DEVICE_TEXT, type RunningDevice } from '../../../shared/device'
+import { placeFrame } from '../../../shared/layout'
+import type { Rect } from '../../../shared/types'
+
+/*
+ * Where a phone's screen is drawn, and the Mac's pointer, wheel and keys as what a finger and
+ * the phone's keyboard do (app/device-screen.tsx).
+ */
+
+type Screen = Pick<RunningDevice, 'screen' | 'scale'>
+
+/**
+ * Where the screen goes in `area`: at its size in points, as a device frame (`placeFrame`).
+ * `scale` is view pixels per device pixel, as the converters in shared/coords.ts take it.
+ */
+export function placeDevice({ screen, scale }: Screen, area: Rect) {
+  const points = viewRectFromDevice(deviceRect(0, 0, screen.width, screen.height), 1 / scale)
+  const placed = placeFrame(points, area)
+  return { bounds: placed.bounds, scale: placed.scale / scale }
+}
+
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
+
+/** The device pixel at `at` in the view, or the nearest one on the screen. */
+export function devicePixelAt(at: ViewPoint, scale: number, screen: Screen['screen']): DevicePoint {
+  const { x, y } = deviceFromView(at, scale)
+  return devicePoint(
+    clamp(Math.round(x), 0, screen.width - 1),
+    clamp(Math.round(y), 0, screen.height - 1),
+  )
+}
+
+interface Key {
+  key: string
+  metaKey: boolean
+  ctrlKey: boolean
+  isComposing: boolean
+}
+
+/** What a key types on the phone; null for one that's Gui's or the system's. */
+export function typedText({ key, metaKey, ctrlKey, isComposing }: Key): string | null {
+  if (metaKey || ctrlKey || isComposing) return null
+  if (key === 'Enter') return '\n'
+  if (key === 'Backspace') return '\b'
+  return [...key].length === 1 ? key : null
+}
+
+/** Pasted text as the inputs that type it, each as long as main takes. */
+export function pastedInputs(pasted: string): DeviceInput[] {
+  const text = pasted.replaceAll(/\r\n?/g, '\n')
+  const inputs: DeviceInput[] = []
+  for (let at = 0; at < text.length; at += MAX_DEVICE_TEXT)
+    inputs.push({ kind: 'text', text: text.slice(at, at + MAX_DEVICE_TEXT) })
+  return inputs
+}
+
+/** The one finger the mouse and the wheel are. */
+export const POINTER = 0
+
+/** The wheel at rest this long is the finger lifting. */
+export const WHEEL_PAUSE_MS = 100
+/** A scroll shorter than this many points is nothing: the phone would take it for a tap. */
+const TAP_SLOP = 16
+/** Where a drag may start, as shares of the screen: from its edges, swipes are the system's. */
+const EDGE = 0.1
+
+/**
+ * The wheel as a finger: down at the cursor, along with the scrolling, up once it pauses. A
+ * finger that reaches the screen's edge lifts and starts again from the cursor.
+ */
+export class WheelDrag {
+  private from: DevicePoint | null = null
+  private at: DevicePoint | null = null
+  private down = false
+  private timer: ReturnType<typeof setTimeout> | null = null
+
+  constructor(
+    private readonly device: Screen,
+    private readonly send: (input: DeviceInput) => void,
+  ) {}
+
+  /** Scrolled by `delta` (device pixels, as the wheel says) with the cursor at `cursor`. */
+  wheel(cursor: DevicePoint, delta: DevicePoint) {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = setTimeout(() => this.end(), WHEEL_PAUSE_MS)
+    const { width, height } = this.device.screen
+    this.from ??= devicePoint(
+      Math.round(clamp(cursor.x, width * EDGE, width * (1 - EDGE))),
+      Math.round(clamp(cursor.y, height * EDGE, height * (1 - EDGE))),
+    )
+    const last = this.at ?? this.from
+    // The content follows the finger, so it goes the other way.
+    const x = last.x - delta.x
+    const y = last.y - delta.y
+    const next = devicePoint(
+      clamp(Math.round(x), 0, width - 1),
+      clamp(Math.round(y), 0, height - 1),
+    )
+    this.at = next
+    if (!this.down) {
+      const moved = Math.hypot(next.x - this.from.x, next.y - this.from.y)
+      if (moved < TAP_SLOP * this.device.scale) return
+      this.down = true
+      this.touch('down', this.from)
+    }
+    this.touch('move', next)
+    if (x < 0 || y < 0 || x > width - 1 || y > height - 1) this.lift()
+  }
+
+  /** The finger lifts now: the wheel paused, or the mouse was pressed. */
+  end() {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = null
+    this.lift()
+  }
+
+  private lift() {
+    if (this.down && this.at) this.touch('up', this.at)
+    this.down = false
+    this.from = null
+    this.at = null
+  }
+
+  private touch(phase: 'down' | 'move' | 'up', at: DevicePoint) {
+    this.send({ kind: 'touch', phase, pointer: POINTER, at })
+  }
+}

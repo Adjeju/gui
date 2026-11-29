@@ -1,3 +1,5 @@
+import type { Rect } from './types'
+
 /**
  * Geometry main and the renderer both lay out against: main positions windows and native
  * views with it, the renderer draws the matching chrome.
@@ -35,6 +37,38 @@ export const FRAME_MARGIN = 24
 
 /** The line above a device frame that names it: "Laptop · 1440 × 900 · 80%". */
 export const FRAME_LABEL_HEIGHT = 24
+
+/** Chromium's emulation needs a positive scale; a canvas this small shows nothing useful anyway. */
+const MIN_FRAME_SCALE = 0.05
+
+/**
+ * Where a device frame of `size` goes in `area`: centered with its label above it, at its
+ * size or scaled down to fit (or to `zoom`), never up.
+ */
+export function placeFrame(
+  size: { width: number; height: number },
+  area: Rect,
+  zoom: number | null = null,
+): { bounds: Rect; scale: number } {
+  const room = {
+    width: area.width - FRAME_MARGIN * 2,
+    height: area.height - FRAME_MARGIN * 2 - FRAME_LABEL_HEIGHT,
+  }
+  const fit = Math.min(1, room.width / size.width, room.height / size.height)
+  // In thousandths, so a layout that changed nothing re-emulates nothing.
+  const largest = Math.max(MIN_FRAME_SCALE, Math.floor(fit * 1000) / 1000)
+  const scale = zoom === null ? largest : Math.min(zoom, largest)
+  const width = Math.round(size.width * scale)
+  const height = Math.round(size.height * scale)
+  // The label and the frame below it, centered together.
+  const bounds = {
+    x: Math.round(area.x + (area.width - width) / 2),
+    y: Math.round(area.y + FRAME_LABEL_HEIGHT + (area.height - FRAME_LABEL_HEIGHT - height) / 2),
+    width,
+    height,
+  }
+  return { bounds, scale }
+}
 
 /** The rulers along the canvas's top and left edges (⇧R), which the preview moves over for. */
 export const RULER_SIZE = 20

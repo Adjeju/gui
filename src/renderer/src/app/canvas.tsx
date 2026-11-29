@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { DEVICE_NAMES, type DeviceKind, type DeviceState } from '../../../shared/device'
 import type { StartForm } from '../../../shared/ipc'
-import { FRAME_LABEL_HEIGHT } from '../../../shared/layout'
 import { IS_MAC, YOUR_COMPUTER } from '../../../shared/platform'
 import {
   frameLabel,
@@ -36,6 +36,7 @@ import {
   Package,
   Play,
   Shapes,
+  Smartphone,
   TriangleAlert,
   Wrench,
   X,
@@ -46,11 +47,13 @@ import { timeAgo } from '../lib/time'
 import { Button, Code, IconButton, SegmentedControl, TIGHT_HIT_AREA } from '../lib/ui'
 import { needsSignIn, useAccount } from '../lib/use-account'
 import { useAction } from '../settings/use-action'
+import { DeviceFrame } from './device-frame'
+import { DeviceScreen } from './device-screen'
 import { FixStartupButton } from './fix-startup'
 import { GitHubRepositories, matchRepository, useGitHub } from './github-repositories'
 import { useMorphDrawsFrame } from './layout-morph'
 import { Rulers } from './rulers'
-import { crashed, stoppedOutside } from './server-status'
+import { appUp, crashed, stoppedOutside } from './server-status'
 import { SignIn } from './sign-in'
 import { focusAddressBar } from './toolbar'
 
@@ -96,7 +99,7 @@ export function Canvas({ state }: { state: WindowState }) {
     return (
       <main ref={ref} className="relative min-h-0 flex-1 bg-canvas">
         {preview.frame && preview.visible && !state.shortcutsOpen && !morphing && (
-          <DeviceFrame frame={preview.frame} />
+          <ViewportEdge frame={preview.frame} />
         )}
         {state.board.open ? (
           preview.error && (
@@ -121,7 +124,7 @@ export function Canvas({ state }: { state: WindowState }) {
     <main ref={ref} className="relative min-h-0 flex-1 bg-canvas">
       {/* Main hides the preview under the shortcuts sheet, and so its frame goes too. */}
       {preview.frame && preview.visible && !state.shortcutsOpen && !morphing && (
-        <DeviceFrame frame={preview.frame} />
+        <ViewportEdge frame={preview.frame} />
       )}
       {preview.still && !preview.visible && <Still src={preview.still} frame={preview.frame} />}
       {/* The column sits in the middle while it fits (its text still starts at the left);
@@ -136,7 +139,15 @@ export function Canvas({ state }: { state: WindowState }) {
           <CanvasMessage state={state} />
         </div>
       </div>
-      {/* Over the message's scroller, which fills the canvas. Main sends them only while the
+      {/* Over the message's scroller, which fills the canvas, as the rulers are. */}
+      {appUp(state) && preview.device.status === 'running' && preview.deviceSession && (
+        <DeviceScreen
+          key={preview.deviceSession}
+          device={preview.device}
+          session={preview.deviceSession}
+        />
+      )}
+      {/* Main sends them only while the
           app's page is on screen and at rest. */}
       <Rulers />
     </main>
@@ -153,38 +164,11 @@ function turnRunning(state: WindowState) {
 }
 
 /**
- * A fixed viewport's edge and shadow around the preview, which is the device's screen, and
- * its name above: "Laptop · 1440 × 900" (a canvas frame's own size: "1080 × 1080"), with the
- * scale when it's drawn smaller.
+ * A fixed viewport's frame around the preview, which is the device's screen, named: "Laptop ·
+ * 1440 × 900" (a canvas frame's own size: "1080 × 1080"), with the scale when it's drawn smaller.
  */
-function DeviceFrame({ frame }: { frame: ViewportFrame }) {
-  const { name, detail } = frameLabel(frame.viewport, frame.scale)
-  const { rect } = frame
-  return (
-    <>
-      {/* The device sits on the canvas like a card rather than floating over it, so it takes
-          the raised shadow; its strong edge is what sets the screen apart. */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute border border-line-strong shadow-raised"
-        style={{
-          left: rect.x - 1,
-          top: rect.y - 1,
-          width: rect.width + 2,
-          height: rect.height + 2,
-        }}
-      />
-      <p
-        className="absolute flex items-center text-caption whitespace-nowrap text-subtle tabular-nums"
-        style={{ left: rect.x, top: rect.y - FRAME_LABEL_HEIGHT, height: FRAME_LABEL_HEIGHT }}
-      >
-        <span>
-          <span className="font-medium text-muted">{name}</span>
-          {detail}
-        </span>
-      </p>
-    </>
-  )
+function ViewportEdge({ frame }: { frame: ViewportFrame }) {
+  return <DeviceFrame rect={frame.rect} {...frameLabel(frame.viewport, frame.scale)} />
 }
 
 /**
@@ -221,6 +205,11 @@ function CanvasMessage({ state }: { state: WindowState }) {
   const logsOpen = state.drawer.open && state.drawer.tab === 'server'
 
   if (!project) return <EmptyState state={state} />
+
+  // With the app up, a phone has the canvas: its screen, or the card until there is one.
+  if (preview.target !== 'web' && appUp(state)) {
+    return <PhoneCard kind={preview.target} device={preview.device} />
+  }
 
   if (setup?.apps) return <AppChooser apps={setup.apps} />
 
@@ -429,6 +418,36 @@ function CanvasMessage({ state }: { state: WindowState }) {
   }
 
   return null
+}
+
+/** The phone on its way, or why it isn't there. */
+function PhoneCard({ kind, device }: { kind: DeviceKind; device: DeviceState }) {
+  const name = DEVICE_NAMES[kind]
+  if (device.status === 'running') return null
+  if (device.status !== 'needs_setup' && device.status !== 'failed') {
+    const starting = device.status === 'starting' ? device.name : null
+    return <SetupCard icon="loading" heading={`Starting ${starting ?? name}…`} role="status" />
+  }
+  const failed = device.status === 'failed'
+  return (
+    <SetupCard
+      icon={failed ? TriangleAlert : Smartphone}
+      tone={failed ? 'danger' : 'neutral'}
+      heading={failed ? `Couldn’t show the ${name}` : `${name} needs setting up`}
+      role={failed ? 'alert' : 'status'}
+      detail={device.message}
+      actions={
+        <>
+          <Button variant="primary" onClick={() => gui.setPreviewTarget(kind)}>
+            Try again
+          </Button>
+          <Button variant="ghost" onClick={() => gui.setPreviewTarget('web')}>
+            Show the web page
+          </Button>
+        </>
+      }
+    />
+  )
 }
 
 /**

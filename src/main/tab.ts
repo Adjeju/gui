@@ -2249,12 +2249,14 @@ export class ProjectTab implements ChatPanelOwner {
     const resources = this.resources
     const generation = resources.generation
     const held = this.heldExit
-    const image = shown
-      ? await Promise.race([
-          this.preview.webContents.capturePage().catch(() => null),
-          sleep(STILL_CAPTURE_MS, null),
-        ])
-      : null
+    // A phone shows in the page's place, so there's no picture of the page to leave.
+    const image =
+      shown && !this.showsPhone
+        ? await Promise.race([
+            this.preview.webContents.capturePage().catch(() => null),
+            sleep(STILL_CAPTURE_MS, null),
+          ])
+        : null
     if (stop) await stop()
     if (!resources.stillCurrent(generation) || this.disposed) return
     if (stop) {
@@ -2271,7 +2273,7 @@ export class ProjectTab implements ChatPanelOwner {
         ? image.resize({ width: STILL_WIDTH, quality: 'good' })
         : image
     const still =
-      narrow && !narrow.isEmpty()
+      narrow && !narrow.isEmpty() && !this.showsPhone
         ? `data:image/jpeg;base64,${narrow.toJPEG(STILL_QUALITY).toString('base64')}`
         : null
     this.patchPreview({ visible: false, selecting: false, loading: false, still }, devServer)
@@ -2407,7 +2409,7 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   private onDevServer(state: DevServerState) {
-    this.resources.device?.setUrl(runningUrl(state))
+    this.resources.device?.setUrl(this.phoneUrl(state))
     const held = this.heldExit
     if (held?.generation === this.resources.generation && state.status === 'exited') {
       held.state = state
@@ -2456,13 +2458,13 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   back() {
-    if (this.website) return
+    if (this.website || this.showsPhone) return
     const history = this.preview.webContents.navigationHistory
     if (this.canNavigateHistory(-1)) history.goBack()
   }
 
   forward() {
-    if (this.website) return
+    if (this.website || this.showsPhone) return
     const history = this.preview.webContents.navigationHistory
     if (this.canNavigateHistory(1)) history.goForward()
   }
@@ -2475,6 +2477,7 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   reload() {
+    if (this.reopenOnPhone()) return
     if (this.website) return this.website.view.webContents.reload()
     if (!this.state.preview.url) return
     if (this.preview.webContents.getURL() === 'about:blank') {
@@ -2484,6 +2487,7 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** Reloads without the cache, for a change a normal reload keeps serving stale. */
   hardReload() {
+    if (this.reopenOnPhone()) return
     if (this.website) return this.website.view.webContents.reloadIgnoringCache()
     if (!this.state.preview.url) return
     if (this.preview.webContents.getURL() === 'about:blank') {
@@ -2495,8 +2499,10 @@ export class ProjectTab implements ChatPanelOwner {
   setPreviewTarget(target: PreviewTarget) {
     const { project, preview } = this.state
     // A canvas has no app to show on a phone.
-    if (!project || !this.resources.devServer) return
+    if (!project || !this.resources.devServer) return shell.beep()
     if (target !== 'web' && !preview.devices.includes(target)) return
+    // The page goes out of sight: the keyboard mustn't stay in it.
+    if (target !== 'web' && this.preview.webContents.isFocused()) this.host.win.webContents.focus()
     savePreviewTarget(project.root, target)
     this.showTarget(target)
     this.layout()
@@ -2504,18 +2510,44 @@ export class ProjectTab implements ChatPanelOwner {
 
   private showTarget(target: PreviewTarget) {
     const { resources } = this
-    const { device, devServer } = resources
+    const { device } = resources
     if (target === 'web' || !this.state.preview.devices.includes(target)) {
       void resources.closeDevice()
       if (this.state.preview.target !== 'web') this.patchPreview(WEB_TARGET)
       return
     }
     if (device?.kind === target && !device.over) return
+    // The picture of a stopped app's page would cover the phone.
     const changed = (state: DeviceState, { id }: DeviceSession) => {
-      if (!this.disposed) this.patchPreview({ target, device: state, deviceSession: id })
+      if (!this.disposed)
+        this.patchPreview({ target, device: state, deviceSession: id, still: null })
     }
     const session = showDevice(resources, target, createDriver(target), changed)
-    if (devServer) session.setUrl(runningUrl(devServer.state))
+    session.setUrl(this.phoneUrl())
+  }
+
+  /** The app's address for a phone: its server's, or else the one the user typed. */
+  private phoneUrl(devServer = this.state.devServer) {
+    const { visible, selectable, url } = this.state.preview
+    return runningUrl(devServer) ?? (visible && selectable ? url : null)
+  }
+
+  /** Reload, with the app on a phone: its page opens there again. */
+  private reopenOnPhone() {
+    const { device } = this.resources
+    if (!this.showsPhone || device?.state.status !== 'running' || !this.phoneUrl()) return false
+    device.reopen()
+    return true
+  }
+
+  /** A phone is in the web page's place, or on its way there. */
+  get showsPhone() {
+    return this.state.preview.target !== 'web'
+  }
+
+  /** The preview shows a page, not a phone. */
+  get pageShown() {
+    return this.state.preview.visible && !this.showsPhone
   }
 
   /** Sends the phone's frames to `port`; false when `session` isn't the phone shown. */
@@ -2528,14 +2560,24 @@ export class ProjectTab implements ChatPanelOwner {
 
   deviceInput(session: string, input: DeviceInput) {
     const { device } = this.resources
-    if (device?.id === session) device.input(input)
+    if (device?.id !== session) return
+    // Using the app: the floating chat gets out of its way, as it does for the page's.
+    if (input.kind === 'text') this.panel.leftChat(true)
+    else if (input.kind === 'touch' && input.phase === 'down') {
+      this.panel.leftChat(true)
+      this.panel.pagePressed()
+    }
+    device.input(input)
   }
 
   /** The user's pick (toolbar, View menu, ⌃1–⌃4): theirs, and the agent's checks come back to it. */
   setViewport(viewport: Viewport) {
     if (!this.canShow(viewport)) return
     this.agentViewport.userChose()
-    this.showViewport(viewport, true)
+    // A viewport is the web page's: choosing one leaves the phone.
+    const fromPhone = this.showsPhone
+    if (fromPhone) this.setPreviewTarget('web')
+    this.showViewport(viewport, !fromPhone)
   }
 
   private showViewport(viewport: Viewport, morph: boolean) {
@@ -2576,6 +2618,7 @@ export class ProjectTab implements ChatPanelOwner {
       this.send(Events.board, { type: 'zoom', step })
       return
     }
+    if (this.showsPhone) return shell.beep()
     const { viewport } = this.state.preview
     const zoom = this.zoomOf(viewport)
     const next = zoomed(viewport, this.previewArea(), zoom, step)
@@ -2617,6 +2660,8 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** The keyboard to the page (focus mode, where Esc on it ends focus mode). */
   focusPreview() {
+    // A phone is drawn by the window's own page.
+    if (this.showsPhone) return this.host.win.webContents.focus()
     this.pageKeyboard().focus()
   }
 
@@ -2883,7 +2928,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.startHeldChat()
     // Only pick from the local app: what's picked is sent to the agent.
     const local = isLoopback(this.preview.webContents.getURL()) && !this.website
-    if (!this.state.preview.visible || !this.resources.chat || !local) return
+    if (!this.pageShown || !this.resources.chat || !local) return
     // Picking is on the live page: a morph in progress lands at once.
     this.morph.finish()
     // The overlay outlines what's picked now; the page's own highlight would double it.
@@ -3214,7 +3259,9 @@ export class ProjectTab implements ChatPanelOwner {
     const website = this.website && !this.website.closed ? this.website : null
     // The app's page is out of sight under a website, and a website's once it closed.
     if (
-      picker === this.picker ? website || !this.state.preview.visible : picker !== website?.picker
+      picker === this.picker
+        ? website || !this.pageShown
+        : picker !== website?.picker || this.showsPhone
     )
       return false
     return this.placement.width > 0
@@ -3270,8 +3317,8 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   private placeBar() {
-    const { visible } = this.state.preview
-    const shown = visible && !this.website && !this.host.sheetShown && this.placement.width > 0
+    const shown =
+      this.pageShown && !this.website && !this.host.sheetShown && this.placement.width > 0
     this.picker.placeBar(shown ? this.placement : null, this.panel.floatingChat())
   }
 
@@ -4557,7 +4604,7 @@ export class ProjectTab implements ChatPanelOwner {
   /** Like the agent's tools: only the local app, never a page it linked to or a website. */
   private canCapture() {
     return (
-      this.state.preview.visible &&
+      this.pageShown &&
       this.state.preview.website === null &&
       isLoopback(this.preview.webContents.getURL())
     )
@@ -4636,7 +4683,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.placement = bounds
     const covered = this.host.sheetShown
     // A phone shows in the page's place.
-    const visible = preview.visible && preview.target === 'web' && area.width > 0 && !covered
+    const visible = this.pageShown && area.width > 0 && !covered
     // Nothing on screen to morph into: the new layout is simply there.
     if (!visible) this.morph.finish(false)
     // Desktop's zoom emulates too, without a frame.
@@ -4647,9 +4694,9 @@ export class ProjectTab implements ChatPanelOwner {
     this.preview.setBounds(live?.rect ?? bounds)
     this.preview.setVisible(visible)
     // A website the agent opened lies over the app, in its viewport, whether or not the app
-    // has a page to show.
+    // has a page to show; with the app on a phone, it stays out of sight.
     const website = this.website
-    const websiteShown = website !== null && area.width > 0 && !covered
+    const websiteShown = website !== null && !this.showsPhone && area.width > 0 && !covered
     if (website) {
       website.view.setBounds(bounds)
       website.view.setVisible(websiteShown)
@@ -4675,7 +4722,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.guides.place(this.host.win.contentView, guided ? bounds : null, this.host.canvas)
     // Mid-morph the chrome draws the device frame where the view is; this one shows once it rests.
     const rect = inCanvas(bounds, this.host.canvas)
-    this.showFrame(frame ? { viewport, rect, scale: frame.scale } : null)
+    this.showFrame(frame && !this.showsPhone ? { viewport, rect, scale: frame.scale } : null)
     this.panel.layoutChat()
   }
 
@@ -4715,7 +4762,7 @@ export class ProjectTab implements ChatPanelOwner {
       !this.disposed &&
       this.website === null &&
       this.host.isActive(this) &&
-      this.state.preview.visible &&
+      this.pageShown &&
       !this.state.preview.selecting &&
       !this.picker.guiding &&
       !this.host.sheetShown &&
@@ -4741,7 +4788,9 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** The rulers are on, and this is a project's preview (a canvas has none). */
   private get rulersShown() {
-    return this.guides.on && this.state.project !== null && !this.resources.board
+    return (
+      this.guides.on && this.state.project !== null && !this.resources.board && !this.showsPhone
+    )
   }
 
   /** What the chrome's rulers show now (null: nothing), when it asks. */
@@ -5110,8 +5159,8 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** The preview shows the local app, so the chat can offer to pick an element. */
   private get canSelect() {
-    const { visible, selectable, website, target } = this.state.preview
-    return visible && selectable && website === null && target === 'web'
+    const { selectable, website } = this.state.preview
+    return this.pageShown && selectable && website === null
   }
 
   /** `also` changes the rest of the tab's state in the same change, drawn in the same frame. */
@@ -5122,6 +5171,8 @@ export class ProjectTab implements ChatPanelOwner {
     this.patch({ ...also, preview: { ...this.state.preview, ...patch } })
     const preview = this.state.preview
     this.resources.chat?.setCanSelect(this.canSelect)
+    // The address the user typed came up, or went.
+    if (preview.visible !== visible) this.resources.device?.setUrl(this.phoneUrl())
     // Picking draws the floating chat as a bubble (see `bubbled`).
     if (preview.visible !== visible || preview.selecting !== selecting) this.layout()
     if (preview.selecting === selecting) return

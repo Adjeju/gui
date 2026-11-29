@@ -61,6 +61,11 @@ export function RecordButton({
   const button = useRef<HTMLButtonElement>(null)
 
   useEffect(() => () => stop.current?.(), [])
+  // A phone in the page's place: there's nothing more to record.
+  const { target } = state.preview
+  useEffect(() => {
+    if (target !== 'web') stop.current?.()
+  }, [target])
   const shown = error ?? voiceNotice
   const dismiss = () => {
     setError(null)
@@ -149,6 +154,7 @@ export function RecordButton({
       if (
         current.activeTab !== state.activeTab ||
         current.project?.root !== state.project?.root ||
+        current.preview.target !== 'web' ||
         !current.preview.selectable
       )
         throw new Error('Preview changed while recording was starting.')

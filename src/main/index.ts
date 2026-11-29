@@ -33,7 +33,7 @@ import {
   MAX_RECORDING_MS,
   MAX_THUMBNAIL,
 } from '../shared/bounded'
-import { isDeviceInput, isPreviewTarget } from '../shared/device'
+import { DEVICE_KINDS, DEVICE_NAMES, isDeviceInput, isPreviewTarget } from '../shared/device'
 import { type FindAction, MAX_FIND_TEXT } from '../shared/find'
 import {
   Events,
@@ -114,6 +114,7 @@ import { errorReport, sendCrashReport, watchAppEnding } from './crash-reports'
 import { openExternal } from './desktop-open'
 import { applyDevFlags } from './dev-flags'
 import { developerTools } from './developer-tools'
+import { deviceUnavailable } from './device/registry'
 import { cloneGitHub } from './github'
 import { flushHistorySync } from './history'
 import {
@@ -963,7 +964,7 @@ function registerIpc() {
     const tab = tabFor(event)
     if (
       win?.win.webContents !== event.sender ||
-      !tab?.getState().preview.visible ||
+      !tab?.pageShown ||
       !tab.getState().preview.selectable ||
       tab.getState().preview.website !== null ||
       !tab.recordings ||
@@ -1830,6 +1831,8 @@ function syncMenuItems() {
  * R typed anywhere still types; the menu item has no keys of its own for the same reason.
  */
 function toggleRulers() {
+  // A phone has none: they'd come and go unseen.
+  if (menuTab()?.showsPhone) return shell.beep()
   setPrefs({ rulers: !getPrefs().rulers })
 }
 
@@ -2122,6 +2125,10 @@ function buildMenu() {
         ...VIEWPORTS.flatMap(({ id }) =>
           item(VIEWPORT_SHORTCUTS[id], { click: withWindow((w) => w.setViewport(id)) }),
         ),
+        ...DEVICE_KINDS.filter((kind) => !deviceUnavailable(kind)).map((kind) => ({
+          label: DEVICE_NAMES[kind],
+          click: withWindow((w) => w.setPreviewTarget(kind)),
+        })),
         { type: 'separator' },
         // From the keyboard, zoom lands at once: ⌘+ pressed again and again shouldn't make
         // the page lay itself out at every size in between.

@@ -166,8 +166,8 @@ export function PreviewFind({ state }: { state: WindowState }) {
       }),
     [],
   )
-  const visible = state.preview.visible
-  // The page went away (the app stopped, a canvas's frame closed): so does the bar.
+  const visible = state.preview.visible && state.preview.target === 'web'
+  // The page went away (the app stopped, a canvas's frame closed, a phone in its place): so does the bar.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `update` only sets state.
   useEffect(() => {
     if (!visible && current.current.open) update({ ...current.current, open: false })

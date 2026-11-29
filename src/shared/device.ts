@@ -30,6 +30,8 @@ export type DeviceKind = (typeof DEVICE_KINDS)[number]
 /** What a project's preview is: its page, or the page on a phone */
 export type PreviewTarget = 'web' | DeviceKind
 
+export const DEVICE_NAMES: Record<DeviceKind, string> = { iphone: 'iPhone', android: 'Android' }
+
 export const isDeviceKind = (value: unknown): value is DeviceKind =>
   DEVICE_KINDS.some((kind) => kind === value)
 export const isPreviewTarget = (value: unknown): value is PreviewTarget =>
@@ -111,14 +113,16 @@ export type DeviceInput =
   | { kind: 'rotate'; to: DeviceOrientation }
 
 const MAX_POINTER = 9
-const MAX_TEXT = 10_000
+export const MAX_DEVICE_TEXT = 10_000
 
 /** Input from a renderer, before a driver sees it. */
 export function isDeviceInput(value: unknown): value is DeviceInput {
   if (typeof value !== 'object' || value === null) return false
   const input = value as Record<string, unknown>
   if (input.kind === 'text') {
-    return typeof input.text === 'string' && input.text !== '' && input.text.length <= MAX_TEXT
+    return (
+      typeof input.text === 'string' && input.text !== '' && input.text.length <= MAX_DEVICE_TEXT
+    )
   }
   if (input.kind === 'key') return DEVICE_KEYS.some((key) => key === input.key)
   if (input.kind === 'rotate') return input.to === 'portrait' || input.to === 'landscape'

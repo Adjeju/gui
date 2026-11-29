@@ -1,9 +1,7 @@
-import { FRAME_LABEL_HEIGHT, FRAME_MARGIN } from '../shared/layout'
+import { placeFrame } from '../shared/layout'
 import { type Rect, type Viewport, viewportSpec } from '../shared/types'
 import type { Inspector } from './inspector'
 
-/** Chromium's emulation needs a positive scale; a canvas this small shows nothing useful anyway. */
-const MIN_SCALE = 0.05
 /**
  * Chrome's zoom levels. Desktop steps through all of them; a device frame from the first up
  * to the scale that fits the canvas, never past 100%.
@@ -33,9 +31,8 @@ export interface Emulation {
 /**
  * Where the preview goes in `area` (the canvas, less a docked chat) for `viewport` at `zoom`.
  * Desktop fills it; zoomed, the page lays out at the area's size over the zoom and is drawn
- * at the zoom, so it still fills it. A device frame is centered with its label above it, at
- * its CSS size or scaled down to fit (or to its zoom), never up. `emulation` is what makes
- * the page lay out at that size.
+ * at the zoom, so it still fills it. A device frame is centered with its label above it
+ * (`placeFrame`). `emulation` is what makes the page lay out at that size.
  */
 export function placePreview(
   viewport: Viewport,
@@ -56,23 +53,7 @@ export function placePreview(
     const height = Math.max(1, Math.round(bounds.height / scale))
     return { bounds, emulation: { width, height, scale, mobile: false } }
   }
-  const room = {
-    width: area.width - FRAME_MARGIN * 2,
-    height: area.height - FRAME_MARGIN * 2 - FRAME_LABEL_HEIGHT,
-  }
-  const fit = Math.min(1, room.width / size.width, room.height / size.height)
-  // In thousandths, so a layout that changed nothing re-emulates nothing.
-  const largest = Math.max(MIN_SCALE, Math.floor(fit * 1000) / 1000)
-  const scale = zoom === null ? largest : Math.min(zoom, largest)
-  const width = Math.round(size.width * scale)
-  const height = Math.round(size.height * scale)
-  // The label and the frame below it, centered together.
-  const bounds = {
-    x: Math.round(area.x + (area.width - width) / 2),
-    y: Math.round(area.y + FRAME_LABEL_HEIGHT + (area.height - FRAME_LABEL_HEIGHT - height) / 2),
-    width,
-    height,
-  }
+  const { bounds, scale } = placeFrame(size, area, zoom)
   return { bounds, emulation: { ...size, scale, mobile } }
 }
 

@@ -12,6 +12,11 @@ export function stoppedOutside({ devServer }: WindowState) {
   return devServer.status === 'exited' && STOPPED_OUTSIDE.includes(devServer.exitCode ?? -1)
 }
 
+/** There's an app to show on a phone: its server runs, or its page came up from a typed address. */
+export function appUp({ devServer, preview }: WindowState) {
+  return devServer.status === 'running' || (devServer.status !== 'exited' && preview.visible)
+}
+
 /**
  * The dev server quit on its own with an error, or before the app ever came up in this run
  * (a failed start, whatever its exit code), or never started. A clean exit once the app was

@@ -1,4 +1,5 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react'
+import { DEVICE_NAMES, isDeviceKind, type PreviewTarget } from '../../../shared/device'
 import { TOOLBAR_HEIGHT } from '../../../shared/layout'
 import {
   ariaShortcut,
@@ -56,7 +57,7 @@ import { StatusDot } from '../lib/status'
 import { Button, HIT_AREA, IconButton, OPEN, PRESS, SegmentedControl } from '../lib/ui'
 import { barPadding, sidebarRoom, useSidebarBar, useSidebarSliding } from './layout-morph'
 import { RecordButton } from './record-button'
-import { serverStatus } from './server-status'
+import { appUp, serverStatus } from './server-status'
 import { type FitStep, useToolbarFit } from './toolbar-fit'
 
 const VIEWPORT_ICONS: Record<DeviceViewport, IconComponent> = {
@@ -87,6 +88,9 @@ const MENU_GAP = 4
 const FOCUS_FRAMES = 10
 /** How long the screenshot button shows what it did. */
 const DONE_MS = 1500
+
+/** Why a tool for the web page is off while a phone is in its place */
+const NOT_ON_PHONE = 'Only the web page has this'
 
 /** The "…" button, where the screenshot menu opens while Screenshot is in it */
 const MORE_ID = 'toolbar-more'
@@ -179,7 +183,7 @@ export function Toolbar({ state }: { state: WindowState }) {
   }
   // A size of its own in a project is the agent's, checking a width for a moment.
   const checking = isCustomViewport(preview.viewport) ? preview.viewport : null
-  if (!shown('viewport')) section(...viewportItems(preview.viewport, checking))
+  if (!shown('viewport')) section(...viewportItems(preview, checking))
   const tools: ToolbarMenuItem[] = []
   if (!shown('rulers'))
     tools.push({
@@ -188,6 +192,7 @@ export function Toolbar({ state }: { state: WindowState }) {
       label: 'Rulers',
       shortcut: 'rulers',
       checked: preview.rulers,
+      enabled: preview.target === 'web',
     })
   if (!shown('screenshot'))
     tools.push({
@@ -225,15 +230,13 @@ export function Toolbar({ state }: { state: WindowState }) {
           <UpdateButton offer={state.update} words={fit('update') !== 'compact'} />
 
           {shown('viewport') && (
-            <ViewportButton
-              viewport={preview.viewport}
-              own={checking}
-              ownTitle="The agent’s check"
-            />
+            <ViewportButton preview={preview} own={checking} ownTitle="The agent’s check" />
           )}
 
           <div className="flex shrink-0 items-center gap-1">
-            {shown('rulers') && <RulersButton on={preview.rulers} />}
+            {shown('rulers') && (
+              <RulersButton on={preview.rulers} phone={preview.target !== 'web'} />
+            )}
             {shown('select') && (
               <SelectButton unavailable={uncapturable} selecting={preview.selecting} />
             )}
@@ -316,46 +319,54 @@ function ChatButton({ visible }: { visible: boolean }) {
   )
 }
 
-/** A viewport's item in the "…" menu, checked when it's the one showing. */
-function viewportItem(item: ToolbarMenuItem, viewport: Viewport): ToolbarMenuItem {
-  return item.type === 'separator' ? item : { ...item, checked: item.id === `viewport:${viewport}` }
-}
-
-/** The size menu: an open canvas frame's own size (`own`) first when it has one, then the devices. */
-function viewportItems(viewport: Viewport, own: CustomViewport | null) {
-  const items: ToolbarMenuItem[] = own
-    ? [
-        { type: 'radio', id: `viewport:${own}`, label: viewportSpec(own).name },
-        { type: 'separator' },
-        ...VIEWPORT_ITEMS,
-      ]
-    : VIEWPORT_ITEMS
-  return items.map((item) => viewportItem(item, viewport))
+/**
+ * The size menu: an open canvas frame's own size (`own`) first when it has one, then the
+ * viewports, then the phones this machine can show (a canvas has none).
+ */
+function viewportItems(preview: PreviewState, own: CustomViewport | null) {
+  const { viewport, target, devices } = preview
+  const items: ToolbarMenuItem[] = [...VIEWPORT_ITEMS]
+  if (own)
+    items.unshift(
+      { type: 'radio', id: `viewport:${own}`, label: viewportSpec(own).name },
+      { type: 'separator' },
+    )
+  if (devices.length) items.push({ type: 'separator' })
+  for (const kind of devices)
+    items.push({ type: 'radio', id: `device:${kind}`, label: DEVICE_NAMES[kind] })
+  const shown = target === 'web' ? `viewport:${viewport}` : `device:${target}`
+  return items.map((item) =>
+    item.type === 'separator' ? item : { ...item, checked: item.id === shown },
+  )
 }
 
 function chooseViewport(id: string) {
+  const device = id.replace(/^device:/, '')
+  if (isDeviceKind(device)) return gui.setPreviewTarget(device)
   const viewport = id.replace(/^viewport:/, '')
   if (isViewport(viewport) || isCustomViewport(viewport)) gui.setViewport(viewport)
 }
 
 /**
  * The preview's size: the viewport showing, as its icon, which opens a menu of the others
- * (⌃1–⌃4 pick one straight away). A native menu, as it opens over the preview. `own` is a
+ * (⌃1–⌃4 pick one straight away), and of the phones. A native menu, as it opens over the preview. `own` is a
  * size of its own: an open canvas frame's, or a width the agent is checking (`ownTitle` says which).
  */
 function ViewportButton({
-  viewport,
+  preview,
   own = null,
   ownTitle = 'The frame’s size',
 }: {
-  viewport: Viewport
+  preview: PreviewState
   own?: CustomViewport | null
   ownTitle?: string
 }) {
   const button = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
-  const current =
-    own && viewport === own
+  const { viewport, target } = preview
+  const current = isDeviceKind(target)
+    ? { label: DEVICE_NAMES[target], title: DEVICE_NAMES[target], icon: Smartphone }
+    : own && viewport === own
       ? {
           label: viewportSpec(own).name,
           title: `${ownTitle} · ${viewportSpec(own).name}`,
@@ -378,7 +389,7 @@ function ViewportButton({
         const box = button.current?.getBoundingClientRect()
         if (!box) return
         setOpen(true)
-        const items = viewportItems(viewport, own)
+        const items = viewportItems(preview, own)
         const id = await gui.showToolbarMenu(items, { x: box.left, y: box.bottom + MENU_GAP })
         setOpen(false)
         if (id) chooseViewport(id)
@@ -477,7 +488,7 @@ function BoardToolbar({
   if (open) {
     if (!shown('reload'))
       section({ id: 'reload', label: 'Reload Frame', shortcut: 'reload', enabled: !!preview.url })
-    if (!shown('viewport')) section(...viewportItems(preview.viewport, own))
+    if (!shown('viewport')) section(...viewportItems(preview, own))
     section(
       ...(shown('screenshot')
         ? []
@@ -646,7 +657,7 @@ function BoardToolbar({
               className={HIT_AREA}
             />
           )}
-          {shown('viewport') && <ViewportButton viewport={preview.viewport} own={own} />}
+          {shown('viewport') && <ViewportButton preview={preview} own={own} />}
           {(shown('screenshot') || shown('select')) && (
             <div className="flex shrink-0 items-center gap-1">
               {shown('select') && (
@@ -838,6 +849,7 @@ async function screenshotUnder(button: HTMLElement | null) {
  * keyboard reaches them and hears why rather than skipping a dimmed button.
  */
 function captureBlocked(preview: PreviewState, board: boolean): string | null {
+  if (preview.target !== 'web') return NOT_ON_PHONE
   if (preview.website) return 'Only your own app can be captured'
   if (!preview.visible)
     return board ? 'Open a frame to capture it' : 'Start the dev server to capture'
@@ -845,14 +857,16 @@ function captureBlocked(preview: PreviewState, board: boolean): string | null {
   return null
 }
 
-/** The rulers and guides over the preview, on or off (⇧R, View → Rulers). */
-function RulersButton({ on }: { on: boolean }) {
+/** The rulers and guides over the preview, on or off (⇧R, View → Rulers); a phone has none. */
+function RulersButton({ on, phone }: { on: boolean; phone: boolean }) {
   return (
     <IconButton
       label="Rulers"
       shortcut="rulers"
       icon={Ruler}
-      pressed={on}
+      pressed={on && !phone}
+      title={phone ? NOT_ON_PHONE : undefined}
+      aria-disabled={phone || undefined}
       className={HIT_AREA}
       onClick={() => gui.toggleRulers()}
     />
@@ -1035,16 +1049,20 @@ export function focusAddressBar(frames = FOCUS_FRAMES) {
  */
 function AddressBar({ state }: { state: WindowState }) {
   const { preview, devServer, project, setup } = state
+  // The app's on a phone: its address to read, and Reload. A website is out of sight then.
+  const phone = preview.target !== 'web' && appUp(state)
+  const website = preview.target === 'web' ? preview.website : null
   // A website the agent opened has no history of the app's; Back to your app leaves it.
-  const back = preview.website === null && preview.canGoBack
-  const forward = preview.website === null && preview.canGoForward
-  const reloadable = !!preview.url || preview.website !== null
+  const back = preview.target === 'web' && website === null && preview.canGoBack
+  const forward = preview.target === 'web' && website === null && preview.canGoForward
+  const reloadable = phone ? preview.device.status === 'running' : !!preview.url || website !== null
   // While focused, the field shows the user's draft; otherwise it follows navigation.
   const [draft, setDraft] = useState<string | null>(null)
   // The address of what's on screen, or being loaded, or failed to load: the website the agent
   // opened over the app, while it's there.
-  const url =
-    preview.website ?? (preview.visible || preview.loading || preview.error ? preview.url : null)
+  const url = phone
+    ? (devServer.url ?? preview.url)
+    : (website ?? (preview.visible || preview.loading || preview.error ? preview.url : null))
   const value = draft ?? url ?? ''
   const { status, label } = serverStatus(state)
   // Like the canvas: without a dev script (or an app picked), the address is the way in.
@@ -1055,7 +1073,7 @@ function AddressBar({ state }: { state: WindowState }) {
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (value.trim()) gui.navigate(value)
+    if (value.trim() && !phone) gui.navigate(value)
     setDraft(null)
     event.currentTarget.querySelector('input')?.blur()
   }
@@ -1071,6 +1089,7 @@ function AddressBar({ state }: { state: WindowState }) {
         mono={value !== ''}
         value={value}
         spellCheck={false}
+        readOnly={phone}
         placeholder={placeholder}
         onChange={(event) => setDraft(event.target.value)}
         onFocus={(event) => {
@@ -1084,9 +1103,10 @@ function AddressBar({ state }: { state: WindowState }) {
         filled
         trailing={
           <span className="flex shrink-0 items-center gap-1 pr-1 pl-1.5">
-            {preview.website ? (
+            {website ? (
               <BackToApp />
             ) : (
+              preview.target === 'web' &&
               preview.viewport === 'desktop' &&
               preview.zoom !== 1 && (
                 <ZoomPercent
@@ -1126,7 +1146,7 @@ function AddressBar({ state }: { state: WindowState }) {
                 label="Reload preview"
                 shortcut="reload"
                 icon={RotateCw}
-                loading={preview.loading && preview.website === null}
+                loading={!phone && preview.loading && website === null}
                 onClick={() => gui.reload()}
               />
             )}
