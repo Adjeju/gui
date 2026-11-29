@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react'
-import { DEVICE_NAMES, isDeviceKind, type PreviewTarget } from '../../../shared/device'
+import { DEVICE_NAMES, isDeviceKind } from '../../../shared/device'
 import { TOOLBAR_HEIGHT } from '../../../shared/layout'
 import {
   ariaShortcut,
@@ -18,7 +18,6 @@ import {
   type ToolbarMenuItem,
   type UpdateOffer,
   VIEWPORTS,
-  type Viewport,
   viewportSpec,
   type WindowState,
 } from '../../../shared/types'

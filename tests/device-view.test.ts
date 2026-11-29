@@ -1,0 +1,236 @@
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
+import { placePreview } from '../src/main/viewport'
+import { FramePainter } from '../src/renderer/src/app/device-frames'
+import {
+  devicePixelAt,
+  pastedInputs,
+  placeDevice,
+  typedText,
+  WHEEL_PAUSE_MS,
+  WheelDrag,
+} from '../src/renderer/src/app/device-view'
+import { devicePoint, viewPoint } from '../src/shared/coords'
+import { type DeviceFrame, type DeviceInput, MAX_DEVICE_TEXT } from '../src/shared/device'
+
+const area = (width: number, height: number) => ({ x: 0, y: 0, width, height })
+const phone = { screen: { width: 1170, height: 2532 }, scale: 3 }
+
+describe('where the phone’s screen goes', () => {
+  test('at its size in points, never larger, as the Mobile viewport’s frame', () => {
+    const { bounds, scale } = placeDevice(phone, area(2000, 2000))
+    expect(bounds).toMatchObject({ width: 390, height: 844 })
+    expect(scale).toBeCloseTo(1 / 3)
+    expect(bounds).toEqual(placePreview('mobile', area(2000, 2000)).bounds)
+  })
+
+  test('smaller to fit, as a viewport’s frame would be', () => {
+    const { bounds, scale } = placeDevice(phone, area(900, 600))
+    const web = placePreview('mobile', area(900, 600))
+    expect(bounds).toEqual(web.bounds)
+    expect(scale).toBeCloseTo((web.emulation?.scale ?? 0) / 3)
+  })
+
+  test('the pointer is at a device pixel, the nearest one outside the screen', () => {
+    const at = (x: number, y: number) => devicePixelAt(viewPoint(x, y), 1 / 3, phone.screen)
+    expect(at(100, 200)).toEqual(devicePoint(300, 600))
+    expect(at(-40, 9000)).toEqual(devicePoint(0, 2531))
+  })
+})
+
+describe('keys', () => {
+  const key = (key: string, held = {}) =>
+    typedText({ key, metaKey: false, ctrlKey: false, isComposing: false, ...held })
+
+  test('characters, Return and Delete are typed', () => {
+    expect(['a', 'R', ' ', 'é', '😀', 'Enter', 'Backspace'].map((each) => key(each))).toEqual([
+      'a',
+      'R',
+      ' ',
+      'é',
+      '😀',
+      '\n',
+      '\b',
+    ])
+  })
+
+  test('shortcuts and the other keys are not', () => {
+    for (const other of ['Tab', 'Escape', 'ArrowDown', 'F6', 'Shift', 'Dead'])
+      expect(key(other)).toBeNull()
+    expect(key('v', { metaKey: true })).toBeNull()
+    expect(key('1', { ctrlKey: true })).toBeNull()
+    expect(key('Enter', { metaKey: true })).toBeNull()
+    expect(key('a', { isComposing: true })).toBeNull()
+  })
+
+  test('a paste is typed, in pieces main takes', () => {
+    expect(pastedInputs('a\r\nb')).toEqual([{ kind: 'text', text: 'a\nb' }])
+    expect(pastedInputs('')).toEqual([])
+    const long = pastedInputs('x'.repeat(MAX_DEVICE_TEXT + 1))
+    expect(long.map((input) => input.kind === 'text' && input.text.length)).toEqual([
+      MAX_DEVICE_TEXT,
+      1,
+    ])
+  })
+})
+
+describe('the wheel as a finger', () => {
+  const screen = { screen: { width: 1000, height: 2000 }, scale: 2 }
+  const drag = () => {
+    const sent: string[] = []
+    const wheel = new WheelDrag(screen, (input: DeviceInput) => {
+      if (input.kind === 'touch') sent.push(`${input.phase} ${input.at.x},${input.at.y}`)
+    })
+    return { wheel, sent }
+  }
+  const paused = () => new Promise((resolve) => setTimeout(resolve, WHEEL_PAUSE_MS + 50))
+
+  test('down at the cursor, along against the scrolling, up after a pause', async () => {
+    const { wheel, sent } = drag()
+    wheel.wheel(devicePoint(500, 1000), devicePoint(0, 100))
+    wheel.wheel(devicePoint(500, 1000), devicePoint(10, 50))
+    expect(sent).toEqual(['down 500,1000', 'move 500,900', 'move 490,850'])
+    await paused()
+    expect(sent.slice(3)).toEqual(['up 490,850'])
+    wheel.wheel(devicePoint(600, 900), devicePoint(0, -100))
+    expect(sent.slice(4)).toEqual(['down 600,900', 'move 600,1000'])
+    wheel.end()
+    expect(sent.at(-1)).toBe('up 600,1000')
+  })
+
+  test('a scroll too short to be one isn’t a tap', async () => {
+    const { wheel, sent } = drag()
+    wheel.wheel(devicePoint(500, 1000), devicePoint(0, 20))
+    expect(sent).toEqual([])
+    // With the rest of it, it is one.
+    wheel.wheel(devicePoint(500, 1000), devicePoint(0, 20))
+    expect(sent).toEqual(['down 500,1000', 'move 500,960'])
+    await paused()
+    wheel.wheel(devicePoint(500, 1000), devicePoint(0, 20))
+    await paused()
+    expect(sent).toHaveLength(3)
+  })
+
+  test('it starts clear of the edges, and at one lifts to start again', () => {
+    const { wheel, sent } = drag()
+    wheel.wheel(devicePoint(5, 1999), devicePoint(0, 1900))
+    expect(sent).toEqual(['down 100,1800', 'move 100,0', 'up 100,0'])
+    wheel.wheel(devicePoint(5, 1999), devicePoint(0, 100))
+    expect(sent.slice(3)).toEqual(['down 100,1800', 'move 100,1700'])
+    wheel.end()
+  })
+})
+
+describe('the phone’s frames', () => {
+  class Decoder {
+    static made: Decoder[] = []
+    static supported = true
+    static async isConfigSupported() {
+      return { supported: Decoder.supported }
+    }
+    state = 'unconfigured'
+    decoded: number[] = []
+    constructor(readonly on: { output: (frame: unknown) => void; error: (error: Error) => void }) {
+      Decoder.made.push(this)
+    }
+    configure() {
+      this.state = 'configured'
+    }
+    decode({ timestamp }: { timestamp: number }) {
+      this.decoded.push(timestamp)
+    }
+    close() {
+      this.state = 'closed'
+    }
+    output(timestamp: number) {
+      this.on.output({ timestamp, displayWidth: 10, displayHeight: 20, close() {} })
+    }
+  }
+  const scope = globalThis as Record<string, unknown>
+  scope.VideoDecoder = Decoder
+  scope.EncodedVideoChunk = class {
+    constructor(init: object) {
+      Object.assign(this, init)
+    }
+  }
+  const errors = spyOn(console, 'error').mockImplementation(() => {})
+  afterEach(() => {
+    Decoder.made = []
+    Decoder.supported = true
+    errors.mockClear()
+  })
+
+  const data = new Uint8Array([1])
+  const key = (codec = 'avc1.42e01f', width = 10): DeviceFrame => ({
+    kind: 'h264',
+    data,
+    key: true,
+    config: { codec, width, height: 20 },
+  })
+  const delta: DeviceFrame = { kind: 'h264', data, key: false }
+  const ticks = () => new Promise((resolve) => setTimeout(resolve, 5))
+  const painter = () => {
+    const drawn: unknown[] = []
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ({ drawImage: (frame: unknown) => drawn.push(frame) }),
+    }
+    return { drawn, canvas, painter: new FramePainter(canvas as unknown as HTMLCanvasElement) }
+  }
+
+  test('a frame is answered once it’s drawn, at its own size', async () => {
+    const { painter: p, drawn, canvas } = painter()
+    let answered = false
+    const done = p.draw(key()).then(() => {
+      answered = true
+    })
+    await ticks()
+    expect(answered).toBe(false)
+    Decoder.made[0]?.output(1)
+    await done
+    expect(drawn).toHaveLength(1)
+    expect([canvas.width, canvas.height]).toEqual([10, 20])
+    p.close()
+    expect(Decoder.made[0]?.state).toBe('closed')
+  })
+
+  test('a frame the decoder holds back is answered anyway', async () => {
+    const { painter: p } = painter()
+    await p.draw(key())
+    p.close()
+  })
+
+  test('a new config is a new decoder; the same one goes on', async () => {
+    const { painter: p } = painter()
+    for (const frame of [key(), key(), key('avc1.42e01f', 20)]) {
+      const done = p.draw(frame)
+      await ticks()
+      Decoder.made.at(-1)?.output(99)
+      await done
+    }
+    expect(Decoder.made).toHaveLength(2)
+    expect(Decoder.made[0]?.decoded).toEqual([1, 2])
+    expect(Decoder.made[0]?.state).toBe('closed')
+    p.close()
+  })
+
+  test('after an error, or with nothing that decodes it, it drops until a key frame', async () => {
+    const { painter: p, drawn } = painter()
+    const first = p.draw(key())
+    await ticks()
+    Decoder.made[0]?.on.error(new Error('broken'))
+    await first
+    await p.draw(delta)
+    expect(Decoder.made).toHaveLength(1)
+    Decoder.supported = false
+    await p.draw(key())
+    expect(Decoder.made).toHaveLength(1)
+    Decoder.supported = true
+    const again = p.draw(key())
+    await ticks()
+    Decoder.made[1]?.output(4)
+    await again
+    expect(drawn).toHaveLength(1)
+    p.close()
+  })
+})
