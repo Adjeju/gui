@@ -14,6 +14,7 @@ import {
   STATUS_TOOL,
   startOutsideMcpServer,
 } from '../src/main/outside-mcp'
+import type { PreviewActivityOptions } from '../src/main/preview-presence'
 import { OUTSIDE_CLIENTS, outsideSetup } from '../src/shared/outside-setup'
 import type { Picked } from '../src/shared/types'
 
@@ -464,4 +465,62 @@ test('with nothing open, gui_list and gui_open still answer: they are the way to
   harness.target = opened.target
   const now = await callTool(harness, 'gui_list')
   expect(now.text).toContain('"current":{"kind":"canvas","name":"Landing ideas"')
+})
+
+test('outside preview calls report activity with outside: true and end when done', async () => {
+  const { target } = opening('shop', 'project')
+  const events: { options: PreviewActivityOptions; ended: boolean }[] = []
+  let failClick = false
+  target.backends = {
+    ...target.backends,
+    tools: {
+      shown: () => ({
+        kind: 'app',
+        url: () => 'http://localhost:5173/',
+        takeNotice: () => null,
+        interactions: {
+          snapshot: async () => ({ title: 'Shop', elements: [] }),
+        },
+        input: async (
+          run: (interactions: { click: (selector: string) => Promise<void> }) => Promise<void>,
+        ) =>
+          run({
+            click: async () => {
+              if (failClick) throw new Error('Target covered')
+            },
+          }),
+      }),
+    } as never,
+    onActivity: (options) => {
+      const record = { options, ended: false }
+      events.push(record)
+      return () => {
+        record.ended = true
+      }
+    },
+  }
+  const harness = await start({ target })
+
+  const snapshot = await callTool(harness, 'preview_snapshot')
+  expect(snapshot.isError).toBe(false)
+  expect(events[0]).toEqual({
+    options: { label: 'Reading preview', silent: true, outside: true },
+    ended: true,
+  })
+
+  const click = await callTool(harness, 'preview_click', { selector: '#buy' })
+  expect(click.isError).toBe(false)
+  expect(events[1]).toEqual({
+    options: { label: 'Clicking', silent: false, outside: true },
+    ended: true,
+  })
+
+  // Even when the tool fails, the returned end() callback still runs.
+  failClick = true
+  const failed = await callTool(harness, 'preview_click', { selector: '#covered' })
+  expect(failed.isError).toBe(true)
+  expect(events[2]).toEqual({
+    options: { label: 'Clicking', silent: false, outside: true },
+    ended: true,
+  })
 })

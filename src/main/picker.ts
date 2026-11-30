@@ -97,6 +97,10 @@ export class Picker {
   private readonly labels = new Map<number, HoverLabel>()
   /** What the overlay was last sent, to skip sending the same again. */
   private lastSent: string | null = null
+  private visible = false
+  private shownMode: PickOverlayState['mode'] = 'idle'
+  private viewBounds: Rect | null = null
+  private fadeTimer: NodeJS.Timeout | null = null
   private run = 0
   /**
    * The agent's walkthrough (preview_point): an element and a caption, and its pointer in the
@@ -113,6 +117,8 @@ export class Picker {
     clicks: number
     key: GuideOverlay['key']
     step: number
+    /** Fading out smoothly before hiding */
+    leaving: boolean
   } | null = null
   /**
    * The agent's turn is using this page (a website): the walkthrough's overlay stays over it,
@@ -171,6 +177,14 @@ export class Picker {
     return this.held
   }
 
+  get hasCaption(): boolean {
+    return Boolean(this.guided?.caption)
+  }
+
+  get hasGuideNode(): boolean {
+    return this.guided?.node != null
+  }
+
   /** Measured and drawn while picking or guiding (the bar on its own needs no measuring). */
   private get shown() {
     return this.active || this.guided !== null
@@ -182,13 +196,27 @@ export class Picker {
    */
   start(bounds: Rect, pointer: Point | null) {
     // Picking is the user's: the walkthrough steps aside, and the variations bar until it ends.
+    this.clearFade()
     this.guided = null
     this.active = true
     this.area = bounds
     this.run++
     this.pointer = pointer
-    this.view.setBounds(bounds)
-    this.view.setVisible(true)
+    const wasVisible = this.visible
+    this.send(
+      {
+        mode: 'pick',
+        hover: null,
+        picked: [],
+        busy: this.busy,
+        scale: this.scale(),
+        run: this.run,
+        doubleClickMs: doubleClickMs(),
+      },
+      !wasVisible,
+    )
+    this.applyBounds(bounds)
+    this.setVisible(true)
     this.view.webContents.focus()
     this.schedule()
   }
@@ -202,9 +230,16 @@ export class Picker {
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
     this.labels.clear()
-    this.view.setVisible(false)
-    this.send({ hover: null, picked: [], busy: false, scale: this.scale(), run: this.run })
-    if (this.bar) this.drawBar()
+    if (this.bar) return this.drawBar()
+    this.setVisible(false)
+    this.send({
+      mode: 'idle',
+      hover: null,
+      picked: [],
+      busy: false,
+      scale: this.scale(),
+      run: this.run,
+    })
   }
 
   /**
@@ -213,6 +248,7 @@ export class Picker {
    */
   guide(bounds: Rect, node: number | null, caption: string | null) {
     if (this.active) return false
+    this.clearFade()
     const previous = this.guided
     this.guided = {
       node,
@@ -224,10 +260,11 @@ export class Picker {
       clicks: previous?.clicks ?? 0,
       key: previous?.key ?? null,
       step: (previous?.step ?? 0) + 1,
+      leaving: false,
     }
+    // Defer bounds and visibility until `refresh()` sends `mode: 'guide'` so the overlay
+    // never flashes idle/design-mode UI or expands a variations bar at its local (24, 16).
     this.area = bounds
-    this.view.setBounds(bounds)
-    this.view.setVisible(true)
     this.schedule()
     return true
   }
@@ -240,6 +277,10 @@ export class Picker {
   guideCursor(at: Point, ms?: number) {
     const guided = this.guided
     if (!guided) return 0
+    if (guided.leaving) {
+      guided.leaving = false
+      this.clearFade()
+    }
     guided.glide = ms ?? glideMs(guided.shownAt, at)
     guided.cursor = at
     guided.shownAt = at
@@ -247,10 +288,36 @@ export class Picker {
     return guided.glide
   }
 
+  /**
+   * Places the agent's pointer at `at` (page CSS pixels) immediately if it isn't shown yet,
+   * or keeps it where it is if already shown (canceling any fade-out in progress).
+   */
+  guideShowAt(at: Point) {
+    const guided = this.guided
+    if (!guided) return
+    const wasLeaving = guided.leaving
+    if (wasLeaving) {
+      guided.leaving = false
+      this.clearFade()
+    }
+    if (guided.shownAt) {
+      if (wasLeaving) this.schedule()
+      return
+    }
+    guided.cursor = at
+    guided.shownAt = at
+    guided.glide = 0
+    this.schedule()
+  }
+
   /** The agent's pointer shows a key it pressed, where it is (if it's showing). */
   guideKey(label: string) {
     const guided = this.guided
     if (!guided) return
+    if (guided.leaving) {
+      guided.leaving = false
+      this.clearFade()
+    }
     guided.key = { label, presses: (guided.key?.presses ?? 0) + 1 }
     this.schedule()
   }
@@ -259,8 +326,18 @@ export class Picker {
   guideClick() {
     const guided = this.guided
     if (!guided) return
+    if (guided.leaving) {
+      guided.leaving = false
+      this.clearFade()
+    }
     guided.clicks++
     this.schedule()
+  }
+
+  /** Measures outlines every frame for `ms` so any active guide outline follows agent scrolling. */
+  followScroll(ms = SCROLL_FOLLOW_MS) {
+    this.followUntil = Math.max(this.followUntil, Date.now() + ms)
+    if (this.shown) this.schedule()
   }
 
   /** Whether the agent's turn holds the page (`held`); the caller keeps a guide shown meanwhile. */
@@ -270,22 +347,47 @@ export class Picker {
     this.schedule()
   }
 
+  /** Fades the guide out smoothly over `ms` before hiding it; ends at once with reduced motion. */
+  fadeOutGuide(ms = 160) {
+    if (!this.guided) return
+    if (prefersReducedMotion() || this.active || ms <= 0) {
+      this.endGuide()
+      return
+    }
+    this.guided.leaving = true
+    this.clearFade()
+    this.schedule()
+    this.fadeTimer = setTimeout(() => {
+      this.fadeTimer = null
+      this.endGuide()
+    }, ms)
+  }
+
   endGuide() {
+    this.clearFade()
     if (!this.guided) return
     this.guided = null
     if (this.active) return this.schedule()
-    if (this.bar) return this.drawBar()
-    this.view.setVisible(false)
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
-    this.send({ hover: null, picked: [], busy: false, scale: this.scale(), run: this.run })
+    if (this.bar) return this.drawBar()
+    this.setVisible(false)
+    this.send({
+      mode: 'idle',
+      hover: null,
+      picked: [],
+      busy: false,
+      scale: this.scale(),
+      run: this.run,
+    })
   }
 
   /** The page moved or resized under the overlay. */
   setBounds(bounds: Rect) {
     if (!this.shown) return
     this.area = bounds
-    this.view.setBounds(bounds)
+    // Wait for the first `mode: 'guide'` send before expanding the view over the preview.
+    if (this.active || (this.visible && this.shownMode === 'guide')) this.applyBounds(bounds)
     this.schedule()
   }
 
@@ -422,12 +524,13 @@ export class Picker {
       canScroll: true,
     })
     this.pointer = at
-    this.followUntil = Date.now() + SCROLL_FOLLOW_MS
+    this.followUntil = Math.max(this.followUntil, Date.now() + SCROLL_FOLLOW_MS)
     this.schedule()
   }
 
   dispose() {
     // A walkthrough click timed before the page went away finds nothing to show.
+    this.clearFade()
     this.guided = null
     this.bar = null
     this.barHeld = null
@@ -465,27 +568,49 @@ export class Picker {
     try {
       if (this.active) {
         const [hover, picked] = await Promise.all([this.measureHover(), this.measureOutlined()])
-        if (this.active)
-          this.send({
-            hover,
-            picked,
-            busy: this.busy,
-            scale: this.scale(),
-            run: this.run,
-            doubleClickMs: doubleClickMs(),
-          })
+        if (this.active) {
+          const wasVisible = this.visible
+          this.send(
+            {
+              mode: 'pick',
+              hover,
+              picked,
+              busy: this.busy,
+              scale: this.scale(),
+              run: this.run,
+              doubleClickMs: doubleClickMs(),
+            },
+            !wasVisible,
+          )
+          if (this.area && (!wasVisible || !sameRect(this.viewBounds, this.area)))
+            this.applyBounds(this.area)
+          if (!wasVisible) this.setVisible(true)
+        }
       } else {
         const guide = await this.measureGuide()
-        if (guide && this.guided)
-          this.send({
-            hover: null,
-            picked: [],
-            busy: false,
-            scale: this.scale(),
-            run: this.run,
-            guide,
-            variations: this.barAt(),
-          })
+        if (guide && this.guided) {
+          const wasVisible = this.visible
+          const wasMode = this.shownMode
+          this.send(
+            {
+              mode: 'guide',
+              hover: null,
+              picked: [],
+              busy: false,
+              scale: this.scale(),
+              run: this.run,
+              guide,
+              variations: this.barAt(),
+            },
+            !wasVisible,
+          )
+          if (
+            this.area &&
+            (!wasVisible || wasMode !== 'guide' || !sameRect(this.viewBounds, this.area))
+          )
+            this.applyBounds(this.area)
+          if (!wasVisible) this.setVisible(true)
+        }
       }
     } catch {
       // The page is navigating or gone; the next refresh tries again.
@@ -552,6 +677,7 @@ export class Picker {
       key: guided.key,
       step: guided.step,
       held: this.held,
+      leaving: guided.leaving,
     }
   }
 
@@ -615,10 +741,16 @@ export class Picker {
   private drawBar() {
     const bar = this.barAt()
     const { area } = this
-    const idle = { hover: null, picked: [], busy: false, scale: this.scale(), run: this.run }
     if (!bar || !area) {
-      this.view.setVisible(false)
-      return this.send(idle)
+      this.setVisible(false)
+      return this.send({
+        mode: 'idle',
+        hover: null,
+        picked: [],
+        busy: false,
+        scale: this.scale(),
+        run: this.run,
+      })
     }
     const left = area.x + bar.at.x
     const top = area.y + bar.at.y
@@ -626,17 +758,50 @@ export class Picker {
     const y = Math.max(area.y, top - BAR_MARGIN.top)
     const right = Math.min(area.x + area.width, left + this.barSize.width + BAR_MARGIN.x)
     const bottom = Math.min(area.y + area.height, top + this.barSize.height + BAR_MARGIN.bottom)
-    this.view.setBounds({ x, y, width: right - x, height: bottom - y })
-    this.view.setVisible(true)
-    this.send({ ...idle, variations: { ...bar, at: { x: left - x, y: top - y } } })
+    const bounds = { x, y, width: right - x, height: bottom - y }
+    const wasVisible = this.visible
+    this.send(
+      {
+        mode: 'variations',
+        hover: null,
+        picked: [],
+        busy: false,
+        scale: this.scale(),
+        run: this.run,
+        variations: { ...bar, at: { x: left - x, y: top - y } },
+      },
+      !wasVisible,
+    )
+    this.applyBounds(bounds)
+    if (!wasVisible) this.setVisible(true)
   }
 
-  private send(state: PickOverlayState) {
+  private setVisible(visible: boolean) {
+    this.visible = visible
+    this.view.setVisible(visible)
+  }
+
+  private applyBounds(bounds: Rect) {
+    this.viewBounds = bounds
+    this.view.setBounds(bounds)
+  }
+
+  private clearFade() {
+    if (this.fadeTimer) clearTimeout(this.fadeTimer)
+    this.fadeTimer = null
+  }
+
+  private send(state: PickOverlayState, force = false) {
     if (this.view.webContents.isDestroyed()) return
     // The same picture again draws nothing new; most idle refreshes are that.
     const json = JSON.stringify(state)
-    if (json === this.lastSent) return
+    if (!force && json === this.lastSent) return
     this.lastSent = json
+    this.shownMode = state.mode
     this.view.webContents.send(Events.pickState, state)
   }
+}
+
+function sameRect(a: Rect | null, b: Rect) {
+  return a !== null && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
 }

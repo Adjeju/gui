@@ -14,6 +14,7 @@ import {
   frameViewport,
   isCustomViewport,
   isViewport,
+  type PreviewAgentState,
   type PreviewState,
   type ToolbarMenuItem,
   type UpdateOffer,
@@ -53,7 +54,7 @@ import {
   Tablet,
 } from '../lib/icons'
 import { StatusDot } from '../lib/status'
-import { Button, HIT_AREA, IconButton, OPEN, PRESS, SegmentedControl } from '../lib/ui'
+import { Button, HIT_AREA, IconButton, OPEN, PRESS, SegmentedControl, Spinner } from '../lib/ui'
 import { barPadding, sidebarRoom, useSidebarBar, useSidebarSliding } from './layout-morph'
 import { RecordButton } from './record-button'
 import { appUp, serverStatus } from './server-status'
@@ -211,10 +212,16 @@ export function Toolbar({ state }: { state: WindowState }) {
     })
   if (tools.length) section(...tools)
 
+  const agentEdge = preview.agent !== null && !preview.frame
+
   return (
     <header
       ref={header}
-      className="drag flex shrink-0 items-center gap-2 border-b-hairline border-line bg-surface"
+      data-agent-active={agentEdge ? '' : undefined}
+      className={cn(
+        'drag flex shrink-0 items-center gap-2 border-b-hairline bg-surface transition-colors duration-(--motion-pop)',
+        agentEdge ? 'border-accent' : 'border-line',
+      )}
       style={{ height: TOOLBAR_HEIGHT }}
     >
       <ProjectMenuButton
@@ -229,7 +236,12 @@ export function Toolbar({ state }: { state: WindowState }) {
           <UpdateButton offer={state.update} words={fit('update') !== 'compact'} />
 
           {shown('viewport') && (
-            <ViewportButton preview={preview} own={checking} ownTitle="The agent’s check" />
+            <ViewportButton
+              preview={preview}
+              own={checking}
+              ownTitle="The agent’s check"
+              agentChecking={preview.target === 'web' && preview.agentViewport}
+            />
           )}
 
           <div className="flex shrink-0 items-center gap-1">
@@ -350,6 +362,28 @@ function chooseViewport(id: string) {
 }
 
 /**
+ * Quiet, steady presence pill shown while the agent is actively using the preview (in the
+ * address field, a canvas frame's toolbar, and focus mode's title bar).
+ */
+export function PreviewAgentPill({ agent }: { agent: PreviewAgentState }) {
+  return (
+    <span
+      data-preview-agent=""
+      data-outside={agent.outside ? '' : undefined}
+      role="status"
+      aria-live="polite"
+      title={
+        agent.outside ? 'An external agent is using the preview' : 'Your agent is using the preview'
+      }
+      className="inline-flex h-5 shrink-0 items-center gap-1 rounded-sm bg-accent-soft px-1.5 text-caption font-medium whitespace-nowrap text-accent-text select-none motion-safe:animate-fade-in motion-reduce:animate-row-fade"
+    >
+      <Spinner className="size-3 text-accent-text" />
+      <span>{agent.label}</span>
+    </span>
+  )
+}
+
+/**
  * The preview's size: the viewport showing, as its icon, which opens a menu of the others
  * (⌃1–⌃4 pick one straight away), and of the phones. A native menu, as it opens over the preview. `own` is a
  * size of its own: an open canvas frame's, or a width the agent is checking (`ownTitle` says which).
@@ -358,23 +392,31 @@ function ViewportButton({
   preview,
   own = null,
   ownTitle = 'The frame’s size',
+  agentChecking = false,
 }: {
   preview: PreviewState
   own?: CustomViewport | null
   ownTitle?: string
+  agentChecking?: boolean
 }) {
   const button = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
   const { viewport, target } = preview
-  const current = isDeviceKind(target)
+  const isPhone = isDeviceKind(target)
+  const isOwn = !isPhone && Boolean(own && viewport === own)
+  const current = isPhone
     ? { label: DEVICE_NAMES[target], title: DEVICE_NAMES[target], icon: Smartphone }
-    : own && viewport === own
+    : isOwn && own
       ? {
           label: viewportSpec(own).name,
-          title: `${ownTitle} · ${viewportSpec(own).name}`,
+          title: `${agentChecking ? 'The agent’s check' : ownTitle} · ${viewportSpec(own).name}`,
           icon: Crop,
         }
       : (VIEWPORT_CHOICES.find((choice) => choice.value === viewport) ?? VIEWPORT_CHOICES[0])
+  const title =
+    agentChecking && !isPhone && !isOwn && current
+      ? `The agent’s check · ${current.title}`
+      : current?.title
   return (
     <Button
       ref={button}
@@ -384,9 +426,14 @@ function ViewportButton({
       aria-haspopup="menu"
       aria-expanded={open}
       aria-label={`Viewport: ${current?.label}`}
-      title={current?.title}
+      title={title}
       // An icon tool like its neighbours: their quiet color, and on while its menu is open.
-      className={cn(HIT_AREA, OPEN, 'shrink-0 gap-1 px-1.5 text-subtle')}
+      className={cn(
+        HIT_AREA,
+        OPEN,
+        'shrink-0 gap-1 px-1.5',
+        agentChecking ? 'text-accent-text' : 'text-subtle',
+      )}
       onClick={async () => {
         const box = button.current?.getBoundingClientRect()
         if (!box) return
@@ -580,11 +627,16 @@ function BoardToolbar({
 
   const chat = <ChatButton visible={state.chatVisible} />
   const nameShown = named && fit('canvas') !== 'compact'
+  const agentEdge = Boolean(open) && preview.agent !== null && !preview.frame
 
   return (
     <header
       ref={header}
-      className="drag flex shrink-0 items-center gap-2 border-b-hairline border-line bg-surface"
+      data-agent-active={agentEdge ? '' : undefined}
+      className={cn(
+        'drag flex shrink-0 items-center gap-2 border-b-hairline bg-surface transition-colors duration-(--motion-pop)',
+        agentEdge ? 'border-accent' : 'border-line',
+      )}
       style={{ height: TOOLBAR_HEIGHT }}
     >
       {renaming ? (
@@ -648,6 +700,7 @@ function BoardToolbar({
               {open.name}
             </span>
           </p>
+          {preview.agent && <PreviewAgentPill agent={preview.agent} />}
           {shown('reload') && (
             <IconButton
               label="Reload frame"
@@ -659,7 +712,13 @@ function BoardToolbar({
               className={HIT_AREA}
             />
           )}
-          {shown('viewport') && <ViewportButton preview={preview} own={own} />}
+          {shown('viewport') && (
+            <ViewportButton
+              preview={preview}
+              own={own}
+              agentChecking={preview.agentViewport}
+            />
+          )}
           {(shown('screenshot') || shown('select')) && (
             <div className="flex shrink-0 items-center gap-1">
               {shown('select') && (
@@ -1111,6 +1170,7 @@ function AddressBar({ state }: { state: WindowState }) {
           filled
           trailing={
             <span className="flex shrink-0 items-center gap-1 pr-1 pl-1.5">
+              {preview.agent && draft === null && <PreviewAgentPill agent={preview.agent} />}
               {website ? (
                 <BackToApp />
               ) : (

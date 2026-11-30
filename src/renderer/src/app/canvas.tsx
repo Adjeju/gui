@@ -99,7 +99,11 @@ export function Canvas({ state }: { state: WindowState }) {
     return (
       <main ref={ref} className="relative min-h-0 flex-1 bg-canvas">
         {preview.frame && preview.visible && !state.shortcutsOpen && !morphing && (
-          <ViewportEdge frame={preview.frame} />
+          <ViewportEdge
+            frame={preview.frame}
+            agentActive={preview.agent !== null}
+            agentViewport={preview.agentViewport}
+          />
         )}
         {state.board.open ? (
           preview.error && (
@@ -124,7 +128,11 @@ export function Canvas({ state }: { state: WindowState }) {
     <main ref={ref} className="relative min-h-0 flex-1 bg-canvas">
       {/* Main hides the preview under the shortcuts sheet, and so its frame goes too. */}
       {preview.frame && preview.visible && !state.shortcutsOpen && !morphing && (
-        <ViewportEdge frame={preview.frame} />
+        <ViewportEdge
+          frame={preview.frame}
+          agentActive={preview.agent !== null}
+          agentViewport={preview.agentViewport}
+        />
       )}
       {preview.still && !preview.visible && <Still src={preview.still} frame={preview.frame} />}
       {/* The column sits in the middle while it fits (its text still starts at the left);
@@ -168,8 +176,23 @@ function turnRunning(state: WindowState) {
  * A fixed viewport's frame around the preview, which is the device's screen, named: "Laptop ·
  * 1440 × 900" (a canvas frame's own size: "1080 × 1080"), with the scale when it's drawn smaller.
  */
-function ViewportEdge({ frame }: { frame: ViewportFrame }) {
-  return <DeviceFrame rect={frame.rect} {...frameLabel(frame.viewport, frame.scale)} />
+function ViewportEdge({
+  frame,
+  agentActive = false,
+  agentViewport = false,
+}: {
+  frame: ViewportFrame
+  agentActive?: boolean
+  agentViewport?: boolean
+}) {
+  return (
+    <DeviceFrame
+      rect={frame.rect}
+      {...frameLabel(frame.viewport, frame.scale)}
+      agentActive={agentActive}
+      agentViewport={agentViewport}
+    />
+  )
 }
 
 /**

@@ -29,6 +29,8 @@ export interface AgentViewportHost {
   show(viewport: Viewport, morph: boolean): void
   /** Resolves once the preview rests at the viewport it was last shown */
   settle(): Promise<void>
+  /** Fires whenever `shown` (the agent's temporary viewport, or null at rest) changes */
+  onChange?: (shown: Viewport | null) => void
 }
 
 export interface Timers {
@@ -96,7 +98,9 @@ export class AgentViewport {
   /** The user chose a viewport: it's theirs, and stays. */
   userChose() {
     this.cancelTimer()
+    const had = this.held !== null
     this.held = null
+    if (had) this.host.onChange?.(null)
   }
 
   /**
@@ -110,23 +114,33 @@ export class AgentViewport {
     const held = this.held
     this.held = null
     if (held && this.host.current() === held.shown) this.host.show(held.user, morph)
+    if (held) this.host.onChange?.(null)
   }
 
   dispose() {
     this.cancelTimer()
     this.epoch++
     this.checks = 0
+    const had = this.held !== null
     this.held = null
+    if (had) this.host.onChange?.(null)
   }
 
   /** Shows `viewport` when it isn't already; whether it had to. */
   private show(viewport: Viewport) {
+    const prevShown = this.held?.shown ?? null
     const current = this.host.current()
     // Changed since the agent showed its own (another canvas frame opened): that one stays.
     if (this.held && current !== this.held.shown) this.held = null
-    if (current === viewport) return false
+    if (current === viewport) {
+      const nextShown = this.held?.shown ?? null
+      if (nextShown !== prevShown) this.host.onChange?.(nextShown)
+      return false
+    }
     this.held = { user: this.held?.user ?? current, shown: viewport }
     this.host.show(viewport, true)
+    const nextShown = this.held?.shown ?? null
+    if (nextShown !== prevShown) this.host.onChange?.(nextShown)
     return true
   }
 

@@ -1,4 +1,5 @@
 import { type RefObject, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { flushSync } from 'react-dom'
 import { FRAME_LABEL_HEIGHT, TRAFFIC_LIGHTS_INSET } from '../../../shared/layout'
 import { Spring } from '../../../shared/motion'
 import {
@@ -42,6 +43,23 @@ function setStatus(next: Status | null) {
   for (const start of starts) start()
 }
 
+/**
+ * Commits a `drawsFrame` status flip synchronously so `<DeviceFrame />` mounts before
+ * `MorphFrame` is removed on `'end'` and unmounts alongside `MorphFrame` mounting on `'frame'`.
+ * Only called from async IPC callbacks, never from React lifecycle cleanups.
+ */
+function flushStatus(next: Status | null) {
+  let applied = false
+  try {
+    flushSync(() => {
+      applied = true
+      setStatus(next)
+    })
+  } catch {
+    if (!applied) setStatus(next)
+  }
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener)
   return () => {
@@ -71,26 +89,44 @@ export function useMorphDrawsFrame() {
 
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value))
 
+interface FrameStyle {
+  agentActive: boolean
+  agentViewport: boolean
+}
+
 /** The device frame's edge and label around the live view, for one morph. */
 class MorphFrame {
   private readonly el = document.createElement('div')
   private readonly edge = document.createElement('div')
   private readonly label = document.createElement('p')
-  private labelled: { viewport: Viewport; text: string } | null = null
+  private style: FrameStyle
+  private labelled: { viewport: Viewport; scale: number; text: string; checking: boolean } | null =
+    null
 
   constructor(
     readonly id: number,
     root: HTMLElement,
+    style: FrameStyle,
   ) {
+    this.style = { ...style }
     this.el.className = 'pointer-events-none absolute inset-0'
     this.el.dataset.morph = String(id)
     this.edge.dataset.morphFrame = ''
-    this.edge.className = 'absolute top-0 left-0 border border-line-strong shadow-raised'
+    this.applyBorder()
     this.label.className =
       'absolute top-0 left-0 flex items-center text-caption whitespace-nowrap text-subtle tabular-nums'
     this.label.style.height = `${FRAME_LABEL_HEIGHT}px`
     this.el.append(this.edge, this.label)
     root.append(this.el)
+  }
+
+  setStyle(style: FrameStyle) {
+    const borderChanged = style.agentActive !== this.style.agentActive
+    const labelChanged = style.agentViewport !== this.style.agentViewport
+    if (!borderChanged && !labelChanged) return
+    this.style = { ...style }
+    if (borderChanged) this.applyBorder()
+    if (labelChanged && this.labelled) this.setLabel(this.labelled.viewport, this.labelled.scale)
   }
 
   draw({ rect, scale, viewport, opacity }: Extract<MorphEvent, { type: 'frame' }>) {
@@ -109,17 +145,35 @@ class MorphFrame {
     this.el.remove()
   }
 
+  private applyBorder() {
+    this.edge.className = `absolute top-0 left-0 border shadow-raised ${
+      this.style.agentActive ? 'border-accent' : 'border-line-strong'
+    }`
+  }
+
   /** The label above a device frame, as canvas.tsx draws it. */
   private setLabel(viewport: Viewport, scale: number) {
     const { name, detail } = frameLabel(viewport, scale)
     const text = name + detail
-    if (this.labelled?.viewport === viewport && this.labelled.text === text) return
-    this.labelled = { viewport, text }
+    const checking = this.style.agentViewport
+    if (
+      this.labelled?.viewport === viewport &&
+      this.labelled.text === text &&
+      this.labelled.checking === checking
+    )
+      return
+    this.labelled = { viewport, scale, text, checking }
     const strong = document.createElement('span')
     strong.className = 'font-medium text-muted'
     strong.textContent = name
     const line = document.createElement('span')
     line.append(strong, detail)
+    if (checking) {
+      const badge = document.createElement('span')
+      badge.className = 'text-accent-text'
+      badge.textContent = ' · Checking'
+      line.append(badge)
+    }
     this.label.replaceChildren(line)
   }
 }
@@ -127,26 +181,45 @@ class MorphFrame {
 /** The morphs the chrome draws, one at a time, from main's `MorphEvent`s. */
 class MorphLayer {
   private frame: MorphFrame | null = null
+  private style: FrameStyle
 
-  constructor(private readonly root: HTMLElement) {}
+  constructor(
+    private readonly root: HTMLElement,
+    style: FrameStyle,
+  ) {
+    this.style = { ...style }
+  }
+
+  setStyle(style: FrameStyle) {
+    this.style = { ...style }
+    this.frame?.setStyle(this.style)
+  }
 
   handle(event: MorphEvent) {
     switch (event.type) {
-      case 'pending':
+      case 'pending': {
         // The canvas keeps drawing the device frame where it is until the morph does.
+        const hadFrame = status?.drawsFrame ?? false
+        const next: Status = { id: event.id, moving: false, drawsFrame: false }
+        if (hadFrame) flushStatus(next)
+        else setStatus(next)
         this.replace(null)
-        setStatus({ id: event.id, moving: false, drawsFrame: false })
         break
+      }
       case 'frame':
         if (this.frame?.id !== event.id) {
-          this.replace(new MorphFrame(event.id, this.root))
-          setStatus({ id: event.id, moving: true, drawsFrame: true })
+          this.replace(new MorphFrame(event.id, this.root, this.style))
+          this.frame?.draw(event)
+          flushStatus({ id: event.id, moving: true, drawsFrame: true })
+        } else {
+          this.frame.draw(event)
         }
-        this.frame?.draw(event)
         break
       case 'end':
+        // Mount `<DeviceFrame />` synchronously before removing `MorphFrame` so the border never
+        // blinks away for a frame on handoff.
+        if (status?.id === event.id) flushStatus(null)
         if (this.frame?.id === event.id) this.replace(null)
-        if (status?.id === event.id) setStatus(null)
         break
     }
   }
@@ -166,17 +239,33 @@ class MorphLayer {
  * Draws the morphs of the window's active `tab` in `ref`: over the canvas, under the toolbar
  * and the drawer. Another tab starts with none (main stops the old tab's morph when it goes).
  */
-export function useLayoutMorphs(ref: RefObject<HTMLElement | null>, tab: string | null) {
+export function useLayoutMorphs(
+  ref: RefObject<HTMLElement | null>,
+  tab: string | null,
+  options?: { agentActive?: boolean; agentViewport?: boolean },
+) {
+  const agentActive = options?.agentActive ?? false
+  const agentViewport = options?.agentViewport ?? false
+  const styleRef = useRef<FrameStyle>({ agentActive, agentViewport })
+  styleRef.current = { agentActive, agentViewport }
+  const layerRef = useRef<MorphLayer | null>(null)
+
   useLayoutEffect(() => {
     const root = ref.current
     if (!root || tab === null) return
-    const layer = new MorphLayer(root)
+    const layer = new MorphLayer(root, styleRef.current)
+    layerRef.current = layer
     const off = gui.onMorph((event) => layer.handle(event))
     return () => {
       off()
       layer.dispose()
+      if (layerRef.current === layer) layerRef.current = null
     }
   }, [ref, tab])
+
+  useLayoutEffect(() => {
+    layerRef.current?.setStyle({ agentActive, agentViewport })
+  }, [agentActive, agentViewport])
 }
 
 interface Slide {

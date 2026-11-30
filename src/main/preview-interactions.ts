@@ -237,6 +237,16 @@ export interface AgentPointer {
    * one lands. Resolves when the input may go.
    */
   move(at: Point, options?: { click?: boolean; ms?: number; passing?: boolean }): Promise<void>
+  /**
+   * Shows the pointer at `at` only if it isn't already showing, without gliding or sleeping
+   * (for selector-less key presses so the keycap badge still has a pointer to attach to).
+   */
+  showAt?: (at: Point) => void
+  /**
+   * Tells the overlay that the page is scrolling for `ms` ms so active guide outlines track at
+   * 60 fps instead of the idle 250 ms refresh rate.
+   */
+  scroll?: (ms?: number) => void
   /** The pointer shows a key the agent pressed */
   key(label: string): void
 }
@@ -329,6 +339,24 @@ const REVEAL_CURVE = curveSamples(EASE_IN_OUT)
 const FOCUSED = `function () {
   return this === document.activeElement || (this.isContentEditable && this.contains(document.activeElement));
 }`
+
+/**
+ * Center of the focused element in the viewport (CSS pixels), or the viewport's center when
+ * nothing specific is focused or it lies outside the viewport.
+ */
+const FOCUSED_CENTER = `(() => {
+  let el = document.activeElement;
+  while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+  if (el && el !== document.body && el !== document.documentElement) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
+      const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
+      if (right > left && bottom > top) return { x: (left + right) / 2, y: (top + bottom) / 2 };
+    }
+  }
+  return { x: innerWidth / 2, y: innerHeight / 2 };
+})()`
 
 /** Page JavaScript for `present`: true when what's asked for is on the page and visible. */
 const PRESENT = `(selector, text) => {
@@ -504,6 +532,15 @@ export class PreviewInteractions {
         })
         if (result.value !== false) throw new Error(NOT_SENT)
       }
+      if (!selector && this.pace.showAt) {
+        const { result } = await this.cmd<{ result: { value?: Point } }>('Runtime.evaluate', {
+          expression: FOCUSED_CENTER,
+          contextId: await this.world(),
+          returnByValue: true,
+        }).catch(() => ({ result: { value: undefined } }))
+        const at = result.value
+        if (at && Number.isFinite(at.x) && Number.isFinite(at.y)) this.pace.showAt(at)
+      }
       this.pace.key(`${shift ? '⇧ ' : ''}${KEY_LABELS[key] ?? key}`)
       await this.key(key, shift)
     })
@@ -520,6 +557,7 @@ export class PreviewInteractions {
           cssVisualViewport: { clientWidth: number; clientHeight: number }
         }>('Page.getLayoutMetrics')
         point = { x: viewport.clientWidth / 2, y: viewport.clientHeight / 2 }
+        await this.pace.move(point, { passing: true })
       }
       const at = viewportPointFrom(point)
       const wheel = (delta: Point) =>
@@ -530,18 +568,17 @@ export class PreviewInteractions {
       }
       // A frame apart, slowing to a stop, at the same spot: the page takes them as one scroll.
       const { deltas, stepMs } = wheelPlan(deltaX, deltaY)
+      this.pace.scroll?.(scrollMs(Math.hypot(deltaX, deltaY)))
       await this.paced(deltas.length, stepMs, (i) => wheel(deltas[i]))
     })
   }
 
   private exclusive<T>(action: () => Promise<T>) {
-    return this.inspector.exclusive((session) =>
-      session.withoutHighlight(async () => {
-        // Check inside the lock too: a preceding action may have navigated away.
-        this.assertLoaded()
-        return action()
-      }),
-    )
+    return this.inspector.exclusive(async () => {
+      // Check inside the lock too: a preceding action may have navigated away.
+      this.assertLoaded()
+      return action()
+    })
   }
 
   private async uniqueNode(selector: string) {
@@ -588,6 +625,7 @@ export class PreviewInteractions {
             'function () { return { at: this.at, distance: this.distance } }',
           )
           const ms = scrollMs(distance)
+          this.pace.scroll?.(ms)
           // Both run to the end before anything else reaches the page.
           const settled = await Promise.allSettled([
             this.call(plan, REVEAL_PLAY, [ms, REVEAL_CURVE], true),

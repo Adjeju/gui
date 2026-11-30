@@ -51,8 +51,22 @@ function page(options: {
   present?: () => unknown
   /** How large the page is drawn in its device frame */
   viewScale?: number
+  /** Custom DOM.getBoxModel border quad for screenshot/inspect tests */
+  border?: number[]
+  /** Whether CLIPPED_BY_SCROLLER reports the element as clipped by a nested scroller */
+  clipped?: boolean
+  /** What Runtime.evaluate returns when evaluating FOCUSED_CENTER */
+  focusedCenter?: { x: number; y: number }
+  /** What Runtime.evaluate returns when evaluating snapshot */
+  snapshotValue?: unknown
 }) {
   const sent: { method: string; params?: Record<string, unknown> }[] = []
+  let withoutHighlightCalls = 0
+  const captures: Record<string, unknown>[] = []
+  const pointerMoves: { at: { x: number; y: number }; options?: Record<string, unknown> }[] = []
+  const pointerScrolls: (number | undefined)[] = []
+  const pointerShowAts: { x: number; y: number }[] = []
+  const pointerKeys: string[] = []
   const answers: Record<string, (params?: Record<string, unknown>) => unknown> = {
     'DOM.getDocument': () => ({ root: { nodeId: 1 } }),
     'DOM.querySelectorAll': () => ({ nodeIds: [2] }),
@@ -61,27 +75,60 @@ function page(options: {
     'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main' } } }),
     'Page.createIsolatedWorld': () => ({ executionContextId: 3 }),
     'DOM.resolveNode': () => ({ object: { objectId: 'node' } }),
-    'Runtime.callFunctionOn': () => ({ result: { value: TARGET } }),
+    'Runtime.callFunctionOn': (params) => {
+      const fn = String(params?.functionDeclaration ?? '')
+      if (fn.includes('overflowX')) return { result: { value: options.clipped ?? false } }
+      if (fn.includes('const saved = []')) return { result: { objectId: 'restore-scroll' } }
+      return { result: { value: TARGET } }
+    },
     'Runtime.releaseObject': () => ({}),
     'Input.dispatchMouseEvent': () => ({}),
-    'Runtime.evaluate': () => ({ result: { value: options.present?.() } }),
-    'DOM.getBoxModel': () => ({ model: { border: [40, 100, 140, 100, 140, 150, 40, 150] } }),
+    'Input.dispatchKeyEvent': () => ({}),
+    'Runtime.evaluate': (params) => {
+      const expr = String(params?.expression ?? '')
+      if (expr === 'devicePixelRatio') return { result: { value: 1 } }
+      if (expr.includes('document.activeElement') && options.focusedCenter)
+        return { result: { value: options.focusedCenter } }
+      if (expr.includes('Main document only') && options.snapshotValue !== undefined)
+        return { result: { value: options.snapshotValue } }
+      return { result: { value: options.present?.() } }
+    },
+    'DOM.getBoxModel': () => ({
+      model: { border: options.border ?? [40, 100, 140, 100, 140, 150, 40, 150] },
+    }),
     'Page.getLayoutMetrics': () => ({
+      cssLayoutViewport: {
+        pageX: 0,
+        pageY: options.scroll ?? 0,
+        clientWidth: 800,
+        clientHeight: 600,
+      },
       cssVisualViewport: {
         pageX: 0,
         pageY: options.scroll ?? 0,
         clientWidth: 800,
         clientHeight: 600,
       },
+      cssContentSize: { width: 800, height: 2400 },
     }),
   }
   const inspector = {
     exclusive: <T>(fn: (session: unknown) => Promise<T>) =>
-      fn({ withoutHighlight: <R>(run: () => Promise<R>) => run() }),
+      fn({
+        querySelector: async () => 7,
+        withoutHighlight: <R>(run: () => Promise<R>) => {
+          withoutHighlightCalls++
+          return run()
+        },
+      }),
     command: async (method: string, params?: Record<string, unknown>) => {
       sent.push({ method, params })
       options.onCommand?.(method)
       return answers[method]?.(params) ?? {}
+    },
+    captureScreenshot: async (params: Record<string, unknown>) => {
+      captures.push(params)
+      return { data: Buffer.from('img').toString('base64') }
     },
     querySelector: async () => 7,
   }
@@ -119,16 +166,35 @@ function page(options: {
       crop: null,
     }),
     viewScale: () => options.viewScale ?? 1,
+    restoreViewport: async () => undefined,
     guide: () => true,
     pointer: {
       paced: () => options.paced ?? false,
-      move: async () => options.onGlide?.(),
-      key: () => undefined,
+      move: async (at: { x: number; y: number }, moveOptions?: Record<string, unknown>) => {
+        pointerMoves.push({ at, options: moveOptions })
+        options.onGlide?.()
+      },
+      scroll: (ms?: number) => {
+        pointerScrolls.push(ms)
+      },
+      showAt: (at: { x: number; y: number }) => {
+        pointerShowAts.push(at)
+      },
+      key: (label: string) => {
+        pointerKeys.push(label)
+      },
     },
     website: { shown: () => null, takeClosedNote: () => null, close: () => undefined },
   } as unknown as Deps
   return {
     tools: new PreviewTools(deps),
+    sent,
+    captures,
+    withoutHighlightCalls: () => withoutHighlightCalls,
+    pointerMoves,
+    pointerScrolls,
+    pointerShowAts,
+    pointerKeys,
     clicked: () =>
       sent.some(
         (c) => c.method === 'Input.dispatchMouseEvent' && c.params?.type === 'mousePressed',
@@ -408,5 +474,79 @@ describe("recording_timeline's header", () => {
     expect(header).toContain('Frames come about every 100 ms.')
     expect(header).toContain('1000 ms after frame 149')
     expect(header).not.toContain('Frame timestamps')
+  })
+})
+
+describe('preview polish: no highlight strobe, no off-screen screenshot scroll, and pointer cues', () => {
+  test('preview_wait and preview_snapshot do not toggle withoutHighlight', async () => {
+    let checks = 0
+    const { tools, withoutHighlightCalls } = page({
+      present: () => ++checks >= 2,
+      snapshotValue: {
+        title: 'App',
+        viewport: { width: 800, height: 600 },
+        scroll: { x: 0, y: 0 },
+        text: 'Hello',
+        elements: [],
+        omitted: 0,
+      },
+    })
+    await tools.shown().wait({ selector: '#toast' })
+    await tools.shown().interactions.snapshot()
+    expect(withoutHighlightCalls()).toBe(0)
+  })
+
+  test('off-screen selector screenshot skips scrollIntoViewIfNeeded and scrollTo when not clipped by a nested scroller', async () => {
+    const { tools, sent, captures, withoutHighlightCalls } = page({
+      // Element below the 600px viewport, at y = 1400..1500.
+      border: [40, 1400, 240, 1400, 240, 1500, 40, 1500],
+      clipped: false,
+    })
+    const shot = await tools.shown().screenshot({ selector: '#footer' })
+    expect(withoutHighlightCalls()).toBe(1)
+    expect(sent.some((c) => c.method === 'DOM.scrollIntoViewIfNeeded')).toBe(false)
+    expect(
+      sent.some(
+        (c) =>
+          c.method === 'Runtime.evaluate' &&
+          String(c.params?.expression ?? '').includes('scrollTo'),
+      ),
+    ).toBe(false)
+    expect(captures).toHaveLength(1)
+    expect(captures[0]?.captureBeyondViewport).toBe(true)
+    expect(shot.area).toEqual({ x: 24, y: 1384, width: 232, height: 132 })
+  })
+
+  test('selector screenshot scrolls and restores when clipped by a nested scroller', async () => {
+    const { tools, sent } = page({
+      border: [40, 100, 140, 100, 140, 150, 40, 150],
+      clipped: true,
+    })
+    await tools.shown().screenshot({ selector: '#nested-item' })
+    expect(sent.some((c) => c.method === 'DOM.scrollIntoViewIfNeeded')).toBe(true)
+    expect(
+      sent.some(
+        (c) =>
+          c.method === 'Runtime.callFunctionOn' &&
+          String(c.params?.functionDeclaration ?? '') === 'function () { this() }',
+      ),
+    ).toBe(true)
+  })
+
+  test('selector-less preview_scroll moves the pointer to viewport center and signals scroll tracking', async () => {
+    const { tools, pointerMoves, pointerScrolls } = page({ paced: true })
+    await tools.shown().input((interactions) => interactions.scroll(400))
+    expect(pointerMoves).toEqual([{ at: { x: 400, y: 300 }, options: { passing: true } }])
+    expect(pointerScrolls).toHaveLength(1)
+    expect(pointerScrolls[0]).toBeGreaterThan(0)
+  })
+
+  test('selector-less preview_press ensures pointer visibility at the focused element and shows keycap', async () => {
+    const { tools, pointerShowAts, pointerKeys } = page({
+      focusedCenter: { x: 120, y: 240 },
+    })
+    await tools.shown().input((interactions) => interactions.press('Enter'))
+    expect(pointerShowAts).toEqual([{ x: 120, y: 240 }])
+    expect(pointerKeys).toEqual(['Enter'])
   })
 })

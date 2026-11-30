@@ -1,6 +1,7 @@
-import { type Event, type Input, WebContentsView } from 'electron'
+import { type Event, type Input, nativeTheme, WebContentsView } from 'electron'
 import { bounded } from '../shared/bounded'
 import { THIS_COMPUTER } from '../shared/platform'
+import { SURFACE } from '../shared/theme'
 import type { ElementContext } from '../shared/types'
 import { Inspector } from './inspector'
 import { Picker } from './picker'
@@ -84,6 +85,8 @@ export interface WebsiteHooks {
   pointer: (picker: Picker) => AgentPointer
   /** The page's address changed */
   navigated: (url: string) => void
+  /** The first navigation committed its DOM: safe to show over the app without a blank flash */
+  ready?: () => void
   /** Its page crashed */
   gone: () => void
   /** A new document is loading: whoever has the keyboard keeps it (tab.ts keepKeyboard) */
@@ -117,6 +120,11 @@ export class Website {
   private wentBackAt = -Infinity
   /** Dialogs the page opened since the agent's last page tool, as `type: message → answer` */
   private dialogs: string[] = []
+  /** True once the first navigation commits its DOM (or `load()` finishes). */
+  private hasPainted = false
+  private readonly onThemeUpdated = () => {
+    if (!this.view.webContents.isDestroyed()) this.syncBackground()
+  }
 
   /** A website view in a fresh session, with nothing loaded yet. */
   static async create(hooks: WebsiteHooks) {
@@ -138,7 +146,8 @@ export class Website {
         session: web.ses,
       },
     })
-    this.view.setBackgroundColor('#ffffff')
+    this.syncBackground()
+    nativeTheme.on('updated', this.onThemeUpdated)
     this.view.setVisible(false)
     const wc = this.view.webContents
     this.inspector = new Inspector(wc, () => this.emulation.scale)
@@ -190,6 +199,21 @@ export class Website {
     return this.closing !== null
   }
 
+  /** True once the first navigation committed its DOM (or `load()` finished). */
+  get painted() {
+    return this.hasPainted
+  }
+
+  private syncBackground() {
+    this.view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? SURFACE.dark : SURFACE.light)
+  }
+
+  private markPainted() {
+    if (this.hasPainted || this.closed) return
+    this.hasPainted = true
+    this.hooks.ready?.()
+  }
+
   /**
    * Opens `url` (http or https; the caller checked it's public, and the session checks every
    * request) and waits for it to load, or to have loaded what it will in LOAD_TIMEOUT_MS.
@@ -224,6 +248,7 @@ export class Website {
     }
     if (this.closed) throw new Error('The website closed.')
     if (failed) throw new Error(`Couldn't open ${url}: ${failed}`)
+    this.markPainted()
     await sleep(SETTLE_MS)
     return this.url
   }
@@ -235,6 +260,7 @@ export class Website {
   }
 
   private async shutDown() {
+    nativeTheme.off('updated', this.onThemeUpdated)
     this.picker.dispose()
     this.emulation.dispose()
     this.inspector.dispose()
@@ -279,7 +305,10 @@ export class Website {
       if (event.isMainFrame && !event.isSameDocument) this.hooks.loadStarted()
     })
     wc.on('did-stop-loading', () => this.hooks.loadStopped())
-    wc.on('dom-ready', () => this.hooks.keepKeyboard())
+    wc.on('dom-ready', () => {
+      if (/^https?:/i.test(this.url)) this.markPainted()
+      this.hooks.keepKeyboard()
+    })
     // The page took the keyboard: back to whoever had it before a load, or mid-turn to the
     // overlay holding the page.
     wc.on('focus', () => {

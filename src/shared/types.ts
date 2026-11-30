@@ -474,6 +474,18 @@ export interface PreviewError {
   detail: string
 }
 
+/**
+ * The agent is actively using the preview (interacting, inspecting, checking a viewport,
+ * filming motion, or holding a website): shown steadily in the chrome without flashing
+ * between back-to-back calls (main/preview-presence.ts).
+ */
+export interface PreviewAgentState {
+  /** Quiet present-participle label, e.g. "Inspecting", "Checking Mobile", "Using preview" */
+  label: string
+  /** True when an external MCP agent is driving the preview rather than Gui's own chat */
+  outside: boolean
+}
+
 export interface PreviewState {
   url: string | null
   loading: boolean
@@ -513,6 +525,10 @@ export interface PreviewState {
    * separate, signed-out session (main/website.ts); null while the preview shows the app
    */
   website: string | null
+  /** The agent is actively using the preview (chat or external MCP); null at rest */
+  agent: PreviewAgentState | null
+  /** The preview is currently showing a viewport temporarily chosen by the agent */
+  agentViewport: boolean
 }
 
 /**
@@ -889,6 +905,11 @@ export const primaryPick = (selection: Picked[]) => selection.find((picked) => p
  * (the preview view's): the element under the pointer and what's been picked so far.
  */
 export interface PickOverlayState {
+  /**
+   * Explicit overlay mode so the overlay never falls through to Design Mode's crosshair or
+   * hint banner while idle or before a guide state arrives.
+   */
+  mode: 'idle' | 'pick' | 'guide' | 'variations'
   /** The element under the pointer: what it is (`name`, h1), its component, and its size */
   hover: { rect: Rect; name: string; component: string | null; size: string } | null
   picked: { id: string; rect: Rect; kind: 'element' | 'region' }[]
@@ -961,6 +982,8 @@ export interface GuideOverlay {
   step: number
   /** The agent's turn is using this website: a click says so rather than reach the page */
   held: boolean
+  /** The pointer is fading out smoothly before hiding */
+  leaving?: boolean
 }
 
 export interface Problem {

@@ -60,6 +60,26 @@ const SAVE_SCROLL = `function () {
   }
 }`
 
+/**
+ * Whether an element's box extends past a clipping ancestor (a nested scroller or overflow
+ * container, excluding the root document/body which captureBeyondViewport handles directly).
+ */
+const CLIPPED_BY_SCROLLER = `function () {
+  if (!this.isConnected) return false
+  const rect = this.getBoundingClientRect()
+  for (let el = this.parentElement; el; el = el.parentElement) {
+    if (el === document.documentElement || el === document.body) continue
+    const style = getComputedStyle(el)
+    const clipX = style.overflowX !== 'visible'
+    const clipY = style.overflowY !== 'visible'
+    if (!clipX && !clipY) continue
+    const box = el.getBoundingClientRect()
+    if (clipX && (rect.left < box.left - 1 || rect.right > box.right + 1)) return true
+    if (clipY && (rect.top < box.top - 1 || rect.bottom > box.bottom + 1)) return true
+  }
+  return false
+}`
+
 export interface Screenshot {
   data: string
   mimeType: 'image/png' | 'image/jpeg'
@@ -319,6 +339,8 @@ export class PageTools {
     const pace: InputPace = {
       paced: () => pointer.paced(),
       move: (at, options) => this.meanwhile(() => pointer.move(at, options)),
+      showAt: pointer.showAt ? (at) => pointer.showAt?.(at) : undefined,
+      scroll: pointer.scroll ? (ms) => pointer.scroll?.(ms) : undefined,
       key: (label) => pointer.key(label),
       pause: (ms) => this.meanwhile(() => sleep(ms)),
     }
@@ -638,24 +660,31 @@ export class PageTools {
       let visible = visibleRect(metrics)
       if (options.selector) {
         const backendNodeId = await session.querySelector(options.selector)
-        restoreScrollers = await this.saveScroll(backendNodeId).catch(() => null)
-        scrolled = true
-        await this.cmd('DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => undefined)
-        const fresh = await this.cmd<LayoutMetrics>('Page.getLayoutMetrics')
-        visible = visibleRect(fresh)
-        const { model } = await this.cmd<{ model: { border: number[] } }>('DOM.getBoxModel', {
+        const initialModel = await this.cmd<{ model: { border: number[] } }>('DOM.getBoxModel', {
           backendNodeId,
-        }).catch(() => {
-          throw new Error(`${options.selector} isn't rendered (it has no layout box)`)
-        })
-        const xs = [model.border[0], model.border[2], model.border[4], model.border[6]]
-        const ys = [model.border[1], model.border[3], model.border[5], model.border[7]]
-        const element = {
-          x: Math.min(...xs) + fresh.cssVisualViewport.pageX,
-          y: Math.min(...ys) + fresh.cssVisualViewport.pageY,
-          width: Math.max(...xs) - Math.min(...xs),
-          height: Math.max(...ys) - Math.min(...ys),
+        }).catch(() => null)
+        let element = initialModel
+          ? borderBox(initialModel.model.border, metrics.cssVisualViewport)
+          : null
+        const needsScroll =
+          !element ||
+          element.width <= 0 ||
+          element.height <= 0 ||
+          (await this.clippedByScroller(backendNodeId).catch(() => false))
+        if (needsScroll) {
+          restoreScrollers = await this.saveScroll(backendNodeId).catch(() => null)
+          scrolled = true
+          await this.cmd('DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => undefined)
+          const fresh = await this.cmd<LayoutMetrics>('Page.getLayoutMetrics')
+          visible = visibleRect(fresh)
+          const { model } = await this.cmd<{ model: { border: number[] } }>('DOM.getBoxModel', {
+            backendNodeId,
+          }).catch(() => {
+            throw new Error(`${options.selector} isn't rendered (it has no layout box)`)
+          })
+          element = borderBox(model.border, fresh.cssVisualViewport)
         }
+        if (!element) throw new Error(`${options.selector} isn't rendered (it has no layout box)`)
         clip = options.matching ? matchingArea(options.matching, element) : around(element, 16)
       } else if (options.area) {
         clip = options.area
@@ -715,6 +744,26 @@ export class PageTools {
       dontSetVisibleSize: true,
     })
     await sleep(SETTLE_MS)
+  }
+
+  /** Whether a nested overflow container clips the element, so it must scroll inside it first. */
+  private async clippedByScroller(backendNodeId: number): Promise<boolean> {
+    const { object } = await this.cmd<{ object: { objectId: string } }>('DOM.resolveNode', {
+      backendNodeId,
+    })
+    try {
+      const { result, exceptionDetails } = await this.cmd<{
+        result: { value?: unknown }
+        exceptionDetails?: unknown
+      }>('Runtime.callFunctionOn', {
+        objectId: object.objectId,
+        functionDeclaration: CLIPPED_BY_SCROLLER,
+        returnByValue: true,
+      })
+      return !exceptionDetails && result.value === true
+    } finally {
+      void this.cmd('Runtime.releaseObject', { objectId: object.objectId }).catch(() => undefined)
+    }
   }
 
   /** Lets the agent's capture scroll an element into view without moving the user's page. */
@@ -815,6 +864,20 @@ export function changedStyles(base: Record<string, string>, state: Record<string
     if (base[key] !== state[key]) changed[key] = state[key] ?? 'initial'
   }
   return changed
+}
+
+/** Converts a CDP `DOM.getBoxModel` border quad into document (page) CSS pixels. */
+function borderBox(border: number[], viewport: { pageX: number; pageY: number }): Clip {
+  const xs = [border[0], border[2], border[4], border[6]]
+  const ys = [border[1], border[3], border[5], border[7]]
+  const minX = Math.min(...xs)
+  const minY = Math.min(...ys)
+  return {
+    x: minX + viewport.pageX,
+    y: minY + viewport.pageY,
+    width: Math.max(...xs) - minX,
+    height: Math.max(...ys) - minY,
+  }
 }
 
 /** The part of the page currently on screen, in page coordinates. */

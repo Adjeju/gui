@@ -7,6 +7,7 @@ import type { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/se
 import { APP_TOOL_TITLES, type AppTools, registerAppTools } from './mcp-app-tools'
 import { BOARD_TOOL_TITLES, type BoardTools, registerBoardTools } from './mcp-board-tools'
 import { PREVIEW_TOOL_TITLES, previewToolNames, registerPreviewTools } from './mcp-preview-tools'
+import type { PreviewActivityOptions } from './preview-presence'
 import type { PreviewTools } from './preview-tools'
 import type { Recordings } from './recordings'
 
@@ -105,11 +106,18 @@ export function preloadMcpSdk() {
 
 function buildServer(
   { McpServer }: Sdk,
-  { tools, recordings, app, board }: McpBackends,
+  { tools, recordings, app, board, onActivity }: McpBackends,
   websites: boolean,
 ) {
   const server = new McpServer({ name: 'gui', version: '0.2.0' })
-  registerPreviewTools(server, tools, recordings, board === null, websites)
+  registerPreviewTools(
+    server,
+    tools,
+    recordings,
+    board === null,
+    websites,
+    onActivity ? (options) => onActivity({ ...options, outside: false }) : undefined,
+  )
   registerAppTools(server, app)
   if (board) registerBoardTools(server, board)
   return server
@@ -121,6 +129,7 @@ export interface McpBackends {
   recordings: Recordings
   app: AppTools
   board: BoardTools | null
+  onActivity?: (options: PreviewActivityOptions) => () => void
 }
 
 export interface RunningMcpServer {
@@ -217,8 +226,9 @@ export async function startMcpServer(
   recordings: Recordings,
   app: AppTools,
   board: BoardTools | null = null,
+  onActivity?: (options: PreviewActivityOptions) => () => void,
 ): Promise<RunningMcpServer> {
-  const backends: McpBackends = { tools, recordings, app, board }
+  const backends: McpBackends = { tools, recordings, app, board, onActivity }
   /** Each live session's token, with what to tell on its first request (cleared once told). */
   const sessions = new Map<string, { onReach: (() => void) | null }>()
 

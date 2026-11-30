@@ -378,9 +378,13 @@ export class GuiSession {
 
   /** Turns picking on, unless it is already. */
   async startPicking() {
-    if ((await this.state()).preview.selecting) return
-    await this.chrome.evaluate(() => window.gui.toggleSelect())
-    await waitFor(async () => (await this.state()).preview.selecting, 'picking')
+    if (!(await this.state()).preview.selecting) {
+      await this.chrome.evaluate(() => window.gui.toggleSelect())
+      await waitFor(async () => (await this.state()).preview.selecting, 'picking')
+    }
+    // Wait until the pick overlay renderer has committed Design Mode before sending input.
+    const overlay = await this.pickPage()
+    await overlay.getByRole('application', { name: 'Design mode' }).waitFor({ timeout: 10_000 })
   }
 
   /**

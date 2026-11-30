@@ -32,7 +32,14 @@ import {
 /** A double-click's second click, until main says the system's interval (picker.ts) */
 const SECOND_CLICK_MS = 400
 
-const IDLE: PickOverlayState = { hover: null, picked: [], busy: false, scale: 1, run: 0 }
+const IDLE: PickOverlayState = {
+  mode: 'idle',
+  hover: null,
+  picked: [],
+  busy: false,
+  scale: 1,
+  run: 0,
+}
 
 /**
  * Picking, drawn over the preview (main/picker.ts lays this view over the page): the element
@@ -67,12 +74,19 @@ export function PickOverlay() {
   useEffect(() => gui.onPickState(setState), [])
 
   // Keep the instructions until the user starts a pick, including time spent reading them.
-  // A new run of picking has no click before it to make a double-click with.
+  // A new run of picking has no click before it to make a double-click with, and leaving
+  // picking clears the hint so it can never flash when the overlay returns for a guide.
   useEffect(() => {
     clicked.current = null
+    if (state.mode !== 'pick') {
+      press.current = null
+      setDrag(null)
+      setHintRun(0)
+      return
+    }
     if (state.run === 0) return
     setHintRun(state.run)
-  }, [state.run])
+  }, [state.mode, state.run])
 
   /** One hover a frame, the latest: main measures what's under it. */
   const hover = (at: Point | null) => {
@@ -134,6 +148,7 @@ export function PickOverlay() {
   // Main gives this page the keyboard when picking starts; nothing in it has focus, so Esc is
   // heard on the window.
   useEffect(() => {
+    if (state.mode !== 'pick') return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       event.preventDefault()
@@ -147,19 +162,22 @@ export function PickOverlay() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
+  }, [state.mode])
 
-  // Not picking: the agent is walking the user through the page, or showing versions (or both).
+  // Render strictly by explicit overlay mode so idle or pre-guide frames never fall through to
+  // Design Mode's crosshair or hint banner.
   const variations = state.variations && <Variations bar={state.variations} />
-  if (state.guide)
-    return (
+  if (state.mode === 'idle') return null
+  if (state.mode === 'variations') return variations
+  if (state.mode === 'guide')
+    return state.guide ? (
       <>
         <Guide guide={state.guide} />
         {variations}
       </>
+    ) : (
+      variations
     )
-  // The bar on its own: this overlay is only as big as it is (main/picker.ts).
-  if (variations) return variations
   const area = drag ? rectBetween(drag.start, drag.end) : null
   const view = { width: window.innerWidth, height: window.innerHeight }
 
@@ -246,6 +264,8 @@ const HELD_NOTE_MS = 3000
 const HELD_NOTE_OFFSET = 16
 /** How long the pointer shows a key the agent pressed */
 const KEY_SHOWN_MS = 900
+/** How long the click ring stays mounted: slightly past --motion-panel (220ms) */
+const CLICK_RING_MS = 250
 /** The agent's pointer fading in where it first shows: APPEAR_MS in src/main/input-pace.ts */
 const POINTER_APPEAR_MS = 300
 
@@ -261,6 +281,7 @@ function Guide({ guide }: { guide: GuideOverlay }) {
   // A caption on its own, with no input since, has no pointer.
   const target = guide.cursor ?? (guide.rect && center(guide.rect))
   const pressed = usePressedKey(guide.key)
+  const clickRing = useClickRing(guide.clicks)
   const [heldNote, setHeldNote] = useState<Point | null>(null)
   useEffect(() => {
     if (!heldNote) return
@@ -282,7 +303,10 @@ function Guide({ guide }: { guide: GuideOverlay }) {
           event.deltaY * lines,
         )
       }}
-      className="fixed inset-0 overflow-hidden"
+      className={cn(
+        'fixed inset-0 overflow-hidden transition-opacity duration-(--motion-pop) ease-in motion-reduce:duration-(--motion-fade)',
+        guide.leaving ? 'opacity-0' : 'opacity-100',
+      )}
     >
       {guide.rect && (
         <div
@@ -318,9 +342,9 @@ function Guide({ guide }: { guide: GuideOverlay }) {
             animationDuration: `${POINTER_APPEAR_MS}ms`,
           }}
         >
-          {guide.clicks > 0 && (
+          {clickRing !== null && (
             <span
-              key={guide.clicks}
+              key={clickRing}
               className="absolute -top-4 -left-4 size-8 animate-click-ring rounded-full border-2 border-accent motion-reduce:hidden"
             />
           )}
@@ -383,6 +407,25 @@ function usePressedKey(key: GuideOverlay['key']) {
     return () => clearTimeout(timer)
   }, [presses, label])
   return shown
+}
+
+/** The click count to animate a ring for, for CLICK_RING_MS after each click; null otherwise. */
+function useClickRing(clicks: number) {
+  const [ring, setRing] = useState<number | null>(null)
+  // A click that landed before this guide mounted isn't news, and never replays on remount.
+  const seen = useRef(clicks)
+  useEffect(() => {
+    if (clicks === seen.current) return
+    seen.current = clicks
+    if (clicks <= 0) {
+      setRing(null)
+      return
+    }
+    setRing(clicks)
+    const timer = setTimeout(() => setRing(null), CLICK_RING_MS)
+    return () => clearTimeout(timer)
+  }, [clicks])
+  return ring
 }
 
 /**

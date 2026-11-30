@@ -11,7 +11,7 @@ import { PreviewFind } from './find-bar'
 import { useLayoutMorphs, useLayoutSlide, useSidebarSlides } from './layout-morph'
 import { ShortcutsSheet } from './shortcuts-sheet'
 import { TabStrip } from './tab-strip'
-import { focusAddressBar, Toolbar } from './toolbar'
+import { focusAddressBar, PreviewAgentPill, Toolbar } from './toolbar'
 
 export function App() {
   const state = useWindowState()
@@ -26,7 +26,10 @@ export function App() {
     keep: FOCUS_BAR_HEIGHT,
     fade: true,
   })
-  useLayoutMorphs(morphs, state?.activeTab ?? null)
+  useLayoutMorphs(morphs, state?.activeTab ?? null, {
+    agentActive: state?.preview.agent !== null && state?.preview.agent !== undefined,
+    agentViewport: state?.preview.agentViewport ?? false,
+  })
   // The bars' content moves over with the chat sidebar as it slides in and out, where main
   // places it (useSidebarBar in the toolbar and the tab row).
   useSidebarSlides(state?.activeTab ?? null)
@@ -144,15 +147,23 @@ export function App() {
  * place to drag the window by, the project's name, and the way out (also ⌘\ or Esc).
  */
 function FocusBar({ state }: { state: WindowState }) {
+  const { agent, frame } = state.preview
+  const agentEdge = agent !== null && !frame
   return (
     <header
-      className={`drag relative z-chrome flex shrink-0 items-center gap-2 border-b-hairline border-line bg-surface pr-2 ${state.trafficLights ? 'pl-20' : 'pl-3'}`}
+      data-agent-active={agentEdge ? '' : undefined}
+      className={cn(
+        'drag relative z-chrome flex shrink-0 items-center gap-2 border-b-hairline bg-surface pr-2 transition-colors duration-(--motion-pop)',
+        agentEdge ? 'border-accent' : 'border-line',
+        state.trafficLights ? 'pl-20' : 'pl-3',
+      )}
       style={{ height: FOCUS_BAR_HEIGHT }}
     >
       {/* After the traffic lights, left-aligned like every other title in Gui */}
       <p className="pointer-events-none min-w-0 flex-1 truncate text-caption font-medium text-subtle">
         {state.project?.name}
       </p>
+      {agent && <PreviewAgentPill agent={agent} />}
       <Button
         variant="ghost"
         size="sm"
