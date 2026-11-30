@@ -8,7 +8,8 @@ import {
   spawn as nodeSpawn,
   type SpawnOptions,
 } from 'node:child_process'
-import { type UtilityProcess, utilityProcess } from 'electron'
+import { createRequire } from 'node:module'
+import type { UtilityProcess } from 'electron'
 import { type IPty, type IPtyForkOptions, spawn as nodeSpawnPty } from 'node-pty'
 
 export type {
@@ -189,6 +190,8 @@ const utilities = new Set<UtilityProcess>()
  * env scrub as spawn: for native code that mustn't be able to take Gui down with it.
  */
 export function forkUtility(path: string, args: string[], serviceName: string): UtilityProcess {
+  // Loaded here: everything else in this module works without Electron (the tests' scripts).
+  const { utilityProcess } = createRequire(import.meta.url)('electron') as typeof import('electron')
   const child = utilityProcess.fork(path, args, {
     serviceName,
     stdio: 'ignore',

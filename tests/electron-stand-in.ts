@@ -33,7 +33,6 @@ export const ELECTRON_EXPORTS = {
   session: {},
   shell: {},
   systemPreferences: {},
-  utilityProcess: {},
   WebContentsView: class {},
   webContents: {},
 }
