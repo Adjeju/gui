@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { forkUtility, killProcessGroup, killUtility, spawnProcess } from '../process'
 import { DeviceError } from './driver'
 import type { FromHelper, ToHelper } from './iphone-protocol'
+import { XCRUN } from './simulators'
 
 /** A simulator kept running until it's let go. */
 export interface Keeper {
@@ -23,18 +24,19 @@ export interface Keeper {
  * the shutdown can't come before it.
  */
 const KEEP = `trap '' PIPE HUP INT TERM
-/usr/bin/xcrun simctl boot "$1" || exit 1
+"$2" simctl boot "$1" || exit 1
 echo booted
 read -r _
-/usr/bin/xcrun simctl shutdown "$1"
+"$2" simctl shutdown "$1"
 exit 0`
 
-/** A wedged CoreSimulator: Gui stops waiting. */
+/** A wedged CoreSimulator: Gui stops waiting. Counted once it has booted, which may take minutes. */
 const SHUTDOWN_MS = 20_000
 
-export function keepBooted(udid: string): Keeper {
+/** The tests give their own `xcrun` and a shorter limit. */
+export function keepBooted(udid: string, xcrun = XCRUN, limit = SHUTDOWN_MS): Keeper {
   // Its own group: what ends Gui (Ctrl-C in a terminal) mustn't end it.
-  const child = spawnProcess('/bin/sh', ['-c', KEEP, 'gui-iphone', udid], {
+  const child = spawnProcess('/bin/sh', ['-c', KEEP, 'gui-iphone', udid, xcrun], {
     cwd: '/',
     detached: true,
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -49,20 +51,31 @@ export function keepBooted(udid: string): Keeper {
   child.stdin?.on('error', () => undefined)
   const over = new Promise<void>((resolve) => {
     child.once('error', () => resolve())
-    child.once('exit', () => {
+    child.once('exit', (_code, signal) => {
       clearTimeout(timer)
-      // Killed by someone else, it didn't shut the simulator down.
-      if (!up || released) return resolve()
-      const shutdown = spawnProcess('/usr/bin/xcrun', ['simctl', 'shutdown', udid], {
+      if (!signal) return resolve()
+      // Killed, it may not have shut the simulator down, whether or not it had booted.
+      const shutdown = spawnProcess(xcrun, ['simctl', 'shutdown', udid], {
         stdio: 'ignore',
+        timeout: limit,
+        killSignal: 'SIGKILL',
       })
       shutdown.once('error', () => resolve())
       shutdown.once('exit', () => resolve())
     })
   })
+  const limitShutdown = () => {
+    const { pid } = child
+    if (!pid || child.exitCode !== null || child.signalCode !== null) return
+    timer = setTimeout(() => {
+      console.error('[gui] simulator not shut down in time', udid)
+      killProcessGroup(pid, 'SIGKILL', true)
+    }, limit)
+  }
   const booted = new Promise<void>((resolve, reject) => {
     child.stdout?.once('data', () => {
       up = true
+      if (released) limitShutdown()
       resolve()
     })
     void over.then(() => {
@@ -79,12 +92,7 @@ export function keepBooted(udid: string): Keeper {
       if (released) return
       released = true
       child.stdin?.end()
-      const { pid } = child
-      if (!pid || child.exitCode !== null || child.signalCode !== null) return
-      timer = setTimeout(() => {
-        console.error('[gui] simulator not shut down in time', udid)
-        killProcessGroup(pid, 'SIGKILL', true)
-      }, SHUTDOWN_MS)
+      if (up) limitShutdown()
     },
   }
 }
