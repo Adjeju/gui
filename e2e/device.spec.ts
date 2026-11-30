@@ -1,11 +1,19 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { IPHONE_CORNER_RADIUS_PT, WHEEL_PAUSE_MS } from '../src/renderer/src/app/device-view'
 import type { DeviceInput } from '../src/shared/device'
+import { fakeMetro, framesOf } from '../tests/fixtures/fake-metro'
 import { writeFakeExpo } from './helpers/expo'
 import { chooseFromButtonMenu } from './helpers/menus'
 import type { GuiSession } from './helpers/session'
@@ -859,6 +867,144 @@ test.describe('an Expo project', () => {
       .poll(async () => (await session.state()).preview, { timeout: 60_000 })
       .toMatchObject({ target: 'web', visible: true })
     expect(api.asked).toEqual(['/versions', '/Expo-Go-58.0.7.tar.gz'])
+    api.close()
+  })
+
+  test('a click in design mode picks the view there, with its component and line', async ({
+    launch,
+  }, testInfo) => {
+    const api = await fakeExpoGo(testInfo.outputPath('expo-go'))
+    api.finish()
+    const env = { GUI_E2E_DEVICE: '1', GUI_E2E_EXPO_VERSIONS: api.versions, CI: '1' }
+    const session = await launch({ fixture: 'vite', open: 'recent', env })
+    const { app, chrome, fixture } = session
+    writeFakeExpo(fixture)
+    const card = `${realpathSync(fixture.root)}/Card.js`
+    writeFileSync(
+      card,
+      'export const Card = () => (\n  <View>\n    <Text>Hello</Text>\n  </View>\n)\n',
+    )
+    let port = 0
+    const metro = await fakeMetro('Fake phone', () => port)
+    writeFileSync(join(fixture.root, 'metro-port'), String(metro.port))
+    const box = [40, 100, 200, 50]
+    const text = {
+      ...{ name: 'Text', owner: 'Card', current: true, text: 'Hello' },
+      ...{ frames: framesOf(1), box },
+    }
+    metro.places = { 1: [card, 3, 5] }
+    metro.found = [[text]]
+    metro.started = Date.now() + 5
+    await chrome.evaluate((path) => window.gui.openRecent(path), fixture.root)
+    await expect(phoneScreen(chrome)).toBeVisible({ timeout: 60_000 })
+    port = Number(new URL((await session.state()).devServer.url ?? '').port)
+
+    const overlay = chrome.locator('[data-device-pick]')
+    const outlined = chrome.locator('[data-device-pick] [data-outline="picked"]')
+    const picked = async () => (await session.chatSnapshot()).meta.selection
+    const failed = async () => (await session.chatSnapshot()).meta.selectionError
+    const on = async () => {
+      await chrome.evaluate(() => window.gui.toggleSelect())
+      await expect(overlay).toContainText('Click a view')
+      const at = await overlay.boundingBox()
+      if (!at) throw new Error('No overlay')
+      return { at, scale: at.width / 390 }
+    }
+    const { at, scale } = await on()
+    const click = () => chrome.mouse.click(at.x + 60 * scale, at.y + 120 * scale)
+    await expect
+      .poll(
+        async () => {
+          if (!(await picked()).length) await click()
+          return picked()
+        },
+        { intervals: [1000], timeout: 20_000 },
+      )
+      .toHaveLength(1)
+    const [view] = await picked()
+    expect(view).toMatchObject({
+      kind: 'element',
+      phone: 'iPhone',
+      tag: 'Text',
+      text: 'Hello',
+      componentStack: ['Card'],
+      source: { file: 'Card.js', line: 3, column: 5 },
+      rect: { x: 40, y: 100, width: 200, height: 50 },
+      viewport: { width: 390, height: 844 },
+    })
+    expect(view?.screenshot).toMatch(/^data:image\/png/)
+    const outline = await outlined.boundingBox()
+    for (const [value, wanted] of [
+      [outline?.x, at.x + 40 * scale],
+      [outline?.y, at.y + 100 * scale],
+      [outline?.width, 200 * scale],
+      [outline?.height, 50 * scale],
+    ])
+      expect(Math.abs((value ?? NaN) - (wanted ?? NaN))).toBeLessThanOrEqual(1)
+    await expect(outlined).toHaveText('1')
+    // Its marker in the message box names its component, file and line.
+    const marker = session.chat.locator('[data-pick-number="1"]')
+    await expect(marker).toContainText('Text')
+    await expect(marker).toHaveAttribute('title', 'Text “Hello”\nCard · Card.js:3')
+    await session.shot('phone-view')
+    // The app got none of it, and picking goes on: a click there again drops it.
+    expect(await app.evaluate(lines)).toEqual([])
+    expect((await session.state()).preview.selecting).toBe(true)
+    await click()
+    await expect.poll(picked).toEqual([])
+    await expect(outlined).toHaveCount(0)
+
+    // A view that can't be told is picked as an area; none at all, and that's said.
+    metro.found = [[{ ...text, frames: framesOf() }]]
+    await click()
+    await expect.poll(picked).toHaveLength(1)
+    expect((await picked())[0]).toMatchObject({ kind: 'region', phone: 'iPhone' })
+    metro.found = []
+    await click()
+    await expect.poll(failed).toBe('Gui couldn’t find that view. Drag an area instead.')
+    expect(await picked()).toHaveLength(1)
+    await session.shot('phone-view-none')
+
+    // The user's own debugger takes the app's place for one; Gui leaves it to it.
+    metro.kick('[NEW_DEBUGGER_OPENED] New debugger opened for the same app instance')
+    const { connections } = metro
+    await expect
+      .poll(async () => {
+        await click()
+        return failed()
+      })
+      .toContain('Another debugger is connected to the app')
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+    expect(metro.connections).toBe(connections)
+
+    // The app opened again, it's Gui's to ask; and the agent gets what was picked.
+    metro.found = [[text]]
+    const launches = async () =>
+      ((await app.evaluate(phone))?.launched as unknown[] | undefined)?.length
+    const before = await launches()
+    await chrome.keyboard.press('Escape')
+    await chrome.evaluate(() => window.gui.reload())
+    await expect.poll(launches).toBe((before ?? 0) + 1)
+    await expect(phoneScreen(chrome)).toBeVisible()
+    await on()
+    await expect
+      .poll(
+        async () => {
+          if ((await picked()).length < 2) await click()
+          return picked()
+        },
+        { intervals: [1000], timeout: 20_000 },
+      )
+      .toHaveLength(2)
+    await installToolAgent(session)
+    const [context] = await ask(session, [{ context: '<selected_element_' }])
+    expect(said(context as ToolResult)).toContain('Source: Card.js:3:5')
+    // With the server, the connection to its debugger goes.
+    await chrome.evaluate(() => window.gui.stopDevServer())
+    const { length } = metro.asked
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+    expect(metro.asked.length).toBe(length)
+    metro.stop()
     api.close()
   })
 

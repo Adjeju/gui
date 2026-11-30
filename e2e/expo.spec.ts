@@ -11,8 +11,9 @@ import {
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
+import type { TestInfo } from '@playwright/test'
 import { emptyProject } from './helpers/expo'
-import type { GuiSession } from './helpers/session'
+import type { GuiSession, LaunchOptions } from './helpers/session'
 import { expect, test } from './helpers/test'
 import { ask, installToolAgent } from './helpers/tool-agent'
 
@@ -118,13 +119,12 @@ async function onPhone(session: GuiSession, began: number) {
   console.log(`[e2e] ${lines.join('; ')}`)
 }
 
-test('an Expo project runs on the iPhone, hot reloads and is reloaded', async ({
-  launch,
-}, testInfo) => {
-  test.skip(!PROJECT, 'GUI_E2E_EXPO is an Expo project to show on the iPhone')
-  const { version } = JSON.parse(
-    readFileSync(join(PROJECT, 'node_modules', 'expo', 'package.json'), 'utf8'),
-  ) as { version: string }
+/** A copy of the project, with `text` for its app, not opened yet. */
+async function withProject(
+  launch: (options: LaunchOptions) => Promise<GuiSession>,
+  testInfo: TestInfo,
+  text: string,
+) {
   const scratch = testInfo.outputPath('scratch')
   const opens = join(scratch, 'opened.log')
   mkdirSync(scratch, { recursive: true })
@@ -134,18 +134,30 @@ test('an Expo project runs on the iPhone, hot reloads and is reloaded', async ({
     // What Expo keeps of its own stays out of the user's folders.
     env: { __UNSAFE_EXPO_HOME_DIRECTORY: join(scratch, 'expo'), DOTSLASH_CACHE: scratch },
   })
-  const { chrome, fixture } = session
+  const { fixture } = session
   emptyProject(fixture)
   execFileSync('cp', ['-cR', `${PROJECT}/.`, fixture.root])
   const source = join(fixture.root, 'App.js')
-  const write = (text: string) => writeFileSync(source, text)
-  write(appSource('First'))
+  writeFileSync(source, text)
   // First on the server's PATH: anything it opens is written down instead.
   for (const name of ['open', 'osascript']) {
     const file = join(fixture.root, 'node_modules', '.bin', name)
     writeFileSync(file, `#!/bin/sh\necho "${name} $@" >> '${opens}'\n`)
     chmodSync(file, 0o755)
   }
+  return { session, source, opens }
+}
+
+test('an Expo project runs on the iPhone, hot reloads and is reloaded', async ({
+  launch,
+}, testInfo) => {
+  test.skip(!PROJECT, 'GUI_E2E_EXPO is an Expo project to show on the iPhone')
+  const { version } = JSON.parse(
+    readFileSync(join(PROJECT, 'node_modules', 'expo', 'package.json'), 'utf8'),
+  ) as { version: string }
+  const { session, source, opens } = await withProject(launch, testInfo, appSource('First'))
+  const { chrome, fixture } = session
+  const write = (text: string) => writeFileSync(source, text)
   expect(booted()).toEqual([])
 
   let began = Date.now()
@@ -344,4 +356,199 @@ test('a new Mobile app project runs on the iPhone, in light and dark', async ({
   await new Promise((resolve) => setTimeout(resolve, 3000))
   await picture('dark.png')
   appearance('light')
+})
+
+const CARD = `import { Text, View } from 'react-native'
+
+export function Label({ text }) {
+  return <Text style={{ height: 40, fontSize: 20 }}>{text}</Text>
+}
+
+export function Card({ title, big }) {
+  if (big) return <View style={{ height: 200 }} />
+  return (
+    <View style={{ height: 100, padding: 10, backgroundColor: '#cde' }}>
+      <Text style={{ height: 40, fontSize: 20 }}>{title}</Text>
+    </View>
+  )
+}
+`
+/** It starts with the card it never shows again, as an app that's loading does. */
+const listSource = (port: number) => `
+import { useEffect, useState } from 'react'
+import { Button, FlatList, Pressable, ScrollView, Text, View } from 'react-native'
+import { Card, Label } from './Card'
+globalThis.run ??= Math.random()
+const items = Array.from({ length: 100 }, (_, i) => ({ id: String(i), name: 'Item ' + i }))
+function Row({ item }) {
+  return (
+    <View style={{ height: 50 }}>
+      <Text style={{ height: 30, fontSize: 20 }}>{item.name}</Text>
+    </View>
+  )
+}
+export default function App() {
+  const [count, setCount] = useState(0)
+  const [big, setBig] = useState(true)
+  useEffect(() => void setTimeout(() => setBig(false), 100), [])
+  useEffect(() => {
+    fetch('http://127.0.0.1:${port}/', {
+      method: 'POST',
+      body: JSON.stringify({ run: globalThis.run, word: big ? 'big' : 'ready', count }),
+    }).catch(() => {})
+  })
+  return (
+    <View style={{ flex: 1, paddingTop: 100, backgroundColor: '#fff' }}>
+      <Card title="A card" big={big} />
+      <Label text="A label" />
+      <ScrollView horizontal style={{ height: 80, flexGrow: 0, flexShrink: 0, backgroundColor: '#eee' }}>
+        <Pressable style={{ width: 200, height: 80 }} onPress={() => setCount((now) => now + 1)}>
+          <View style={{ height: 40 }} />
+        </Pressable>
+      </ScrollView>
+      <Button title="A button" onPress={() => setCount((now) => now + 1)} />
+      <FlatList data={items} renderItem={({ item }) => <Row item={item} />} />
+    </View>
+  )
+}
+`
+
+test('a click in design mode picks the view there, where it’s written', async ({
+  launch,
+}, testInfo) => {
+  test.skip(!PROJECT, 'GUI_E2E_EXPO is an Expo project to show on the iPhone')
+  const reports = (server.address() as AddressInfo).port
+  const app = listSource(reports)
+  const { session, opens } = await withProject(launch, testInfo, app)
+  const { chrome, fixture } = session
+  const card = join(fixture.root, 'Card.js')
+  writeFileSync(card, CARD)
+  const { version } = JSON.parse(
+    readFileSync(join(PROJECT, 'node_modules', 'expo', 'package.json'), 'utf8'),
+  ) as { version: string }
+  await chrome.evaluate((path) => window.gui.openRecent(path), fixture.root)
+  await onPhone(session, Date.now())
+  const last = () => heard.at(-1)
+  await expect.poll(() => last()?.word, SLOW).toBe('ready')
+  // The map of what it loaded, fetched as it has.
+  await new Promise((resolve) => setTimeout(resolve, 5000))
+  const state = await device(session)
+  if (state.status !== 'running') throw new Error('No phone')
+  const { screen, scale } = state
+  const box = await chrome.locator('[data-device-screen]').boundingBox()
+  if (!box) throw new Error('No phone on screen')
+  const perPoint = (box.width * scale) / screen.width
+  const at = (x: number, y: number) => ({ x: box.x + x * perPoint, y: box.y + y * perPoint })
+  const selection = async () => (await session.chatSnapshot()).meta.selection
+  const times: string[] = []
+  /** Picks at that point, in points; the pick is let go of after. */
+  const pick = async (what: string, x: number, y: number) => {
+    const before = last()?.run
+    const began = Date.now()
+    const point = at(x, y)
+    await chrome.mouse.click(point.x, point.y)
+    await expect
+      .poll(async () => (await selection()).length, { timeout: 60_000, intervals: [10] })
+      .toBe(1)
+    const [picked] = await selection()
+    const reloaded = last()?.run !== before ? ', after a reload' : ''
+    times.push(`${what} ${Date.now() - began} ms${reloaded}`)
+    await session.chat.evaluate(() => window.gui.clearSelection())
+    await expect.poll(async () => (await selection()).length).toBe(0)
+    if (!picked || picked.kind === 'region') throw new Error(`${what} was picked as an area`)
+    const { tag, text, source, componentStack, rect } = picked
+    return { tag, text, at: `${source?.file}:${source?.line}`, componentStack, rect }
+  }
+  const line = (text: string, part: string) => text.slice(0, text.indexOf(part)).split('\n').length
+  const inCard = (part: string, more = 0) => `Card.js:${line(CARD, part) + more}`
+  const inApp = (part: string) => `App.js:${line(app, part)}`
+  const selecting = (on: boolean) =>
+    chrome.evaluate(
+      (wanted) => (wanted ? window.gui.toggleSelect() : window.gui.stopSelecting()),
+      on,
+    )
+
+  await selecting(true)
+  await expect(chrome.locator('[data-device-pick]')).toBeVisible()
+  expect(await pick('a text', 30, 120)).toMatchObject({
+    ...{
+      tag: 'Text',
+      text: 'A card',
+      at: inCard('<Text style={{ height: 40, fontSize: 20 }}>{title}'),
+    },
+    ...{ componentStack: ['Card', 'App'], rect: { x: 10, y: 110, height: 40 } },
+  })
+  // Not the one it returned first.
+  expect(await pick('a view', 30, 180)).toMatchObject({
+    ...{ tag: 'View', at: inCard('<View style={{ height: 100'), rect: { y: 100, height: 100 } },
+  })
+  expect(await pick('a component’s only text', 30, 220)).toMatchObject({
+    ...{
+      tag: 'Text',
+      text: 'A label',
+      at: inCard('<Text style={{ height: 40, fontSize: 20 }}>{text}'),
+    },
+    componentStack: ['Label', 'App'],
+  })
+  expect(await pick('a Pressable in a ScrollView', 100, 300)).toMatchObject({
+    ...{ tag: 'Pressable', at: inApp('<Pressable'), rect: { x: 0, y: 240, width: 200 } },
+  })
+  expect(await pick('a ScrollView', 300, 280)).toMatchObject({
+    ...{ tag: 'ScrollView', at: inApp('<ScrollView'), componentStack: ['App'] },
+  })
+  expect(await pick('a library’s Button', screen.width / scale / 2, 340)).toMatchObject({
+    ...{ tag: 'Button', text: 'A button', at: inApp('<Button') },
+  })
+  expect(await pick('a list’s item', 30, 420)).toMatchObject({
+    ...{ tag: 'Text', at: inApp('<Text style={{ height: 30'), componentStack: ['Row', 'App'] },
+  })
+
+  await selecting(false)
+  const list = at(200, 600)
+  await chrome.mouse.move(list.x, list.y)
+  for (let i = 0; i < 12; i++) {
+    await chrome.mouse.wheel(0, 60)
+    await new Promise((resolve) => setTimeout(resolve, 16))
+  }
+  await new Promise((resolve) => setTimeout(resolve, 3000))
+  await selecting(true)
+  await expect(chrome.locator('[data-device-pick]')).toBeVisible()
+  const item = await pick('a scrolled list’s item', 30, 600)
+  expect(item).toMatchObject({ at: expect.stringMatching(/^App.js:/) })
+  expect(Number(item.text.replace('Item ', ''))).toBeGreaterThan(6)
+  expect(item.rect.y).toBeLessThanOrEqual(600)
+  expect(item.rect.y + item.rect.height).toBeGreaterThanOrEqual(600)
+  expect([inApp('<Text style={{ height: 30'), inApp('<View style={{ height: 50')]).toContain(
+    item.at,
+  )
+
+  // Edited, the lines are the new ones; where only a reload tells, there's one.
+  const { run } = last() as Heard
+  writeFileSync(card, `// One\n// two\n// three\n${CARD.replace("'#cde'", "'#dec'")}`)
+  expect(await pick('a text, just edited', 30, 120)).toMatchObject({
+    ...{ tag: 'Text', at: inCard('<Text style={{ height: 40, fontSize: 20 }}>{title}', 3) },
+  })
+  expect(await pick('a view, edited', 30, 180)).toMatchObject({
+    ...{ tag: 'View', at: inCard('<View style={{ height: 100', 3) },
+  })
+  expect(last()?.run).toBe(run)
+  expect(await pick('a component’s only text, edited', 30, 220)).toMatchObject({
+    ...{ tag: 'Text', at: inCard('<Text style={{ height: 40, fontSize: 20 }}>{text}', 3) },
+  })
+  expect(last()?.run).not.toBe(run)
+
+  // Gui's Reload starts the app afresh, with its connection.
+  const reloaded = last()?.run
+  await chrome.getByRole('button', { name: 'Reload preview' }).click()
+  await expect.poll(() => last()?.run !== reloaded && last()?.word === 'ready', SLOW).toBe(true)
+  await new Promise((resolve) => setTimeout(resolve, 5000))
+  if (!(await session.state()).preview.selecting) await selecting(true)
+  expect(await pick('a text, after Reload', 30, 120)).toMatchObject({
+    at: inCard('<Text style={{ height: 40, fontSize: 20 }}>{title}', 3),
+  })
+  console.log(`[e2e] SDK ${version}, ${perPoint.toFixed(2)} px a point: ${times.join('; ')}`)
+  // No click was the app's, and nothing opened.
+  expect(heard.every(({ count }) => count === 0)).toBe(true)
+  const log = existsSync(opens) ? readFileSync(opens, 'utf8') : ''
+  expect(log).not.toMatch(/^open /m)
 })

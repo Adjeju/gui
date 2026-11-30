@@ -13,12 +13,22 @@ export function emptyProject({ root }: FixtureCopy) {
  * what it was started with.
  */
 const CLI = `#!/usr/bin/env node
-const { createServer } = require('node:http')
+const { readFileSync } = require('node:fs')
+const { createServer, request: ask } = require('node:http')
+const { connect } = require('node:net')
 const args = process.argv.slice(2)
 const { APP_VARIANT, CI, BROWSER, EXPO_UNSTABLE_HEADLESS, EXPO_NO_TELEMETRY, NODE_OPTIONS } = process.env
 const env = { APP_VARIANT, CI, BROWSER, EXPO_UNSTABLE_HEADLESS, EXPO_NO_TELEMETRY, NODE_OPTIONS }
 const since = Date.now()
+// The rest of a server is the test's own (tests/fixtures/fake-metro.ts), if there's one.
+const rest = () => { try { return Number(readFileSync('metro-port', 'utf8')) } catch { return 0 } }
 createServer((request, response) => {
+  const { url, method, headers } = request
+  if (rest() && /^\\/(json|symbolicate|index\\.map)/.test(url)) {
+    const asked = ask({ host: '127.0.0.1', port: rest(), path: url, method, headers }, (answer) => answer.pipe(response))
+    asked.on('error', () => response.destroy())
+    return request.pipe(asked)
+  }
   if (request.url === '/status') {
     response.setHeader('X-React-Native-Project-Root', process.cwd())
     return response.end(Date.now() - since > 1000 ? 'packager-status:running' : 'starting')
@@ -26,6 +36,13 @@ createServer((request, response) => {
   if (request.url === '/started') return response.end(JSON.stringify({ args, env, tty: process.stdout.isTTY }))
   response.setHeader('content-type', 'text/html')
   response.end('<!doctype html><title>Expo</title><h1>On the web</h1>')
+}).on('upgrade', (request, socket) => {
+  const other = connect(rest(), '127.0.0.1')
+  const headers = Object.entries(request.headers).map(([name, value]) => name + ': ' + value)
+  other.write(['GET ' + request.url + ' HTTP/1.1', ...headers, '', ''].join('\\r\\n'))
+  other.on('error', () => socket.destroy())
+  socket.on('error', () => other.destroy())
+  socket.pipe(other).pipe(socket)
 }).listen(Number(args[args.indexOf('--port') + 1]), '127.0.0.1')
 `
 
