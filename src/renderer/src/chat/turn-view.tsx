@@ -1247,7 +1247,7 @@ function Permission({
 /**
  * Under a card, once a turn has asked a few times in Ask: Auto would stop the asking. Gui's
  * own words and button, beside nothing of the agent's, and only the user's click turns Auto
- * on (as the shield does); the card it's on is then answered as Auto would.
+ * on (as the Auto pill does); the card it's on is then answered as Auto would.
  */
 function AutoHint() {
   return (

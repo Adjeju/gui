@@ -150,9 +150,6 @@ export const Ruler: IconComponent = Lucide.Ruler
 export const Search = icon(SYMBOLS.Search, Lucide.Search)
 export const Settings = icon(SYMBOLS.Settings, Lucide.Settings)
 export const Shapes = icon(SYMBOLS.Shapes, Lucide.Shapes)
-export const Shield = icon(SYMBOLS.Shield, Lucide.Shield)
-/** Auto while it's on: requests approved without asking. */
-export const ShieldCheck = icon(SYMBOLS.ShieldCheck, Lucide.ShieldCheck)
 export const Smartphone = icon(SYMBOLS.Smartphone, Lucide.Smartphone)
 export const Square = icon(SYMBOLS.Square, Lucide.Square)
 export const SquareArrowOutDownLeft = icon(

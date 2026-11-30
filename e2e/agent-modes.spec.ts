@@ -202,7 +202,7 @@ async function autoModeIs(session: GuiSession, on: boolean) {
 async function modeIs(session: GuiSession, name: string) {
   const modeName = async () => (await session.chatSnapshot()).meta.modeName
   await waitFor(async () => (await modeName()) === name, `the mode to be ${name}`)
-  const badge = session.chat.getByText(name, { exact: true })
+  const badge = session.chat.locator('header').getByText(name, { exact: true })
   if ((await session.chatSnapshot()).meta.modeIsUsual) await expect(badge).toBeHidden()
   else await expect(badge).toBeVisible()
 }

@@ -59,8 +59,6 @@ export const SYMBOLS = {
   Search: 'magnifyingglass',
   Settings: 'gearshape',
   Shapes: 'square.on.circle',
-  Shield: 'shield',
-  ShieldCheck: 'checkmark.shield',
   Smartphone: 'iphone',
   Square: 'stop.fill',
   SquareArrowOutDownLeft: 'arrow.down.left.square',

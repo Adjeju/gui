@@ -364,6 +364,9 @@ test('Auto mode is on per project; off, it asks; on, it answers even outside edi
   // A fresh profile starts in Auto.
   expect(await autoApprove(chat)).toBe(true)
   await expect(autoChip(chat)).toHaveAttribute('aria-pressed', 'true')
+  await expect(autoChip(chat)).toHaveText('Auto')
+  await expect(autoChip(chat).locator('[data-auto-dot]')).toHaveCount(1)
+  await expect(autoChip(chat).locator('svg, .sf-symbol')).toHaveCount(0)
   await expect(autoChip(chat)).toHaveAccessibleDescription(/reads anywhere/)
   expect(await autoModeItem(session)).toEqual({ label: 'Auto Mode', checked: true })
 
@@ -371,7 +374,10 @@ test('Auto mode is on per project; off, it asks; on, it answers even outside edi
   await autoChip(chat).click()
   await autoModeIs(session, false)
   await expect(autoChip(chat)).toHaveAttribute('aria-pressed', 'false')
-  // One fixed name: only the pressed state (and the shield's fill) changes.
+  await expect(autoChip(chat)).toHaveText('Ask')
+  await expect(autoChip(chat).locator('[data-auto-dot]')).toHaveCount(0)
+  await expect(autoChip(chat).locator('svg, .sf-symbol')).toHaveCount(0)
+  // One fixed name: only the pressed state and visible Auto/Ask pill change.
   await expect(autoChip(chat)).toHaveAccessibleName('Auto mode')
   expect(await autoModeItem(session)).toEqual({ label: 'Auto Mode', checked: false })
 
@@ -399,6 +405,8 @@ test('Auto mode is on per project; off, it asks; on, it answers even outside edi
   await autoModeIs(session, true)
   expect(await autoModeItem(session)).toEqual({ label: 'Auto Mode', checked: true })
   await expect(autoChip(chat)).toHaveAttribute('aria-pressed', 'true')
+  await expect(autoChip(chat)).toHaveText('Auto')
+  await expect(autoChip(chat).locator('[data-auto-dot]')).toHaveCount(1)
   await session.shot('auto-mode-on')
   const second = await session.waitForTurn(1)
   expect(cardsIn(second.turn.items).map(shown)).toEqual([
@@ -482,7 +490,7 @@ test('after two requests answered by hand in Ask, the third card offers to turn 
   await elementShot(cardOf(third), testInfo, 'card-hint-dark')
   await chat.emulateMedia({ colorScheme: 'light' })
 
-  // Clicking it turns Auto on for the project, as the shield does: Gui answers the card it's
+  // Clicking it turns Auto on for the project, as the Auto pill does: Gui answers the card it's
   // on and the request after it, and the turn carries on.
   await hint.click()
   await autoModeIs(session, true)
