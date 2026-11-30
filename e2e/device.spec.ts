@@ -906,6 +906,33 @@ test.describe('an Expo project', () => {
     api.close()
   })
 
+  test('is a web project when its start command serves something else', async ({
+    launch,
+  }, testInfo) => {
+    const api = await fakeExpoGo(testInfo.outputPath('expo-go'))
+    const env = { GUI_E2E_DEVICE: '1', GUI_E2E_EXPO_VERSIONS: api.versions }
+    const session = await launch({ fixture: 'vite', open: 'recent', env })
+    const { chrome, fixture } = session
+    writeFakeExpo(fixture)
+    const book = `require('node:http').createServer((_request, response) => {
+      response.setHeader('content-type', 'text/html')
+      response.end('<!doctype html><h1>' + process.env.EXPO_UNSTABLE_HEADLESS + '</h1>')
+    }).listen(0, '127.0.0.1', function () { console.log('http://localhost:' + this.address().port) })`
+    writeFileSync(join(fixture.root, 'storybook.js'), book)
+    await chrome.evaluate((path) => window.gui.openRecent(path), fixture.root)
+    await expect(chrome.getByText(/Getting Expo Go… \d+%/)).toBeVisible({ timeout: 60_000 })
+    await chrome.evaluate(() => window.gui.setStartCommand({ command: 'node storybook.js' }))
+    await expect.poll(() => pageShown(session), { timeout: 30_000 }).toBe(true)
+    const { project, preview } = await session.state()
+    expect(project?.expo).toBeNull()
+    expect(preview).toMatchObject({ target: 'web', visible: true })
+    expect(await (await fetch(preview.url ?? '')).text()).toContain('undefined')
+    await installToolAgent(session)
+    const [viewport] = await ask(session, [{ context: 'The user is viewing the preview' }])
+    expect(said(viewport as ToolResult)).not.toContain('Expo')
+    api.close()
+  })
+
   test('without a connection says so, and tries again', async ({ launch }, testInfo) => {
     const api = await fakeExpoGo(testInfo.outputPath('expo-go'))
     api.up = false
