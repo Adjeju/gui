@@ -190,7 +190,7 @@ test('an Expo project runs on the iPhone, hot reloads and is reloaded', async ({
   const late: number[] = []
   for (let i = 0; i < 20; i++) {
     const { count } = last() as Heard
-    // As far apart as a person's: iOS drops a touch that comes as the one before it lifts.
+    // As far apart as a person's: some less than 30 ms apart don't arrive (measured; not why).
     await new Promise((resolve) => setTimeout(resolve, 150))
     const pressed = Date.now()
     await click(0.25)
