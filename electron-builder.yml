@@ -45,6 +45,14 @@ files:
   - "!**/node_modules/@openai/codex-*/**"
   # Amp's SDK dependency installs a CLI too; the adapter uses the user's PATH install.
   - "!**/node_modules/@ampcode/cli*/**"
+  # serve-sim, for the iPhone preview: only its native code and the framework that links are
+  # used (src/main/device/iphone-process.ts, which finds them by middleware.cjs). The rest is its
+  # own app and sources, code for the simulator that notarization may reject, and what only
+  # they depend on.
+  - "!**/node_modules/@expo/serve-sim/{Sources,src}"
+  - "!**/node_modules/@expo/serve-sim/dist/{capability-loader,capture,simax,simcam,simnet,simpb}"
+  - "!**/node_modules/@expo/serve-sim/dist/{middleware,serve-sim,state}.js"
+  - "!**/node_modules/{inspect-webkit,multitars,sonner,ws}/**"
 
 # The `gui` command (bin/gui), linked into /usr/local/bin by Gui → Install 'gui' Command.
 extraResources:
@@ -146,6 +154,9 @@ linux:
   synopsis: Design real interfaces with your own AI agents
   # The .deb's Maintainer; otherwise package.json's author. Its homepage is package.json's.
   maintainer: Gui <hello@usegui.com>
+  # It's for Macs only, but installs on any arm64.
+  files:
+    - "!**/node_modules/@expo/serve-sim/**"
   target:
     - target: AppImage
     - target: deb
