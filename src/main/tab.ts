@@ -121,9 +121,10 @@ import { Checkpoints } from './checkpoints'
 import { openExternal } from './desktop-open'
 import { DevServer } from './dev-server'
 import { type DeveloperToolsStatus, developerTools } from './developer-tools'
+import { openExpoApp } from './device/expo'
 import type { FramePort } from './device/frames'
 import { createDriver, deviceUnavailable } from './device/registry'
-import { type DeviceSession, showDevice } from './device/session'
+import { type DeviceSession, type OpenApp, openPage, showDevice } from './device/session'
 import { ExternalOpens, USER_GESTURES } from './external-opens'
 import { Guides } from './guides'
 import {
@@ -1071,7 +1072,7 @@ export class ProjectTab implements ChatPanelOwner {
       this.resources.terminals = terminals
 
       this.patch({ project, setup, devServer: devServer.state, drawer: closedDrawer(), branch })
-      this.showTarget(getPrefs().previewTargets[root] ?? 'web')
+      this.showSavedTarget()
       this.layout()
       track('project_opened', { framework: startFramework(project, choosing) })
 
@@ -2175,6 +2176,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.apps = apps
     devServer.setCwd(appRoot(project))
     this.patch({ project, setup })
+    this.showSavedTarget()
     void this.setUpAndStart()
   }
 
@@ -2454,7 +2456,12 @@ export class ProjectTab implements ChatPanelOwner {
     this.endLostSelecting()
     if (state.status === 'running' && state.url && !wasRunning) {
       track('preview_opened')
-      void this.loadPreview(state.url)
+      if (!this.inExpoGo) void this.loadPreview(state.url)
+      // Its web page is a build of its own, which nobody sees yet; an earlier one is stale.
+      else if (this.state.preview.url) {
+        this.preview.webContents.loadURL('about:blank').catch(() => undefined)
+        this.patchPreview({ url: null, error: null, visible: false })
+      }
     } else if (state.status === 'exited') {
       // It never came up, or it wasn't the app's own page on screen: no picture to take.
       this.patchPreview({ selecting: false, loading: false })
@@ -2555,12 +2562,23 @@ export class ProjectTab implements ChatPanelOwner {
     this.layout()
   }
 
+  /** What the project's preview was last chosen to be; until then, an Expo app is on an iPhone. */
+  private showSavedTarget() {
+    const { project, preview } = this.state
+    if (!project) return
+    const target = getPrefs().previewTargets[project.root] ?? (project.expo ? 'iphone' : 'web')
+    if (target !== preview.target) this.showTarget(target)
+  }
+
   private showTarget(target: PreviewTarget) {
     const { resources } = this
     const { device } = resources
     if (target === 'web' || !this.state.preview.devices.includes(target)) {
       resources.closeDevice()
       if (this.state.preview.target !== 'web') this.patchPreview(WEB_TARGET)
+      const url = runningUrl(this.state.devServer)
+      // With the app in Expo Go, its web page wasn't loaded.
+      if (url && this.state.project?.expo && !this.state.preview.url) void this.loadPreview(url)
       return
     }
     if (device?.kind === target && !device.over) return
@@ -2578,7 +2596,11 @@ export class ProjectTab implements ChatPanelOwner {
     const changed = (state: DeviceState, { id }: DeviceSession) => {
       if (!this.disposed) this.patchPreview({ device: state, deviceSession: id, still: null })
     }
-    showDevice(resources, target, createDriver(target), changed, track)
+    const open: OpenApp = (url, phone) => {
+      const { project } = this.state
+      return project?.expo ? openExpoApp(url, phone, project) : openPage(url, phone)
+    }
+    showDevice(resources, target, createDriver(target), changed, track, open)
   }
 
   /**
@@ -2612,6 +2634,17 @@ export class ProjectTab implements ChatPanelOwner {
   /** A phone is in the web page's place, or on its way there. */
   get showsPhone() {
     return this.state.preview.target !== 'web'
+  }
+
+  /** The app is an Expo one, and on a phone. */
+  private get inExpoGo() {
+    return this.showsPhone && this.state.project?.expo === true
+  }
+
+  /** The app is in sight, or (in Expo Go) the phone it would be on says why not. */
+  private get appShown() {
+    if (!this.inExpoGo) return this.state.preview.visible
+    return this.phoneShown || (this.resources.device?.over ?? false)
   }
 
   /** The phone's screen is on the canvas: it's running, and so is the app. */
@@ -3714,6 +3747,7 @@ export class ProjectTab implements ChatPanelOwner {
         : { width: 0, height: 0 }
       const { width, height } = size
       const simulator = running ? (phone.session?.identity ?? undefined) : undefined
+      const expo = this.inExpoGo ? ({ expo: true } as const) : {}
       return {
         name: phone.name,
         width,
@@ -3721,6 +3755,7 @@ export class ProjectTab implements ChatPanelOwner {
         fixed: true,
         phone: true,
         ...(simulator ? { simulator } : {}),
+        ...expo,
       }
     }
     // The user's own, while the agent's check shows another for a moment.
@@ -3918,7 +3953,8 @@ export class ProjectTab implements ChatPanelOwner {
         this.countStartFailure('command_missing')
         return devServer.fail(missing)
       }
-      await devServer.start(project.devCommand, project.custom?.url ?? null)
+      const expo = project.expo ? (project.custom ? 'own' : 'gui') : null
+      await devServer.start(project.devCommand, project.custom?.url ?? null, expo)
     } finally {
       if (this.settingUp === devServer) this.settingUp = null
     }
@@ -4104,6 +4140,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (devServer !== this.resources.devServer) return
       devServer.setCwd(appRoot(project))
       this.patch({ project, setup: this.nextSetup({ apps: null, env }) })
+      this.showSavedTarget()
     } finally {
       if (this.switchingApp === devServer) this.switchingApp = null
     }
@@ -4190,6 +4227,7 @@ export class ProjectTab implements ChatPanelOwner {
             })
           : setup,
     })
+    this.showSavedTarget()
     // The page's error was about the old server; the canvas follows the new one.
     if (this.state.preview.error) this.patchPreview({ error: null })
     if (project.devCommand || choosing) this.stopWatchingForApp()
@@ -4204,7 +4242,7 @@ export class ProjectTab implements ChatPanelOwner {
       const { devServer, setup, preview } = this.state
       if (setup?.apps || setup?.node || setup?.dependencies === 'failed') return
       if (devServer.status === 'exited' || preview.error) return
-      if (devServer.status === 'running' && preview.visible) return
+      if (devServer.status === 'running' && this.appShown) return
       if (devServer.status === 'idle' && !this.settingUp && !this.retrying) return
       await new Promise((resolve) => setTimeout(resolve, 300))
     }
@@ -4213,13 +4251,16 @@ export class ProjectTab implements ChatPanelOwner {
   /** How getting the app going went, for the agent: the headline, the state, the output. */
   private startOutcome() {
     const { devServer, preview } = this.state
+    const { device } = preview
     const headline =
       startupFailure(this.state) ??
-      (devServer.status === 'running' && preview.visible
-        ? `The app is running at ${devServer.url}, and the preview shows it.`
-        : devServer.status === 'starting' || devServer.status === 'running'
-          ? 'Still starting. Check again in a moment with dev_server_logs.'
-          : "The app isn't running.")
+      (devServer.status === 'running' && 'message' in device
+        ? `The app is running at ${devServer.url}, but not on the phone. ${device.message}`
+        : devServer.status === 'running' && this.appShown
+          ? `The app is running at ${devServer.url}, and the preview shows it.`
+          : devServer.status === 'starting' || devServer.status === 'running'
+            ? 'Still starting. Check again in a moment with dev_server_logs.'
+            : "The app isn't running.")
     const output = logTail(this.getLogs(), AGENT_LOG_LINES)
     return [headline, describeServer(this.state), `Latest output:\n${output || '(none)'}`].join(
       '\n\n',

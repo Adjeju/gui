@@ -118,6 +118,7 @@ const WORKSPACE_FLAG = /^(?:--filter|-F|-r|--recursive|--workspaces?|-ws|-w)(?:=
 
 export interface PackageJson {
   name?: string
+  version?: unknown
   packageManager?: string
   scripts?: Record<string, string>
   dependencies?: Record<string, string>

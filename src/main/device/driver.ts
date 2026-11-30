@@ -19,6 +19,8 @@ export interface PhoneApp {
   id: string
   version: string
   path: string
+  /** For the user, when the phone won't install it */
+  refused: string
 }
 
 /** What a driver tells its session, from `start` until `dispose`. */

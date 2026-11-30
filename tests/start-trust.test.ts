@@ -36,6 +36,7 @@ const info = (root: string, patch: Partial<ProjectInfo> = {}): ProjectInfo => ({
   appDir: null,
   custom: null,
   productionScript: null,
+  expo: false,
   ...patch,
 })
 

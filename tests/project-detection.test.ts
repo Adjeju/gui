@@ -176,6 +176,69 @@ describe('detecting a project', () => {
     expect(info.devCommand).toBe('npm run dev:web')
   })
 
+  test('an Expo app runs its own server, whatever its scripts say', async () => {
+    const expo = (more: object) => ({ name: 'mobile', dependencies: { expo: '~58.1.0' }, ...more })
+    const detect = async (files: Record<string, unknown>, app: string | null = null) =>
+      (await detectProject(project(files), app)).project
+    const plain = expo({ main: 'expo-router/entry', scripts: { start: 'expo start --ios' } })
+    const command = 'npx expo start --localhost'
+    expect(await detect({ 'package.json': plain })).toMatchObject({
+      devCommand: command,
+      devScript: command,
+      expo: true,
+    })
+    const runs = async (lockfile: string) =>
+      (await detect({ 'package.json': plain, [lockfile]: '' })).devCommand
+    expect(await runs('bun.lock')).toBe('bunx expo start --localhost')
+    expect(await runs('pnpm-lock.yaml')).toBe('pnpm exec expo start --localhost')
+    expect(await runs('yarn.lock')).toBe('yarn expo start --localhost')
+    for (const [app, is] of [
+      [expo({ main: 'expo-router/entry' }), true],
+      [expo({ main: 'node_modules/expo/AppEntry.js', scripts: { web: 'vite' } }), true],
+      [expo({ scripts: { dev: 'dotenv -- npx expo start', web: 'expo start --web' } }), true],
+      [expo({ scripts: { start: 'sh go.sh', ios: 'expo run:ios' } }), true],
+      [expo({ scripts: { start: 'react-native start' } }), true],
+      [expo({ scripts: { 'dev:web': 'vite', start: 'expo start' } }), true],
+      // Only uses Expo's packages: a library, a web app, a monorepo's root.
+      [expo({ main: 'index.js', scripts: { dev: 'tsup --watch' } }), false],
+      [expo({ scripts: { dev: 'next dev', native: 'expo start' } }), false],
+      [expo({ scripts: { dev: 'turbo dev', mobile: 'expo start' } }), false],
+      [{ devDependencies: { expo: '58' }, scripts: { start: 'expo start' } }, false],
+      [{ dependencies: { 'expo-server-sdk': '3' }, scripts: { start: 'node .' } }, false],
+    ] as const)
+      expect([app, (await detect({ 'package.json': app })).expo]).toEqual([app, is])
+  })
+
+  test('a monorepo’s Expo app is offered beside its web app, and runs in its folder', async () => {
+    const root = project({
+      'package.json': {
+        packageManager: 'pnpm@9.0.0',
+        workspaces: ['apps/*'],
+        devDependencies: { turbo: '2' },
+      },
+      'turbo.json': { tasks: { dev: {}, start: {} } },
+      'apps/web/package.json': {
+        name: 'web',
+        scripts: { dev: 'next dev' },
+        dependencies: { next: '16' },
+      },
+      'apps/mobile/package.json': {
+        name: 'mobile',
+        main: 'expo-router/entry',
+        scripts: { start: 'expo start' },
+        dependencies: { expo: '58' },
+      },
+    })
+    expect((await detectProject(root)).choosing).toBe(true)
+    const mobile = (await detectProject(root, 'apps/mobile')).project
+    expect(mobile).toMatchObject({
+      devCommand: 'pnpm exec expo start --localhost',
+      appDir: 'apps/mobile',
+      expo: true,
+    })
+    expect((await detectProject(root, 'apps/web')).project.expo).toBe(false)
+  })
+
   test('a Turborepo app runs through turbo, so its dependsOn builds run first', async () => {
     const files = {
       'package.json': {
@@ -254,6 +317,7 @@ describe('the framework usage data names', () => {
     appDir: null,
     custom: null,
     productionScript: null,
+    expo: false,
   })
 
   test('the dev server command its start script runs', () => {

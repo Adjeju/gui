@@ -64,6 +64,8 @@ class FakeXcode {
   /** Runs as a device is being made */
   creating = async () => {}
   readonly ran: string[] = []
+  /** Commands' answers, by a word in them */
+  answers: Record<string, string> = {}
 
   constructor(readonly home: string) {}
 
@@ -89,6 +91,8 @@ class FakeXcode {
     const command = [file, ...args].join(' ')
     this.ran.push(command)
     for (const [word, error] of Object.entries(this.fail)) if (command.includes(word)) throw error
+    for (const [word, answer] of Object.entries(this.answers))
+      if (command.includes(word)) return `${answer}\n`
     if (command.includes('xcode-select')) {
       if (!this.folder) throw new RunError(2, 'unable to get active developer directory')
       return `${this.folder}\n`
@@ -823,6 +827,37 @@ describe('the iPhone driver', () => {
     stop()
     expect(xcode.ran.filter((each) => each.includes('openurl'))).toHaveLength(2)
   })
+
+  test('an app is installed when the phone has no such version, and launched afresh', async () => {
+    const one = phone()
+    await one.up()
+    const stop = stream(one.frame)
+    const folder = join(home, 'installed')
+    await mkdir(folder)
+    await writeFile(join(folder, 'Expo Go'), '')
+    const app = { id: 'go', version: '58.0.7', path: '/new.app', refused: 'Update it.' }
+    const commands = () =>
+      xcode.ran.splice(0).flatMap((each) => each.match(/simctl ((?:install|launch) .*)/)?.[1] ?? [])
+    xcode.fail = { get_app_container: new RunError(2, 'No such app') }
+    xcode.ran.splice(0)
+    await one.driver.launch(app, ['--initialUrl', 'exp://127.0.0.1:8081'])
+    const launched =
+      'launch --terminate-running-process udid-1 go --initialUrl exp://127.0.0.1:8081'
+    expect(commands()).toEqual(['install udid-1 /new.app', launched])
+    xcode.fail = {}
+    xcode.answers = { get_app_container: folder, VersionString: '58.0.6', Identifier: 'go' }
+    xcode.answers.CFBundleExecutable = 'Expo Go'
+    await one.driver.launch(app, [])
+    expect(commands()[0]).toBe('install udid-1 /new.app')
+    xcode.answers.VersionString = '58.0.7'
+    await one.driver.launch(app, [])
+    expect(commands()).toEqual(['launch --terminate-running-process udid-1 go'])
+    // What it won't install is given up, in the app's own words.
+    xcode.fail = { 'simctl install': new RunError(1, 'incompatible') }
+    xcode.answers.VersionString = '1'
+    await expect(one.driver.launch(app, [])).rejects.toThrow('Update it.')
+    stop()
+  }, 15_000)
 
   test('a simulator’s Safari starts by itself once, before its first page', async () => {
     const asked = () => xcode.ran.flatMap((each) => each.match(/launch|openurl/)?.[0] ?? [])

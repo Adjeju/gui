@@ -36,11 +36,11 @@ try {
   assert.equal(getPrefs().rulers, true)
   assert.deepEqual(heard, [true])
   assert.equal(existsSync(file), false)
-  // A project's preview target is kept by its root; the web page, the default, isn't.
+  // A project's preview target is kept by its root.
   savePreviewTarget('/a', 'iphone')
   savePreviewTarget('/b', 'android')
   savePreviewTarget('/b', 'web')
-  assert.deepEqual(getPrefs().previewTargets, { '/a': 'iphone' })
+  assert.deepEqual(getPrefs().previewTargets, { '/a': 'iphone', '/b': 'web' })
   // Changes made together reach the file together.
   setPrefs({ chatSidebar: true })
   setPrefs({ chatSidebarSide: 'right' })

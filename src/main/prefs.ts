@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 import { readFileSync, renameSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { app } from 'electron'
-import { type DeviceKind, isDeviceKind, type PreviewTarget } from '../shared/device'
+import { isPreviewTarget, type PreviewTarget } from '../shared/device'
 import { DRAWER_HEIGHT } from '../shared/layout'
 import { currentModelValue, parseRecents, withRecent } from '../shared/recent-models'
 import {
@@ -66,8 +66,8 @@ export interface Prefs {
   rulers: boolean
   /** Each project's ruler guides, by project root; kept here, never in the project */
   guides: Record<string, RulerGuide[]>
-  /** Projects whose preview is a phone, by project root; any other shows its web page */
-  previewTargets: Record<string, DeviceKind>
+  /** What each project's preview was last chosen to be, by project root */
+  previewTargets: Record<string, PreviewTarget>
   /** Agents outside Gui may use its tools (outside-agents.ts); off until the user turns it on */
   outsideAgents: boolean
   /** Where the last new canvas went, where New Canvas's sheet starts; null for Gui's own data */
@@ -183,7 +183,8 @@ function guides(value: unknown): Prefs['guides'] {
 function previewTargets(value: unknown): Prefs['previewTargets'] {
   return Object.fromEntries(
     Object.entries(stringRecord(value)).filter(
-      (entry): entry is [string, DeviceKind] => isAbsolute(entry[0]) && isDeviceKind(entry[1]),
+      (entry): entry is [string, PreviewTarget] =>
+        isAbsolute(entry[0]) && isPreviewTarget(entry[1]),
     ),
   )
 }
@@ -349,6 +350,5 @@ export function recordRecentModel(entry: RecentModel) {
 }
 
 export function savePreviewTarget(root: string, target: PreviewTarget) {
-  const { [root]: _old, ...others } = getPrefs().previewTargets
-  setPrefs({ previewTargets: target === 'web' ? others : { ...others, [root]: target } })
+  setPrefs({ previewTargets: { ...getPrefs().previewTargets, [root]: target } })
 }

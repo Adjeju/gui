@@ -426,8 +426,9 @@ function PhoneCard({ kind, device }: { kind: DeviceKind; device: DeviceState }) 
   const name = DEVICE_NAMES[kind]
   if (device.status === 'running') return null
   if (device.status !== 'needs_setup' && device.status !== 'failed') {
-    const starting = device.status === 'starting' ? device.name : null
-    return <SetupCard icon="loading" heading={`Starting ${starting ?? name}…`} role="status" />
+    const starting = device.status === 'starting' ? device : null
+    const heading = starting?.doing ?? `Starting ${starting?.name ?? name}…`
+    return <SetupCard icon="loading" heading={heading} role="status" />
   }
   const failed = device.status === 'failed'
   return (
