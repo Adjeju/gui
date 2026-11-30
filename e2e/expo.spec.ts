@@ -80,7 +80,7 @@ export default function App() {
     <View style={{ flex: 1 }}>
       <Pressable
         style={{ height: '45%', backgroundColor: '#cde', justifyContent: 'flex-end' }}
-        onPress={() => setCount(count + 1)}>
+        onPress={() => setCount((now) => now + 1)}>
         <Text style={{ fontSize: 40 }}>${word} {count}</Text>
       </Pressable>
       <TextInput
@@ -175,9 +175,23 @@ test('an Expo project runs on the iPhone, hot reloads and is reloaded', async ({
       { ...SLOW, intervals: [1500] },
     )
     .toBeGreaterThan(0)
+  // Every tap so far is in before they're timed and counted.
+  let settled = -1
+  await expect
+    .poll(
+      () => {
+        const same = settled === last()?.count
+        settled = last()?.count ?? 0
+        return same
+      },
+      { intervals: [2000] },
+    )
+    .toBe(true)
   const late: number[] = []
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 20; i++) {
     const { count } = last() as Heard
+    // As far apart as a person's: iOS drops a touch that comes as the one before it lifts.
+    await new Promise((resolve) => setTimeout(resolve, 150))
     const pressed = Date.now()
     await click(0.25)
     await expect.poll(() => last()?.count, { intervals: [10] }).toBe(count + 1)
@@ -264,7 +278,7 @@ test('an Expo project runs on the iPhone, hot reloads and is reloaded', async ({
   console.log(`[e2e] opened again, its first screen after ${since()}`)
   expect(statSync(join(copies, copy)).birthtimeMs).toBe(made)
 
-  // Its web page, which this project can't show (no react-dom), is the user's to choose.
+  // The web page is the user's to choose: without web support, whatever the server answers.
   await chrome.evaluate(() => window.gui.setPreviewTarget('web'))
   await expect
     .poll(async () => {
