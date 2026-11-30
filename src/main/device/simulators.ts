@@ -66,6 +66,8 @@ interface Listing {
 /** The simulator a session has to itself until it's released. */
 export interface Claim {
   udid: string
+  /** The simulator's name in Xcode: "Gui iPhone" */
+  name: string
   /** The iPhone it is: "iPhone 18 Pro" */
   model: string
   /** Device pixels per point */
@@ -323,6 +325,7 @@ export class Simulators {
       const scale = type ? await this.scaleOf(type) : 3
       return {
         udid,
+        name: device.name,
         model: type?.name ?? device.name,
         scale,
         isNew: !existsSync(openedFile),

@@ -74,6 +74,10 @@ export class FakeDevice implements DeviceDriver {
     this.frame()
   }
 
+  identity() {
+    return this.on && !this.disposed ? { name: 'Fake iPhone', udid: 'FAKE-UDID' } : null
+  }
+
   async dispose() {
     this.disposed = true
     if (this.timer) clearInterval(this.timer)

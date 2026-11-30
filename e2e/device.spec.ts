@@ -681,3 +681,43 @@ test('an area dragged in design mode goes to the chat, and the phone gets none o
     })
     .toMatch(/^data:image/)
 })
+
+test('the agent can switch the preview between web and iPhone with preview_device', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', env: { GUI_E2E_DEVICE: '1' } })
+  const { app, chrome } = session
+  await session.waitForPreview()
+  await installToolAgent(session)
+  const file = join(session.fixture.base, 'agent-phone.png')
+
+  const [before, toPhone, shot, toWeb] = await ask(session, [
+    { name: 'preview_device' },
+    { name: 'preview_device', args: { target: 'iphone' } },
+    { name: 'preview_screenshot', save: file },
+    { name: 'preview_device', args: { target: 'web' } },
+  ])
+
+  expect(before.isError).not.toBe(true)
+  expect(said(before)).toContain('web page')
+
+  expect(toPhone.isError).not.toBe(true)
+  expect(said(toPhone)).toContain('Fake iPhone')
+  expect(said(toPhone)).toContain('FAKE-UDID')
+  expect(said(toPhone)).toContain('390×844 points')
+
+  expect(shot.isError).not.toBe(true)
+  expect(said(shot)).toContain('780×1688 image')
+  expect(pngSize(file)).toEqual({ width: 780, height: 1688 })
+
+  expect(toWeb.isError).not.toBe(true)
+  expect(said(toWeb)).toContain('Switched the preview back to the web page.')
+  await expect.poll(() => pageShown(session)).toBe(true)
+  await expect(phoneScreen(chrome)).toHaveCount(0)
+  expect((await app.evaluate(phone))?.disposed).toBe(true)
+  expect((await session.state()).preview).toMatchObject({
+    target: 'web',
+    device: { status: 'off' },
+    deviceSession: null,
+  })
+})

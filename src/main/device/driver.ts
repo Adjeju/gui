@@ -7,6 +7,12 @@ import type {
   RunningDevice,
 } from '../../shared/device'
 
+/** The simulator or emulator backing a running driver, when one exists. */
+export interface DeviceIdentity {
+  name: string
+  udid: string
+}
+
 /** What a driver tells its session, from `start` until `dispose`. */
 export interface DeviceEvents {
   frame(frame: DeviceFrame): void
@@ -41,6 +47,8 @@ export interface DeviceDriver {
   screenshot(): Promise<Uint8Array>
   /** Sends a whole picture soon (a JPEG, or an H.264 key frame): someone started watching. */
   refresh(): void
+  /** The simulator's name and UDID once claimed, or null. */
+  identity?(): DeviceIdentity | null
   /**
    * Ends everything it started; settles once that has exited. May be called at any time. At
    * quit nothing waits for it: kill helpers at once, before anything it awaits.

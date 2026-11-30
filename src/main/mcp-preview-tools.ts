@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { MAX_NARRATED_RECORDING_MS, MAX_RECORDING_FRAMES } from '../shared/bounded'
 import { shotPoint } from '../shared/coords'
+import { DEVICE_KINDS } from '../shared/device'
 import { failure, type ToolServer, text, untrusted } from './mcp-results'
 import { PREVIEW_KEYS } from './preview-interactions'
 import { motionTool } from './preview-motion-format'
@@ -35,6 +36,7 @@ export const PREVIEW_TOOL_TITLES = {
   preview_open_website: 'Open a website in the preview',
   preview_back: 'Go back in the preview',
   preview_reload: 'Reload the preview',
+  preview_device: 'Switch the preview device',
   dev_server_logs: 'Check the dev server',
   dev_server_restart: 'Restart the dev server',
   set_start_command: 'Change how Gui starts the app',
@@ -55,6 +57,7 @@ const PROJECT_ONLY: ReadonlySet<PreviewTool> = new Set<PreviewTool>([
   'preview_guides',
   'preview_open_website',
   'preview_back',
+  'preview_device',
   'dev_server_logs',
   'dev_server_restart',
   'set_start_command',
@@ -724,6 +727,31 @@ export function registerPreviewTools(
   )
 
   if (project) {
+    server.registerTool(
+      'preview_device',
+      {
+        title: T.preview_device,
+        description:
+          "Switch the preview between the web page (`web`) and an iPhone simulator (`iphone`), waiting for the simulator to boot, or call with no `target` to check the current preview device and read the active simulator's name and UDID. When the iPhone simulator is running, you can install and launch a native iOS app on its UDID with `xcrun simctl` and Gui will stream its screen.",
+        inputSchema: {
+          target: z
+            .enum(['web', ...DEVICE_KINDS] as const)
+            .optional()
+            .describe(
+              "Device to switch to ('web' or 'iphone'); omit to report the current preview device and simulator UDID",
+            ),
+        },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      },
+      async ({ target }) => {
+        try {
+          return text(await tools.device(target))
+        } catch (error) {
+          return failure(error)
+        }
+      },
+    )
+
     server.registerTool(
       'dev_server_logs',
       {

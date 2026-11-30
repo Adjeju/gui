@@ -71,6 +71,7 @@ export const OUTSIDE_TOOL_NAMES = [
   'preview_navigate',
   'preview_back',
   'preview_reload',
+  'preview_device',
   'dev_server_logs',
   'recording_frames',
   'recording_timeline',

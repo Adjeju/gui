@@ -326,6 +326,77 @@ describe('device session', () => {
     expect(logged).toHaveBeenCalledTimes(1)
     logged.mockRestore()
   })
+
+  test('identity is exposed only while live and started', async () => {
+    const driver = fake()
+    expect(driver.identity()).toBeNull()
+    const { session } = show(opening(), driver)
+    await running(session)
+    expect(session.identity).toEqual({ name: 'Fake iPhone', udid: 'FAKE-UDID' })
+    await session.dispose()
+    expect(driver.identity()).toBeNull()
+    expect(session.identity).toBeNull()
+  })
+
+  test('whenReady resolves for running, failed, needs_setup, disposed, and aborted signal', async () => {
+    // Becomes running, then already-running resolves immediately.
+    const driver = fake()
+    let finishCheck!: () => void
+    driver.check = () =>
+      new Promise((resolve) => {
+        finishCheck = () => resolve({ status: 'off' })
+      })
+    const { session } = show(opening(), driver)
+    const waiting = session.whenReady()
+    await until(() => finishCheck !== undefined)
+    finishCheck()
+    expect((await waiting).status).toBe('running')
+    expect((await session.whenReady()).status).toBe('running')
+
+    // Failed during start.
+    const failed = show(opening(), fake('start')).session
+    expect(await failed.whenReady()).toMatchObject({ status: 'failed', reason: 'boot_failed' })
+    expect(await failed.whenReady()).toMatchObject({ status: 'failed', reason: 'boot_failed' })
+
+    // Needs setup during check.
+    const setup = show(opening(), fake('check')).session
+    expect(await setup.whenReady()).toMatchObject({ status: 'needs_setup', reason: 'no_runtime' })
+
+    // Disposed mid-boot.
+    const slow = fake()
+    slow.check = () => new Promise(() => {})
+    const disposed = show(opening(), slow).session
+    const waitingDisposed = disposed.whenReady()
+    await disposed.dispose()
+    expect(await waitingDisposed).toEqual({
+      status: 'failed',
+      reason: 'other',
+      message: 'The phone was closed.',
+    })
+    expect(await disposed.whenReady()).toEqual({
+      status: 'failed',
+      reason: 'other',
+      message: 'The phone was closed.',
+    })
+
+    // Aborted signal mid-boot and already-aborted signal.
+    const stalled = fake()
+    stalled.check = () => new Promise(() => {})
+    const aborted = show(opening(), stalled).session
+    const controller = new AbortController()
+    const waitingAborted = aborted.whenReady(controller.signal)
+    controller.abort()
+    expect(await waitingAborted).toEqual({
+      status: 'failed',
+      reason: 'other',
+      message: 'The phone was closed.',
+    })
+    expect(await aborted.whenReady(controller.signal)).toEqual({
+      status: 'failed',
+      reason: 'other',
+      message: 'The phone was closed.',
+    })
+  })
 })
 
 describe('frames to a renderer', () => {

@@ -211,7 +211,7 @@ describe('what an iPhone needs', () => {
 describe('Gui’s simulators', () => {
   test('one is made: the newest main iPhone on the newest iOS, its keyboard changing nothing', async () => {
     const claim = await simulators().claim()
-    expect(claim).toMatchObject({ model: 'iPhone 18 Pro', scale: 3 })
+    expect(claim).toMatchObject({ name: PREFIX, model: 'iPhone 18 Pro', scale: 3 })
     expect(xcode.ran).toContain(`/usr/bin/xcrun simctl create Gui iPhone ${PRO} ${IOS}`)
     expect(await keyboard(PREFIX)).toContain('<key>KeyboardAutocorrection</key><false/>')
   })
@@ -593,6 +593,10 @@ describe('the iPhone driver', () => {
     expect(await checking).toEqual({ status: 'off' })
     await one.up()
     expect(one.events.filter((each) => each === 'helper')).toHaveLength(1)
+    expect(one.driver.identity()).toEqual({
+      name: PREFIX,
+      udid: xcode.named(PREFIX)?.udid ?? '',
+    })
 
     forgetLoaded()
     expect(await phone({ helper: () => null }).driver.check()).toMatchObject({

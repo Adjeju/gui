@@ -6,6 +6,7 @@ import {
   pageRectFromViewport,
   viewportRectFrom,
 } from '../shared/coords'
+import type { PreviewTarget } from '../shared/device'
 import type { ElementContext, Rect, RulerGuide, StartCommandInput } from '../shared/types'
 import {
   base64Bytes,
@@ -204,6 +205,8 @@ export interface PreviewToolsDeps extends Omit<PageDeps, 'kind'> {
   website: WebsiteHost
   /** The phone in the web page's place; null while the preview is the page's. Absent: never one. */
   phone?: () => ShownPhone | null
+  /** preview_device: switches between web and a phone, or reports the current target and simulator. */
+  device?: (target?: PreviewTarget) => Promise<string>
   guides: GuidesHost
 }
 
@@ -893,6 +896,15 @@ export class PreviewTools extends PageTools {
   phone(): PhoneTools | null {
     this.assertLive()
     return this.deps.phone?.() ? this.phoneTools : null
+  }
+
+  /** preview_device: switches between web and a phone, or reports the current device and simulator. */
+  async device(target?: PreviewTarget): Promise<string> {
+    this.assertLive()
+    if (!this.deps.device) throw new Error('Switching preview devices is not available here.')
+    const outcome = await this.deps.device(target)
+    this.assertLive()
+    return outcome
   }
 
   /** With a phone in its place, the page is out of sight: nothing acts on it or reads it. */

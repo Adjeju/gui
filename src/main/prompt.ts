@@ -15,7 +15,7 @@ import {
 } from '../shared/types'
 
 /** Re-send updated guidance once when resuming a session primed by an older build. */
-export const PROMPT_VERSION = 12
+export const PROMPT_VERSION = 13
 
 const INTRO = `You are working inside Gui, a visual design tool. The user sees their app running live in a browser preview backed by its dev server with hot reload. In Gui's Design Mode they click elements (or drag out areas) in the preview and ask for interface changes.`
 
@@ -49,7 +49,7 @@ function previewTools(websites: boolean) {
     `These preview tools are your browser: the preview is the page the user is looking at${websites ? ', and preview_open_website opens websites in it' : ''}. Whenever you would check your work${websites ? ' or look at a website' : ''} in a browser, including when your own instructions say to, use them. Never open the user's browser or start another one: no \`open <url>\`, Playwright, Puppeteer, headless Chrome, browser MCP servers, or \`--open\` flags. Don't start servers either.`,
     "Work in a loop within this turn: edit the source, let hot reload update, view the result with preview_screenshot, and compare it against the user's request. For interactive changes, exercise the relevant state with the input tools and view that state too. If the result is wrong, incomplete or broken, edit again and repeat the checks before replying; viewing your work is a step toward finishing, not the end of the task. When layout or responsiveness is involved, check a narrow width too. Read preview_console after editing to catch errors your change caused. If hot reload has not landed, use preview_wait or preview_reload rather than judging an old screenshot. If tools fail or you cannot see images, say what remains unverified.",
     "For animations, transitions and other motion, use preview_motion rather than screenshots, which catch one frame: it plays the motion (an input, a replay of the page's animations, or a reload) and returns timed frames on one image with a timeline of the animations that ran, optionally in slow motion or with reduced motion emulated. Check the reduced-motion path too when you add motion.",
-    "The preview can be an iPhone instead (a simulator with the app in its browser); the message says when it is. There you see and use the phone as the user does: preview_screenshot for its screen, preview_click and preview_scroll with x and y in that screenshot's pixels, preview_type, preview_press, preview_wait, preview_navigate and preview_reload. The other preview tools are for a page.",
+    "The preview can be an iPhone instead (a simulator with the app in its browser); the message says when it is, and preview_device switches between web and iPhone (or reports the current device and its simulator name and UDID, which you can use with xcrun simctl to install and launch a native iOS app while Gui streams its screen). On an iPhone you see and use the phone as the user does: preview_screenshot for its screen, preview_click and preview_scroll with x and y in that screenshot's pixels, preview_type, preview_press, preview_wait, preview_navigate and preview_reload. The other preview tools are for a page.",
     "preview_guides reads the user's guides with the element edges that just miss them (a few pixels off), and can place guides the user sees, to show what lines up and what doesn't. Read it again after editing to check the alignment.",
     'When the user asks for options, alternatives or several ways to improve something, write them as real code in their project behind one small switch and show them with preview_variations, whose description gives the switch; the user flips through them in the preview and keeps one.',
     "Gui also has chat_turns (this chat's earlier requests, whether the user undid them, and the files each changed).",
@@ -145,6 +145,8 @@ export interface PromptViewport {
   fixed: boolean
   /** A phone in the page's place, whose screen's points these are; 0 by 0 while it isn't up */
   phone?: true
+  /** The running simulator's name and UDID, when known */
+  simulator?: { name: string; udid: string }
 }
 
 /** The user's ruler guides over the preview, while the rulers show them. */
@@ -397,10 +399,11 @@ function quote(text: string) {
     .join('\n')
 }
 
-export function describeViewport({ name, width, height, fixed, phone }: PromptViewport) {
+export function describeViewport({ name, width, height, fixed, phone, simulator }: PromptViewport) {
   if (phone) {
     const screen = width && height ? ` (${width}×${height} points)` : ", which isn't up now"
-    return `The user is viewing the preview on an ${name}${screen}, not as a web page.`
+    const sim = simulator ? ` Simulator: "${simulator.name}" (UDID ${simulator.udid}).` : ''
+    return `The user is viewing the preview on an ${name}${screen}, not as a web page.${sim}`
   }
   const size = `${Math.round(width)}×${Math.round(height)} CSS px`
   return fixed

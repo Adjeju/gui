@@ -19,7 +19,14 @@ export interface ShownPhone {
   session:
     | ({ id: string } & Pick<
         DeviceSession,
-        'state' | 'input' | 'settled' | 'untypeable' | 'screenshot' | 'setUrl' | 'reopen'
+        | 'state'
+        | 'identity'
+        | 'input'
+        | 'settled'
+        | 'untypeable'
+        | 'screenshot'
+        | 'setUrl'
+        | 'reopen'
       >)
     | null
   /** Its screen is drawn: the phone and the app are both up */

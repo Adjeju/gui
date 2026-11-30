@@ -9,7 +9,7 @@ import {
 } from '../../shared/device'
 import type { track } from '../analytics'
 import type { ProjectResources } from '../project-resources'
-import { type DeviceDriver, DeviceError, type DeviceEvents } from './driver'
+import { type DeviceDriver, DeviceError, type DeviceEvents, type DeviceIdentity } from './driver'
 import { FramePipe, type FramePort } from './frames'
 import { deviceUrl } from './url'
 
@@ -31,6 +31,7 @@ export class DeviceSession {
   private url: string | null = null
   private opened: string | null = null
   private opening = false
+  private readonly readyWaiters = new Set<(state: DeviceState) => void>()
 
   /** `live`: the opening it belongs to still has it. `changed` is told of every state, `track` of usage. */
   constructor(
@@ -48,6 +49,30 @@ export class DeviceSession {
   /** It failed, needs setting up or was disposed: nothing of it runs. */
   get over() {
     return this.ended !== null
+  }
+
+  /** The backing simulator's name and UDID while this session is live, or null. */
+  get identity(): DeviceIdentity | null {
+    return this.going ? (this.driver.identity?.() ?? null) : null
+  }
+
+  /** Waits until the phone is running, fails, needs setup, is disposed, or `signal` aborts. */
+  whenReady(signal?: AbortSignal): Promise<DeviceState> {
+    const { status } = this.current
+    if (status === 'failed' || status === 'needs_setup') return Promise.resolve(this.current)
+    if (this.over || !this.going) return Promise.resolve(CLOSED_STATE)
+    if (status === 'running') return Promise.resolve(this.current)
+    if (signal?.aborted) return Promise.resolve(CLOSED_STATE)
+    return new Promise<DeviceState>((resolve) => {
+      const finish = (state: DeviceState) => {
+        this.readyWaiters.delete(finish)
+        signal?.removeEventListener('abort', onAbort)
+        resolve(state)
+      }
+      const onAbort = () => finish(CLOSED_STATE)
+      this.readyWaiters.add(finish)
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
   }
 
   async start() {
@@ -140,6 +165,7 @@ export class DeviceSession {
     this.ended = this.driver
       .dispose()
       .catch((error: unknown) => console.error('[gui] device teardown failed', error))
+    this.resolveWaiters(CLOSED_STATE)
     return this.ended
   }
 
@@ -203,6 +229,15 @@ export class DeviceSession {
     this.count(state)
     this.current = state
     this.changed(state)
+    if (state.status === 'running' || state.status === 'failed' || state.status === 'needs_setup') {
+      this.resolveWaiters(state)
+    }
+  }
+
+  private resolveWaiters(state: DeviceState) {
+    const waiters = [...this.readyWaiters]
+    this.readyWaiters.clear()
+    for (const done of waiters) done(state)
   }
 
   /** Counts it coming up, and how it failed. */
@@ -213,6 +248,12 @@ export class DeviceSession {
       this.track('phone_preview_failed', { kind, reason: state.reason })
     }
   }
+}
+
+const CLOSED_STATE: DeviceProblem = {
+  status: 'failed',
+  reason: 'other',
+  message: 'The phone was closed.',
 }
 
 function problem(

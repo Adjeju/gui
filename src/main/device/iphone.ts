@@ -236,6 +236,10 @@ export class IPhone implements DeviceDriver {
     if (!this.disposed) this.helper?.send({ do: 'refresh' })
   }
 
+  identity() {
+    return this.claim ? { name: this.claim.name, udid: this.claim.udid } : null
+  }
+
   dispose(): Promise<void> {
     if (this.disposed) return this.disposed
     const { helper, keeper, timer } = this

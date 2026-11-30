@@ -108,11 +108,14 @@ test('a canvas lists its own tools and none that need a dev server, rulers or we
     'set_start_command',
     'preview_open_website',
     'preview_back',
+    'preview_device',
     'preview_guides',
     'preview_variations',
   ]) {
     expect(canvas.map((tool) => tool.name)).not.toContain(name)
   }
+  expect(project.map((tool) => tool.name)).toContain('preview_device')
+  expect(ASK_FIRST_TOOLS.has('preview_device')).toBe(false)
   expect(canvas.map((tool) => tool.name)).toContain('canvas_list_frames')
   expect(canvas.map((tool) => tool.name)).toContain('preview_navigate')
   expect(canvas.map((tool) => tool.name)).toContain('preview_wait')

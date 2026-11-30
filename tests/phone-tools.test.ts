@@ -51,6 +51,7 @@ function phone() {
     get state() {
       return state
     },
+    identity: { name: 'Gui iPhone', udid: 'SIM-UDID' },
     input: (input: DeviceInput) => void inputs.push(input),
     settled: () => settles.shift()?.() ?? Promise.resolve(),
     untypeable: () => on.without,
@@ -224,6 +225,7 @@ type Call = (args: Record<string, unknown>) => Promise<{
 /** Every tool, registered on a preview whose page fails the test if anything touches it. */
 function registered() {
   const on = phone()
+  const deviceCalls: (string | undefined)[] = []
   const untouchable = new Proxy(
     {},
     {
@@ -242,6 +244,10 @@ function registered() {
     viewScale: () => 1,
     devOrigin: () => 'http://localhost:5173',
     phone: on.host,
+    device: async (target?: string) => {
+      deviceCalls.push(target)
+      return target ? `Switched to ${target}` : 'Current device'
+    },
   } as unknown as ConstructorParameters<typeof PreviewTools>[0])
   const calls = new Map<string, Call>()
   const server = {
@@ -253,7 +259,7 @@ function registered() {
     const said = result?.content.map((item) => item.text ?? '').join('\n') ?? ''
     return { error: result?.isError === true, said }
   }
-  return { on, call }
+  return { on, call, deviceCalls }
 }
 
 describe('the tools on a phone', () => {
@@ -315,12 +321,30 @@ describe('the tools on a phone', () => {
     expect(said).not.toContain('iPhone')
     expect(on.inputs).toEqual([])
   })
+
+  test('preview_device works on both the phone and the web page', async () => {
+    const { on, call, deviceCalls } = registered()
+    expect(await call('preview_device', {})).toEqual({ error: false, said: 'Current device' })
+    expect(await call('preview_device', { target: 'web' })).toEqual({
+      error: false,
+      said: 'Switched to web',
+    })
+    on.set(null)
+    expect(await call('preview_device', { target: 'iphone' })).toEqual({
+      error: false,
+      said: 'Switched to iphone',
+    })
+    expect(deviceCalls).toEqual([undefined, 'web', 'iphone'])
+  })
 })
 
 test('the prompt says the preview is a phone, and an area is of its screen', () => {
   const screen = { name: 'iPhone', width: 393, height: 852, fixed: true, phone: true } as const
   expect(describeViewport(screen)).toBe(
     'The user is viewing the preview on an iPhone (393×852 points), not as a web page.',
+  )
+  expect(describeViewport({ ...screen, simulator: { name: 'Gui iPhone', udid: 'ABC-123' } })).toBe(
+    'The user is viewing the preview on an iPhone (393×852 points), not as a web page. Simulator: "Gui iPhone" (UDID ABC-123).',
   )
   expect(describeViewport({ ...screen, width: 0, height: 0 })).toContain("isn't up now")
   const area = describeRegion({

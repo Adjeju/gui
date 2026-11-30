@@ -173,6 +173,7 @@ test('other agents get exactly the allowlisted tools, and nothing that runs comm
       'preview_back',
       'preview_click',
       'preview_console',
+      'preview_device',
       'preview_guides',
       'preview_hover',
       'preview_inspect',
