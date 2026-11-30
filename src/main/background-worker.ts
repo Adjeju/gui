@@ -19,7 +19,16 @@ export class BackgroundWorker<Input, Output> {
     private readonly timeoutMs = 10_000,
     private readonly maxQueued = 32,
     private readonly maxOldGenerationSizeMb = 192,
+    /** Past this without work the thread ends, and what it keeps with it */
+    private readonly idleMs = 30_000,
   ) {}
+
+  /** Ends the thread: what it's asked for fails. */
+  close() {
+    const queued = this.queue.splice(0)
+    if (this.worker) this.stop(this.worker, new Error('Background worker stopped.'))
+    for (const { reject } of queued) reject(new Error('Background worker stopped.'))
+  }
 
   run(input: Input): Promise<Output> {
     if (this.queue.length >= this.maxQueued) {
@@ -59,7 +68,8 @@ export class BackgroundWorker<Input, Output> {
         worker.unref()
         if (this.queue.length) this.pump()
         else {
-          this.idle = setTimeout(() => this.stop(worker), 30_000)
+          if (this.idleMs === Number.POSITIVE_INFINITY) return
+          this.idle = setTimeout(() => this.stop(worker), this.idleMs)
           this.idle.unref()
         }
       })

@@ -45,6 +45,8 @@ export interface DeviceDriver {
    * a DeviceError when it can't. `dispose` while it's under way ends it.
    */
   start(on: DeviceEvents): Promise<void>
+  /** What the phone itself is called, as an app on it is told; null until it's known. */
+  named(): string | null
   /** Opens a page in the phone's browser: an address on this machine. */
   open(url: string): Promise<void>
   /** Starts an app afresh with `args`, installed first if the phone has no such version. */

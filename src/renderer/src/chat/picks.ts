@@ -63,6 +63,7 @@ const ELEMENT_NAMES: Record<string, string> = {
 /** A pick's short name, for its marker: "Heading", "Button", "Area". */
 export function pickName(picked: Picked) {
   if (isRegion(picked)) return 'Area'
+  if (picked.phone) return picked.tag
   const tag = picked.tag.toLowerCase()
   return ELEMENT_NAMES[tag] ?? tag.charAt(0).toUpperCase() + tag.slice(1)
 }

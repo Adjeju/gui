@@ -15,7 +15,7 @@ import {
 import type { ProjectInfo } from '../../shared/types'
 import { download, downloadText, type MayFetch, NoConnection } from '../download'
 import { appRoot, readPackageJson } from '../project'
-import { DeviceError, type PhoneApp } from './driver'
+import { type DeviceDriver, DeviceError, type PhoneApp } from './driver'
 import type { Opening } from './session'
 import { bundleOf, type Run, RunError, run } from './simulators'
 
@@ -417,13 +417,13 @@ function expoGo() {
   return shared
 }
 
-/** Opens the Expo app in `app`, whose server is at `url`, in Expo Go. */
+/** Opens the Expo app in `app`, whose server is at `url`, in Expo Go; what it's on. */
 export async function openExpoApp(
   url: string,
   phone: Opening,
   project: ProjectInfo,
   copies = expoGo(),
-): Promise<void> {
+): Promise<DeviceDriver | null> {
   phone.busy()
   const sdk = await expoSdk(project.root, appRoot(project))
   if (!sdk) throw problem(NO_SDK)
@@ -431,6 +431,7 @@ export async function openExpoApp(
   try {
     const driver = await phone.ready()
     await driver?.launch(go, expoGoArgs(url))
+    return driver
   } finally {
     done()
   }

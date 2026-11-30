@@ -140,6 +140,10 @@ export function deviceRectFromView(rect: ViewRect, scale: number): DeviceRect {
   return deviceRect(rect.x / scale, rect.y / scale, rect.width / scale, rect.height / scale)
 }
 
+export function viewFromDevice(point: DevicePoint, scale: number): ViewPoint {
+  return viewPoint(point.x * scale, point.y * scale)
+}
+
 export function viewRectFromDevice(rect: DeviceRect, scale: number): ViewRect {
   return viewRect(rect.x * scale, rect.y * scale, rect.width * scale, rect.height * scale)
 }
@@ -202,6 +206,10 @@ export function onScreenRect(
 /** Device pixels in the phone's points, `scale` of them to a point: its CSS pixels. */
 export function pointsFromDevice(rect: DeviceRect, scale: number): ViewRect {
   return viewRectFromDevice(rect, 1 / scale)
+}
+
+export function pointFromDevice(point: DevicePoint, scale: number): ViewPoint {
+  return viewFromDevice(point, 1 / scale)
 }
 
 export function deviceRectFromPoints(rect: ViewRect, scale: number): DeviceRect {

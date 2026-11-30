@@ -171,6 +171,10 @@ export class IPhone implements DeviceDriver {
     await this.unlessBroken(this.drawn, screenMs, 'stream_failed')
   }
 
+  named() {
+    return this.claim?.name ?? null
+  }
+
   open(url: string) {
     return this.untilTaken(async (claim, simctl) => {
       if (claim.isNew) {

@@ -489,6 +489,12 @@ export interface PreviewError {
   detail: string
 }
 
+export interface PhonePicks {
+  /** `number` is its marker's in the message box */
+  picked: { id: string; number: number; rect: Rect }[]
+  busy: boolean
+}
+
 export interface PreviewState {
   url: string | null
   loading: boolean
@@ -512,6 +518,8 @@ export interface PreviewState {
    */
   zoom: number
   selecting: boolean
+  /** While selecting on a phone: what's been picked there, in points, and whether one is being read */
+  phonePicks: PhonePicks
   /** The rulers are on (⇧R, View → Rulers): Gui's pref, the same in every tab */
   rulers: boolean
   /** Element picking is only allowed on the local app, not off-site pages */
@@ -841,6 +849,12 @@ export interface ElementContext {
   /** Missing in history saved before areas could be picked */
   kind?: 'element'
   id: string
+  /**
+   * The phone it's a view on, rather than an element of the page: "iPhone". Its pixels are
+   * points, its tag is the component the source names there, and of CSS and the DOM there's
+   * nothing.
+   */
+  phone?: string
   url: string
   viewport: { width: number; height: number }
   tag: string

@@ -12,6 +12,7 @@ const missing = (): DeviceDriver => ({
     message: 'This version of Gui can’t show this phone yet.',
   }),
   start: () => Promise.reject(new DeviceError('helper_missing', 'There’s nothing to start.')),
+  named: () => null,
   open: async () => {},
   launch: async () => {},
   input: () => {},

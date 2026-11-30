@@ -1,10 +1,10 @@
 import type { ReactNode } from 'react'
 import type { Point, Rect } from '../../../shared/types'
 import { cn } from '../lib/cn'
-import { Kbd } from '../lib/ui'
+import { Counter, Kbd } from '../lib/ui'
 
 /*
- * An area being dragged out, and the hint, as Design mode draws them: over the page
+ * An area being dragged out, what's been picked, and the hint, as Design mode draws them: over the page
  * (pick/overlay.tsx) and over a phone's screen (app/device-screen.tsx). Places are in the
  * overlay's own pixels, from its top-left corner; `room` is its size.
  */
@@ -133,6 +133,14 @@ export function PickHint({
   )
 }
 
+export function ClickHint({ what }: { what: string }) {
+  return (
+    <span>
+      <span className="font-medium text-fg">Click</span> {what}
+    </span>
+  )
+}
+
 export function DragHint() {
   return (
     <span>
@@ -153,3 +161,46 @@ export const place = (rect: Rect) => ({
   width: rect.width,
   height: rect.height,
 })
+
+export function Outline({
+  rect,
+  kind,
+  children,
+}: {
+  rect: Rect
+  kind: 'hover' | 'picked'
+  children?: ReactNode
+}) {
+  return (
+    <div
+      data-outline={kind}
+      className={cn(
+        'pointer-events-none absolute rounded-sm border-accent',
+        kind === 'hover'
+          ? 'border bg-accent-soft'
+          : 'motion-safe:animate-fade-in motion-reduce:animate-row-fade border-2',
+      )}
+      style={place(rect)}
+    >
+      {children}
+    </div>
+  )
+}
+
+/** Something picked, with the number its marker in the message box shows. */
+export function PickedOutline({ rect, number }: { rect: Rect; number: number }) {
+  return (
+    <Outline rect={rect} kind="picked">
+      <Counter
+        data-pick-badge={number}
+        className={cn(
+          'absolute shadow-raised',
+          // Inside the corner when the element is at the view's edge, where it'd be cut off.
+          rect.x < 8 || rect.y < 8 ? 'top-0.5 left-0.5' : '-top-2 -left-2',
+        )}
+      >
+        {number}
+      </Counter>
+    </Outline>
+  )
+}

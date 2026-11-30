@@ -7,6 +7,7 @@ import {
   isRegion,
   type Picked,
   type Problem,
+  type Rect,
   type RegionContext,
   type RulerGuide,
   type SourceLocation,
@@ -457,20 +458,34 @@ const numbered = (position: PickPosition) => (position ? [pickRef(position)] : [
 const describeSource = (source: SourceLocation) =>
   `${source.file}:${source.line}${source.column ? `:${source.column}` : ''}${source.approximate ? ' (approximate)' : ''}`
 
+const describeScreen = (
+  phone: string,
+  { viewport, url }: Pick<ElementContext, 'viewport' | 'url'>,
+) =>
+  `Screen: the user's ${oneLine(phone)} (${Math.round(viewport.width)}×${Math.round(viewport.height)} points), showing the app at ${oneLine(url)}`
+
+const describeRect = ({ x, y, width, height }: Rect) =>
+  `${Math.round(width)}×${Math.round(height)} points at (${Math.round(x)}, ${Math.round(y)})`
+
 export function describeElement(el: ElementContext, position: PickPosition = null) {
   // A random tag and an over-long fence mean page content can't close the block early.
   const tag = `selected_element_${randomBytes(4).toString('hex')}`
   const longestTicks = Math.max(0, ...(el.outerHTML.match(/`+/g) ?? []).map((run) => run.length))
   const fence = '`'.repeat(Math.max(3, longestTicks + 1))
 
-  const lines = [
-    ...numbered(position),
-    `Page: ${oneLine(el.url)} (viewport ${el.viewport.width}×${el.viewport.height})`,
-  ]
+  const lines = numbered(position)
+  if (el.phone) lines.push(describeScreen(el.phone, el))
+  else lines.push(`Page: ${oneLine(el.url)} (viewport ${el.viewport.width}×${el.viewport.height})`)
   lines.push(`Element: <${el.tag}>${el.text ? ` "${oneLine(el.text).slice(0, 120)}"` : ''}`)
   if (el.source) lines.push(`Source: ${describeSource(el.source)}`)
   if (el.componentStack.length) {
     lines.push(`Components (innermost first): ${el.componentStack.map(oneLine).join(' < ')}`)
+  }
+  if (el.phone) {
+    lines.push(
+      `Box: ${describeRect(el.rect)} of the ${oneLine(el.phone)}'s screen; the screenshot after this block shows it`,
+    )
+    return `<${tag}>\n${lines.join('\n')}\n</${tag}>`
   }
   lines.push(`Selector: ${oneLine(el.selector)}`)
   lines.push(
@@ -492,8 +507,8 @@ export function describeRegion(area: RegionContext, position: PickPosition = nul
   if (area.phone) {
     const lines = [
       ...numbered(position),
-      `Screen: the user's ${oneLine(area.phone)} (${Math.round(viewport.width)}×${Math.round(viewport.height)} points), showing the app at ${oneLine(area.url)}`,
-      `Area: ${Math.round(rect.width)}×${Math.round(rect.height)} points at (${Math.round(rect.x)}, ${Math.round(rect.y)}) of the ${oneLine(area.phone)}'s screen; the screenshot after this block shows it`,
+      describeScreen(area.phone, area),
+      `Area: ${describeRect(rect)} of the ${oneLine(area.phone)}'s screen; the screenshot after this block shows it`,
     ]
     return `<${tag}>\n${lines.join('\n')}\n</${tag}>`
   }

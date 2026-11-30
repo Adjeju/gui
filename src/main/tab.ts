@@ -32,10 +32,12 @@ import {
   parseManifest,
 } from '../shared/board'
 import {
+  type DevicePoint,
   type DeviceRect,
   deviceRect,
   deviceRectFromPoints,
   onScreenRect,
+  pointFromDevice,
   pointsFromDevice,
   viewPointFrom,
   viewRectFrom,
@@ -78,6 +80,7 @@ import {
   type MorphKind,
   type NodeSetup,
   type PanelEdge,
+  type PhonePicks,
   type Picked,
   type Point,
   type PreviewState,
@@ -122,6 +125,7 @@ import { openExternal } from './desktop-open'
 import { DevServer } from './dev-server'
 import { type DeveloperToolsStatus, developerTools } from './developer-tools'
 import { openExpoApp } from './device/expo'
+import { ExpoViews } from './device/expo-views'
 import type { FramePort } from './device/frames'
 import { createDriver, deviceUnavailable } from './device/registry'
 import { type DeviceSession, type OpenApp, openPage, showDevice } from './device/session'
@@ -324,6 +328,15 @@ const WEB_TARGET = {
   device: { status: 'off' },
   deviceSession: null,
 } as const satisfies Partial<PreviewState>
+
+const NO_PHONE_PICKS: PhonePicks = { picked: [], busy: false }
+
+/** To a point: a view is measured in fractions of one, its picture in whole pixels. */
+const sameRect = (a: Rect, b: Rect) =>
+  (['x', 'y', 'width', 'height'] as const).every((key) => Math.abs(a[key] - b[key]) <= 1)
+
+/** Why nothing was picked, as the chat says it. */
+class NotPicked extends Error {}
 
 /** The app's address, once its server is up and until it isn't. */
 const runningUrl = ({ status, url }: DevServerState) => (status === 'running' ? url : null)
@@ -528,6 +541,9 @@ export class ProjectTab implements ChatPanelOwner {
   private readonly variations: Variations
   /** Each picked element's node (by pick id), to outline it; an area has none. */
   private readonly pickedNodes = new Map<string, number>()
+  /** Picked on the phone since selecting started, and whether one is being read */
+  private readonly phonePicked = new Set<string>()
+  private phonePickBusy = false
   /**
    * Picks dropped lately, with their nodes, so a marker brought back into the message (⌘Z, or
    * pasted after a cut) brings its pick back (`arrangeSelection`). The newest are kept.
@@ -692,6 +708,7 @@ export class ProjectTab implements ChatPanelOwner {
         frame: null,
         zoom: 1,
         selecting: false,
+        phonePicks: NO_PHONE_PICKS,
         rulers: getPrefs().rulers,
         selectable: false,
         visible: false,
@@ -2596,9 +2613,19 @@ export class ProjectTab implements ChatPanelOwner {
     const changed = (state: DeviceState, { id }: DeviceSession) => {
       if (!this.disposed) this.patchPreview({ device: state, deviceSession: id, still: null })
     }
-    const open: OpenApp = (url, phone) => {
+    const open: OpenApp = async (url, phone) => {
       const { project } = this.state
-      return project?.expo ? openExpoApp(url, phone, project) : openPage(url, phone)
+      if (!project?.expo) return openPage(url, phone)
+      const driver = await openExpoApp(url, phone, project)
+      const device = driver?.named()
+      if (!device || phone.signal.aborted) return
+      let views = resources.expoViews
+      if (!views) {
+        const opened = new ExpoViews(project.root, () => resources.device?.reopen())
+        phone.signal.addEventListener('abort', () => opened.close(), { once: true })
+        resources.expoViews = views = opened
+      }
+      views.open(Number(new URL(url).port) || 80, device)
     }
     showDevice(resources, target, createDriver(target), changed, track, open)
   }
@@ -2614,6 +2641,7 @@ export class ProjectTab implements ChatPanelOwner {
     const { device } = this.resources
     if (!device || (this.phoneSent?.device === device && this.phoneSent.url === url)) return
     this.phoneSent = { device, url }
+    if (!url) this.resources.expoViews?.close()
     device.setUrl(url)
   }
 
@@ -3136,6 +3164,14 @@ export class ProjectTab implements ChatPanelOwner {
     this.queuePick(() => this.readPick(null, () => this.inspectDeviceArea(device, rect)))
   }
 
+  /** A click on the phone's screen while selecting: picks the view of the Expo app there. */
+  pickDeviceView(session: string, at: DevicePoint) {
+    const { device } = this.resources
+    if (!this.state.preview.selecting || !this.phoneShown || device?.id !== session) return
+    if (!this.inExpoGo) return
+    this.queuePick(() => this.readPick(null, () => this.inspectDeviceView(device, at)))
+  }
+
   pickHover(at: Point | null) {
     if (this.picker.picking) this.picker.hover(at)
   }
@@ -3539,12 +3575,12 @@ export class ProjectTab implements ChatPanelOwner {
 
   /**
    * Reads a pick and puts it in the selection, after what's there; the keyboard goes to the
-   * message box, where its marker is. `pending` is outlined meanwhile (null: an area of the
-   * phone's screen). A pick that failed says why in the composer.
+   * message box, where its marker is. `pending` is outlined meanwhile (null: it's on the
+   * phone's screen). A pick that failed says why in the composer; null is one that was dropped.
    */
   private async readPick(
     pending: Outlined | null,
-    read: (project: ProjectInfo) => Promise<Picked>,
+    read: (project: ProjectInfo) => Promise<Picked | null>,
     /** The pick was dropped while it was read (a double-click's first click) */
     dropped: () => boolean = () => false,
   ) {
@@ -3554,27 +3590,30 @@ export class ProjectTab implements ChatPanelOwner {
     if (pending && !isLoopback(this.preview.webContents.getURL())) return
     this.pendingPick = pending
     this.picker.setBusy(true)
+    this.phonePickBusy = !pending
     this.syncOutlined()
     try {
       const picked = await read(project)
-      if (chat !== this.resources.chat || dropped()) return
+      if (!picked || chat !== this.resources.chat || dropped()) return
       // The pick's highlight replaces any post-turn one and belongs to the selection.
       this.cancelRehighlight()
       chat.addToSelection(picked)
       this.panel.focusAfterPick()
       if (pending) this.panel.dodge(picked.rect, this.placement, this.emulation.scale)
-      else if (isRegion(picked)) {
+      else if (picked.phone) {
         const { bounds, scale } = placeFrame(picked.viewport, this.previewArea())
         this.panel.dodge(picked.rect, bounds, scale)
       }
     } catch (error) {
       if (chat !== this.resources.chat || dropped()) return
       const message = error instanceof Error ? error.message : String(error)
+      if (error instanceof NotPicked) return chat.setSelectionError(message)
       const what = pending?.kind === 'element' ? 'element' : 'area'
       chat.setSelectionError(`Couldn't read that ${what}: ${message}`)
     } finally {
       this.pendingPick = null
       this.picker.setBusy(false)
+      this.phonePickBusy = false
       this.syncOutlined()
       // Reading took the page's highlight down (for the crop); put back what belongs there.
       this.highlightedPick = null
@@ -3608,6 +3647,52 @@ export class ProjectTab implements ChatPanelOwner {
     }
   }
 
+  /**
+   * The Expo app's view at `at`, as it's written in the project; as an area of the screen if
+   * that can't be told. Null when it was picked already: then it's dropped.
+   */
+  private async inspectDeviceView(device: DeviceSession, at: DevicePoint): Promise<Picked | null> {
+    const { state } = device
+    if (state.status !== 'running') throw new Error('the phone isn’t running')
+    const { scale } = state
+    const found = await this.resources.expoViews?.viewAt(pointFromDevice(at, scale))
+    if (!found || found.kind === 'none') {
+      throw new NotPicked(
+        found?.taken
+          ? 'Another debugger is connected to the app, so Gui can’t find its views. Drag an area instead.'
+          : 'Gui couldn’t find that view. Drag an area instead.',
+      )
+    }
+    const box = found.kind === 'view' ? found.view.box : found.box
+    const chat = this.resources.chat
+    const already = chat?.meta.selection.find(
+      (picked) =>
+        this.phonePicked.has(picked.id) &&
+        sameRect(picked.rect, box) &&
+        (found.kind === 'area' ||
+          (!isRegion(picked) && picked.source?.line === found.view.source.line)),
+    )
+    if (already) {
+      chat?.removeFromSelection(already.id)
+      return null
+    }
+    const rect = deviceRectFromPoints(viewRectFrom(box), scale)
+    const area = await this.inspectDeviceArea(device, rect)
+    if (found.kind === 'area') return area
+    const { tag, source, components, text } = found.view
+    const { id, phone, url, viewport, screenshot, crop } = area
+    return {
+      kind: 'element',
+      ...{ id, phone, url, viewport, tag, text, source, screenshot, crop },
+      rect: box,
+      componentStack: components,
+      selector: '',
+      attributes: {},
+      outerHTML: '',
+      styles: {},
+    }
+  }
+
   /** A screenshot of an area of the phone's screen, whose places are in its points. */
   private async inspectDeviceArea(device: DeviceSession, rect: DeviceRect): Promise<RegionContext> {
     const { state } = device
@@ -3618,9 +3703,11 @@ export class ProjectTab implements ChatPanelOwner {
     const shot = cropScreen(await device.screenshot(), area, screen)
     const inPoints = pointsFromDevice(area, scale)
     const whole = pointsFromDevice(deviceRect(0, 0, screen.width, screen.height), scale)
+    const id = randomUUID()
+    if (this.state.preview.selecting) this.phonePicked.add(id)
     return {
       kind: 'region',
-      id: randomUUID(),
+      id,
       phone: DEVICE_NAMES[device.kind],
       url: this.phoneUrl() ?? '',
       viewport: { width: whole.width, height: whole.height },
@@ -3674,6 +3761,18 @@ export class ProjectTab implements ChatPanelOwner {
     })
     if (this.pendingPick) outlined.push(this.pendingPick)
     this.picker.setOutlined(outlined)
+    this.syncPhonePicks()
+  }
+
+  /** The same on the phone, whose screen the chrome draws. */
+  private syncPhonePicks() {
+    const selection = this.resources.chat?.meta.selection ?? []
+    const picked = selection.flatMap(({ id, rect }, i) =>
+      this.phonePicked.has(id) ? [{ id, number: i + 1, rect }] : [],
+    )
+    const { phonePicks } = this.state.preview
+    const next = { picked, busy: this.phonePickBusy && this.state.preview.selecting }
+    if (JSON.stringify(next) !== JSON.stringify(phonePicks)) this.patchPreview({ phonePicks: next })
   }
 
   /**
@@ -4636,7 +4735,7 @@ export class ProjectTab implements ChatPanelOwner {
     if (!tools || chat !== this.resources.chat) return
     if (this.showsPhone) return this.captureAfterOnPhone(chat, turnId, shown)
     // An area of the phone's screen is nowhere on the page.
-    if (!this.state.preview.visible || (isRegion(shown) && shown.phone)) return
+    if (!this.state.preview.visible || shown.phone) return
     const crop = shown.crop ?? null
     const options = isRegion(shown)
       ? { area: crop?.area }
@@ -4662,7 +4761,6 @@ export class ProjectTab implements ChatPanelOwner {
     const inPoints = pointsFromDevice(whole, scale)
     // The same area, unless it's another phone since.
     const same =
-      isRegion(shown) &&
       shown.phone === DEVICE_NAMES[device.kind] &&
       shown.viewport.width === inPoints.width &&
       shown.viewport.height === inPoints.height
@@ -5432,7 +5530,12 @@ export class ProjectTab implements ChatPanelOwner {
       this.syncHighlight()
     }
     this.resources.chat?.setSelecting(preview.selecting)
-    if (!preview.selecting) this.panel.attentionShown()
+    if (!preview.selecting) {
+      // Where they were outlined, the app may show something else by the next time.
+      this.phonePicked.clear()
+      this.syncPhonePicks()
+      this.panel.attentionShown()
+    }
   }
 
   /** Picking on the phone ends once its screen isn't there to pick from. */

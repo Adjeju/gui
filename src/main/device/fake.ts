@@ -50,6 +50,10 @@ export class FakeDevice implements DeviceDriver {
     this.timer = setInterval(() => this.frame(), 1000 / (this.options.fps ?? FAKE_FPS))
   }
 
+  named() {
+    return 'Fake phone'
+  }
+
   async open(url: string) {
     this.fails('open', 'open_failed')
     this.opened.push(url)
