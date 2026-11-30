@@ -226,6 +226,11 @@ interface ExpoCommand {
   port: number | null
 }
 
+/** Flags that open the app somewhere */
+const PLATFORM = /^--(?:ios|android|web)(?:=|$)/
+const PLATFORM_LETTER = /^-[a-z]*[aiw]/
+const NEVER = /(?!)/
+
 const hasFlag = (words: string[], names: RegExp, letters: RegExp) =>
   words.some((word) => names.test(word) || letters.test(word))
 
@@ -238,7 +243,7 @@ function expoCommand(words: string[]): ExpoCommand | null {
   // `expo` by itself starts the server too.
   if (sub !== 'start' && sub !== '' && !sub.startsWith('-')) return null
   const args = sub === 'start' ? more : [sub, ...more].filter(Boolean)
-  const opens = hasFlag(args, /^--(?:ios|android|web)(?:=|$)/, /^-[a-z]*[aiw]/)
+  const opens = hasFlag(args, PLATFORM, PLATFORM_LETTER)
   const port = /(?:^| )(?:--port[ =]|-p )([1-9]\d{0,4})(?: |$)/.exec(args.join(' '))
   return {
     start: true,
@@ -252,10 +257,12 @@ function expoCommand(words: string[]): ExpoCommand | null {
 
 /** A script's commands: null for each that doesn't run Expo's server. */
 function expoCommands(script: string): (ExpoCommand | null)[] {
-  // What's in quotes is one word, or part of one.
-  const whole = script.replace(/"[^"]*"|'[^']*'/g, (quoted) => quoted.replace(/[\s&|;]+/g, '_'))
-  return commands(whole).map(expoCommand)
+  return commands(quotesWhole(script)).map(expoCommand)
 }
+
+/** What's in quotes is one word, or part of one. */
+const quotesWhole = (script: string) =>
+  script.replace(/"[^"]*"|'[^']*'/g, (quoted) => quoted.replace(/[\s&|;]+/g, '_'))
 
 /** Whether a start command set in Gui starts an Expo server, and not for its web page. */
 export const startsExpo = (command: string) =>
@@ -301,14 +308,76 @@ export function isExpoApp(pkg: PackageJson | null): boolean {
   return !isWorkspaceRunner(script.body) && expoCommands(script.body).some(Boolean)
 }
 
+/** What opens something itself, and what runs scripts by names Gui doesn't follow */
+const OPENS = new Set([
+  ...['open', 'xdg-open', 'osascript', 'run:ios', 'run:android', 'run-ios', 'run-android'],
+  ...['npm-run-all', 'npm-run-all2', 'run-p', 'run-s', '--run'],
+])
+
+/** Enough for a command Gui follows; a crafted script can't go on for long. */
+const MAX_WORDS = 200
+
+/** Whether running `script`, or a script of the package that it runs, may open something. */
+function mayOpen(pkg: PackageJson | null, script: DevScript): boolean {
+  const followed = new Map<string, boolean>()
+  /** The script and its hooks, as a package manager runs them */
+  const named = (name: string, body: (text: string) => boolean) =>
+    [`pre${name}`, name, `post${name}`].some((each) => {
+      const found = scriptOf(pkg, each)
+      return found !== null && body(found.body)
+    })
+  const follow = (name: string) => {
+    const known = followed.get(name)
+    if (known !== undefined) return known
+    const opens = !scriptOf(pkg, name) || named(name, (body) => bodyOpens(body, () => true))
+    followed.set(name, opens)
+    return opens
+  }
+  const bodyOpens = (body: string, runs: (name: string) => boolean) =>
+    // What's in quotes may be a command of its own, as in `sh -c "…"`.
+    [quotesWhole(body), body.replace(/["'`]/g, ';')]
+      .flatMap((text) => commands(text.replace(/[(){}]/g, ';')))
+      .some((words) => {
+        if (words.length > MAX_WORDS || expoCommand(words)?.plain === false) return true
+        if (words.some((word) => OPENS.has(binName(word)) || /^(?:npm|yarn|pnpm|bun):/.test(word)))
+          return true
+        if (hasFlag(words, PLATFORM, NEVER)) return true
+        return words.some((word, i) => {
+          if (!PACKAGE_MANAGERS.has(binName(word))) return false
+          const name = scriptRun(pkg, words.slice(i))
+          return name !== null && (hasFlag(words.slice(i), NEVER, PLATFORM_LETTER) || runs(name))
+        })
+      })
+  return named(script.name, (body) => bodyOpens(body, follow))
+}
+
+/** The package's script that a package manager's command runs ('': which isn't told); null for none. */
+function scriptRun(pkg: PackageJson | null, [manager = '', ...rest]: string[]): string | null {
+  const said = rest.filter((word) => word !== '-s' && word !== '--silent')
+  const [sub = '', next = ''] = said
+  if (sub === '' || /^(?:install|i|ci|exec|x|dlx)$/.test(sub)) return null
+  const name = sub === 'run' || sub === 'run-script' ? next : sub
+  if (scriptOf(pkg, name)) {
+    const npm = binName(manager) === 'npm'
+    // npm takes options after the name too: another package's, say.
+    const other =
+      npm && said.slice(0, [...said, '--'].indexOf('--')).some((word) => /^-/.test(word))
+    const short = name !== sub || !npm || /^(?:start|stop|test)$/.test(name)
+    return !other && short ? name : ''
+  }
+  if (name === sub && /^expo(?:@|$)/.test(name)) return null
+  return binName(manager) === 'bun' && /\.[cm]?[jt]sx?$/.test(name) ? null : ''
+}
+
 /** How a package manager passes arguments on to a script. */
 const SCRIPT_ARGS: Record<PackageManager, string> = { npm: ' --', bun: '', pnpm: '', yarn: '' }
 
 /**
  * An Expo app's start: its own script, told what Gui needs of the server, or Gui's own command
- * when that script does more than start the server.
+ * when that script does more than start the server, or may open something.
  */
 function expoStart(
+  pkg: PackageJson | null,
   script: DevScript | null,
   packageManager: PackageManager,
 ): Pick<ProjectInfo, 'devCommand' | 'devScript' | 'expo'> {
@@ -319,7 +388,8 @@ function expoStart(
     !script ||
     !last?.plain ||
     !found.every((each) => each?.plain !== false) ||
-    /[;&|]$/.test(script.body.trimEnd())
+    /[;&|]$/.test(script.body.trimEnd()) ||
+    mayOpen(pkg, script)
   ) {
     const command = `${RUN_BIN[packageManager]} expo start --localhost`
     return { devCommand: command, devScript: command, expo: { port: null, portArg: ' --port' } }
@@ -601,7 +671,8 @@ interface Workspace extends WorkspaceApp {
   script: DevScript | null
   /** Its package.json name, for `turbo --filter` */
   packageName: string | null
-  expo: boolean
+  /** Its package.json, if it's an Expo app */
+  expo: PackageJson | false
   /** An Expo app beside what there is to run without it: offered, but no reason to ask. */
   beside: boolean
 }
@@ -616,7 +687,7 @@ async function findApps(root: string, pkg: PackageJson | null): Promise<Workspac
     dirs.map(async (dir) => {
       const child = await readPackageJson(join(root, dir))
       const { script } = chooseDevScript(child)
-      const expo = isExpoApp(child)
+      const expo = isExpoApp(child) && (child ?? false)
       if (!child || (!script && !expo)) return null
       const packageName = typeof child.name === 'string' && child.name ? child.name : null
       const name = packageName || basename(dir)
@@ -661,7 +732,7 @@ export async function detectProject(
   const run = (
     script: DevScript | null,
     appDir: string | null,
-    expo = false,
+    expo: PackageJson | false = false,
     command: string | null = null,
   ): ProjectInfo => ({
     ...base,
@@ -671,11 +742,11 @@ export async function detectProject(
     custom: null,
     productionScript: script || expo ? null : rootChoice.production,
     expo: null,
-    ...(expo && expoStart(script, packageManager)),
+    ...(expo && expoStart(expo, script, packageManager)),
   })
 
   const rootScript = rootChoice.script
-  const rootExpo = isExpoApp(pkg)
+  const rootExpo = isExpoApp(pkg) && (pkg ?? false)
   const rootApp: Workspace | null =
     rootExpo || (rootScript && !isWorkspaceRunner(rootScript.body))
       ? {

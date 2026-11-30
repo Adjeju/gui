@@ -237,8 +237,9 @@ describe('detecting a project', () => {
   })
 
   test('an Expo app’s own start script runs, told its host and port where it names none', async () => {
-    const start = async (script: string, lockfile = 'package-lock.json') => {
-      const app = expoApp({ scripts: { prestart: 'true', start: script } })
+    const others = { codegen: 'graphql-codegen && node open.js', prestart: 'true' }
+    const start = async (script: string, lockfile = 'package-lock.json', scripts = {}) => {
+      const app = expoApp({ scripts: { ...others, ...scripts, start: script } })
       const { devCommand, devScript, expo } = await detect({ 'package.json': app, [lockfile]: '' })
       // The script as it is, or Gui's own command, is what the user agrees to.
       expect(devScript).toBe(devCommand?.includes('expo start') ? devCommand : script)
@@ -264,6 +265,64 @@ describe('detecting a project', () => {
     for (const port of ['--port 8090', '--port=8090', '-p 8090'])
       expect(await start(`expo start ${port} -c`)).toBe('npm run start -- --localhost at 8090')
     expect(await start('expo start --port 99999')).toBe('npm run start -- --localhost --port N')
+
+    // What it runs before is looked at too.
+    for (const script of [
+      'npm run codegen && expo start',
+      'npm run --silent codegen -- --force && expo start',
+      'yarn codegen && yarn expo start',
+      'pnpm install && pnpm run codegen && pnpm exec expo start',
+      'bun scripts/types.ts && bun codegen && expo start',
+      'node pre.js; sh -c "npm run codegen" && expo start',
+    ])
+      expect([script, await start(script)]).toEqual([
+        script,
+        'npm run start -- --localhost --port N',
+      ])
+    const native = {
+      ios: 'expo run:ios',
+      sim: 'open -a Simulator',
+      deep: 'npm run codegen',
+      both: 'run-p ios',
+      hooked: 'true',
+      posthooked: 'osascript x',
+      native: 'npx react-native run-ios',
+      go: 'expo start --ios',
+      'go:i': 'expo start -i',
+    }
+    for (const script of [
+      'open -a Simulator && expo start',
+      '/usr/bin/open -a Simulator; expo start',
+      'nohup open x & expo start',
+      '(sleep 5; open x) & expo start',
+      'sh -c "sleep 5; open x" && expo start',
+      'npm run ios & expo start',
+      'npm run sim && expo start',
+      'time npm run sim && expo start',
+      'if true; then npm run sim; fi; expo start',
+      'npm run both && expo start',
+      'node --run ios & expo start',
+      'yarn ios & expo start',
+      'yarn run -s ios & expo start',
+      'pnpm native & expo start',
+      'bun run go & expo start',
+      'cross-env A=1 bun go:i & expo start',
+      'npm run hooked && expo start',
+      'npm run deep && expo start',
+      'npm run missing && expo start',
+      'yarn missing && expo start',
+      'npm run codegen --prefix ../other && expo start',
+      'npm run codegen -- --ios && expo start',
+      'yarn codegen -i && expo start',
+      'npx react-native run-ios & expo start',
+    ])
+      expect([script, await start(script, undefined, native)]).toEqual([
+        script,
+        'npx expo start --localhost --port N',
+      ])
+    const opened = 'npx expo start --localhost --port N'
+    expect(await start('expo start', undefined, { prestart: 'open -a Simulator' })).toBe(opened)
+    expect(await start('expo start', undefined, { poststart: 'npm run ios' })).toBe(opened)
 
     // What opens something, or wouldn't pass Gui's arguments on, isn't run.
     for (const script of [
