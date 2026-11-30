@@ -212,7 +212,7 @@ export function Toolbar({ state }: { state: WindowState }) {
     })
   if (tools.length) section(...tools)
 
-  const agentEdge = preview.agent !== null && !preview.frame
+  const agentEdge = preview.agent !== null && !preview.frame && preview.target === 'web'
 
   return (
     <header
@@ -713,11 +713,7 @@ function BoardToolbar({
             />
           )}
           {shown('viewport') && (
-            <ViewportButton
-              preview={preview}
-              own={own}
-              agentChecking={preview.agentViewport}
-            />
+            <ViewportButton preview={preview} own={own} agentChecking={preview.agentViewport} />
           )}
           {(shown('screenshot') || shown('select')) && (
             <div className="flex shrink-0 items-center gap-1">

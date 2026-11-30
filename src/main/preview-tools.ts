@@ -339,8 +339,8 @@ export class PageTools {
     const pace: InputPace = {
       paced: () => pointer.paced(),
       move: (at, options) => this.meanwhile(() => pointer.move(at, options)),
-      showAt: pointer.showAt ? (at) => pointer.showAt?.(at) : undefined,
-      scroll: pointer.scroll ? (ms) => pointer.scroll?.(ms) : undefined,
+      showAt: (at) => pointer.showAt?.(at),
+      scroll: (ms) => pointer.scroll?.(ms),
       key: (label) => pointer.key(label),
       pause: (ms) => this.meanwhile(() => sleep(ms)),
     }

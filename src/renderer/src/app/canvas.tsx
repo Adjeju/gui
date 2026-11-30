@@ -154,6 +154,7 @@ export function Canvas({ state }: { state: WindowState }) {
           device={preview.device}
           session={preview.deviceSession}
           selecting={preview.selecting}
+          agentActive={preview.agent !== null}
         />
       )}
       {/* Main sends them only while the

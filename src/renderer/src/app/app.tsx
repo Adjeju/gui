@@ -147,8 +147,8 @@ export function App() {
  * place to drag the window by, the project's name, and the way out (also ⌘\ or Esc).
  */
 function FocusBar({ state }: { state: WindowState }) {
-  const { agent, frame } = state.preview
-  const agentEdge = agent !== null && !frame
+  const { agent, frame, target } = state.preview
+  const agentEdge = agent !== null && !frame && target === 'web'
   return (
     <header
       data-agent-active={agentEdge ? '' : undefined}

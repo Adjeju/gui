@@ -474,6 +474,7 @@ test('outside preview calls report activity with outside: true and end when done
   target.backends = {
     ...target.backends,
     tools: {
+      phone: () => null,
       shown: () => ({
         kind: 'app',
         url: () => 'http://localhost:5173/',

@@ -40,11 +40,13 @@ export function DeviceScreen({
   device,
   session,
   selecting,
+  agentActive = false,
 }: {
   device: RunningDevice
   session: string
   /** Design mode is on: a drag picks an area, and the phone gets none of it */
   selecting: boolean
+  agentActive?: boolean
 }) {
   const area = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -100,6 +102,7 @@ export function DeviceScreen({
         rect={bounds}
         radius={radius}
         name={device.name}
+        agentActive={agentActive}
         trailing={
           <Button
             variant="ghost"

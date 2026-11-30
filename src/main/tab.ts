@@ -2585,13 +2585,17 @@ export class ProjectTab implements ChatPanelOwner {
     const { device } = resources
     if (target === 'web' || !this.state.preview.devices.includes(target)) {
       resources.closeDevice()
-      if (this.state.preview.target !== 'web') this.patchPreview(WEB_TARGET)
+      if (this.state.preview.target !== 'web') {
+        this.patchPreview(WEB_TARGET)
+        this.syncPresenceHold()
+      }
       return
     }
     if (device?.kind === target && !device.over) return
     resources.closeDevice()
     // The picture of a stopped app's page would cover the phone.
     this.patchPreview({ ...WEB_TARGET, target, still: null })
+    this.syncPresenceHold()
     this.sendPhoneUrl()
   }
 
@@ -3310,7 +3314,9 @@ export class ProjectTab implements ChatPanelOwner {
   /** Keeps PreviewPresence's hold aligned with a mid-turn website or temporary agent viewport. */
   private syncPresenceHold() {
     if (this.disposed) return
-    if (this.website && !this.website.closed && this.resources.chat?.turnRunning === true) {
+    if (this.showsPhone) {
+      this.presence.setHold(null)
+    } else if (this.website && !this.website.closed && this.resources.chat?.turnRunning === true) {
       this.presence.setHold({ label: 'Using website', outside: false })
     } else if (this.agentViewport.shown !== null) {
       this.presence.setHold({
@@ -4968,8 +4974,7 @@ export class ProjectTab implements ChatPanelOwner {
     // has a page to show; with the app on a phone, it stays out of sight. Wait for its first
     // navigation to paint so it never flashes blank.
     const website = this.website
-    const websiteShown =
-      website?.painted === true && !this.showsPhone && area.width > 0 && !covered
+    const websiteShown = website?.painted === true && !this.showsPhone && area.width > 0 && !covered
     if (website) {
       website.view.setBounds(bounds)
       website.view.setVisible(websiteShown)

@@ -207,10 +207,10 @@ export function registerPreviewTools(
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
-    async () =>
-      withActivity({ label: 'Reading preview', silent: true }, async () => {
-        try {
-          const page = tools.shown()
+    async () => {
+      try {
+        const page = tools.shown()
+        return await withActivity({ label: 'Reading preview', silent: true }, async () => {
           const snapshot = await page.interactions.snapshot()
           if (page.kind === 'website')
             return fromWebsite(
@@ -219,10 +219,11 @@ export function registerPreviewTools(
               JSON.stringify({ url: page.url(), ...(snapshot as object) }),
             )
           return untrusted('preview_page', JSON.stringify(snapshot))
-        } catch (error) {
-          return failure(error)
-        }
-      }),
+        })
+      } catch (error) {
+        return failure(error)
+      }
+    },
   )
 
   const selector = z.string().min(1).max(500).describe('Unique CSS selector from the current page')
@@ -438,16 +439,17 @@ export function registerPreviewTools(
       },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
-    async ({ selector, caption }) =>
-      withActivity({ label: 'Walking through', silent: false }, async () => {
-        try {
-          const page = tools.shown()
+    async ({ selector, caption }) => {
+      try {
+        const page = tools.shown()
+        return await withActivity({ label: 'Walking through', silent: false }, async () => {
           const shown = await page.point(selector, caption)
           return text(`${shown}${where(page) && `${where(page)}.`}${noticed(page)}`)
-        } catch (error) {
-          return failure(error)
-        }
-      }),
+        })
+      } catch (error) {
+        return failure(error)
+      }
+    },
   )
 
   if (project) {
@@ -484,15 +486,17 @@ export function registerPreviewTools(
         },
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       },
-      async ({ set, variants, show }) =>
-        withActivity({ label: 'Showing versions', silent: false }, async () => {
-          try {
+      async ({ set, variants, show }) => {
+        try {
+          tools.phone()?.refuse()
+          return await withActivity({ label: 'Showing versions', silent: false }, async () => {
             const named = variants.map(({ id, name }) => ({ id, name: name.replace(/\s+/g, ' ') }))
             return text(await tools.variations({ set, variants: named, show }))
-          } catch (error) {
-            return failure(error)
-          }
-        }),
+          })
+        } catch (error) {
+          return failure(error)
+        }
+      },
     )
 
     const guide = z.object({
@@ -517,24 +521,23 @@ export function registerPreviewTools(
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       },
       async ({ add, remove }) => {
-        const mutating = Boolean(add?.length || remove?.length)
-        return withActivity(
-          { label: mutating ? 'Placing guides' : 'Checking guides', silent: !mutating },
-          async () => {
-            try {
-              if (tools.shown().kind === 'website')
-                throw new Error(
-                  "Guides are on the user's app only. preview_navigate with a path on the app goes back.",
-                )
-              return untrusted(
+        try {
+          if (tools.shown().kind === 'website')
+            throw new Error(
+              "Guides are on the user's app only. preview_navigate with a path on the app goes back.",
+            )
+          const mutating = Boolean(add?.length || remove?.length)
+          return await withActivity(
+            { label: mutating ? 'Placing guides' : 'Checking guides', silent: !mutating },
+            async () =>
+              untrusted(
                 'preview_guides',
                 await tools.guides({ add: guides(add), remove: guides(remove) }),
-              )
-            } catch (error) {
-              return failure(error)
-            }
-          },
-        )
+              ),
+          )
+        } catch (error) {
+          return failure(error)
+        }
       },
     )
   }
@@ -640,23 +643,24 @@ export function registerPreviewTools(
       },
       annotations: { readOnlyHint: true },
     },
-    async ({ selector, states }) =>
-      withActivity(
-        {
-          label: states?.length ? 'Inspecting states' : 'Inspecting',
-          silent: !states?.length,
-        },
-        async () => {
-          try {
-            const page = tools.shown()
+    async ({ selector, states }) => {
+      try {
+        const page = tools.shown()
+        return await withActivity(
+          {
+            label: states?.length ? 'Inspecting states' : 'Inspecting',
+            silent: !states?.length,
+          },
+          async () => {
             const element = JSON.stringify(await page.inspect(selector, [...new Set(states ?? [])]))
             if (page.kind === 'website') return fromWebsite('website_element', page, element)
             return untrusted('preview_element', element)
-          } catch (error) {
-            return failure(error)
-          }
-        },
-      ),
+          },
+        )
+      } catch (error) {
+        return failure(error)
+      }
+    },
   )
 
   server.registerTool(
@@ -728,9 +732,10 @@ export function registerPreviewTools(
         },
         annotations: { readOnlyHint: false, openWorldHint: true },
       },
-      async ({ url }) =>
-        withActivity({ label: 'Opening website', silent: false }, async () => {
-          try {
+      async ({ url }) => {
+        try {
+          tools.phone()?.refuse()
+          return await withActivity({ label: 'Opening website', silent: false }, async () => {
             const opened = await tools.openWebsite(url)
             const page = tools.shown()
             return fromWebsite(
@@ -738,10 +743,11 @@ export function registerPreviewTools(
               page,
               `Opened ${opened}\nTitle: ${page.title() || '(none)'}`,
             )
-          } catch (error) {
-            return failure(error)
-          }
-        }),
+          })
+        } catch (error) {
+          return failure(error)
+        }
+      },
     )
   }
 
@@ -755,19 +761,20 @@ export function registerPreviewTools(
         inputSchema: {},
         annotations: { readOnlyHint: false, openWorldHint: false },
       },
-      async () =>
-        withActivity({ label: 'Going back', silent: false }, async () => {
-          try {
-            const page = tools.shown()
+      async () => {
+        try {
+          const page = tools.shown()
+          return await withActivity({ label: 'Going back', silent: false }, async () => {
             const { url, loading } = await page.back()
             const still = loading ? ' It is still loading; check again in a moment.' : ''
             return page.kind === 'website'
               ? text(`Went back on the website ${host(url)}.${still}${noticed(page)}`)
               : withAddress(`Went back.${still}`, url)
-          } catch (error) {
-            return failure(error)
-          }
-        }),
+          })
+        } catch (error) {
+          return failure(error)
+        }
+      },
     )
   }
 
@@ -778,24 +785,27 @@ export function registerPreviewTools(
       description: `Reload ${shownPage}, e.g. after changes hot reload could not apply.${onPhone(" On an iPhone preview: opens the app's page there again.")}`,
       inputSchema: {},
     },
-    async () =>
-      withActivity({ label: 'Reloading preview', silent: false }, async () => {
-        try {
-          const phone = tools.phone()
-          if (phone) {
+    async () => {
+      try {
+        const phone = tools.phone()
+        if (phone) {
+          return await withActivity({ label: 'Reloading preview', silent: false }, async () => {
             phone.reload()
             return text(`Opening the app on the ${phone.name} again.`)
-          }
-          const page = tools.shown()
+          })
+        }
+        const page = tools.shown()
+        return await withActivity({ label: 'Reloading preview', silent: false }, async () => {
           const { url, loading } = await page.reload()
           const still = loading ? ' It is still loading; check again in a moment.' : ''
           return page.kind === 'website'
             ? text(`Reloaded the website ${host(url)}.${still}${noticed(page)}`)
             : withAddress(`Reloaded.${still}`, url)
-        } catch (error) {
-          return failure(error)
-        }
-      }),
+        })
+      } catch (error) {
+        return failure(error)
+      }
+    },
   )
 
   if (project) {
@@ -817,7 +827,15 @@ export function registerPreviewTools(
       },
       async ({ target }) => {
         try {
-          return text(await tools.device(target))
+          return await withActivity(
+            target === undefined
+              ? { label: 'Checking device', silent: true }
+              : {
+                  label: target === 'web' ? 'Switching to web' : 'Switching to iPhone',
+                  silent: false,
+                },
+            async () => text(await tools.device(target)),
+          )
         } catch (error) {
           return failure(error)
         }
