@@ -2,7 +2,7 @@ import { app } from 'electron'
 import type { DeviceKind } from '../../shared/device'
 import { type DeviceDriver, DeviceError } from './driver'
 import { FakeDevice, type FakeStage } from './fake'
-import { IPhone } from './iphone'
+import { eraseIPhones, IPhone } from './iphone'
 
 /** A phone with no driver yet. */
 const missing = (): DeviceDriver => ({
@@ -37,6 +37,11 @@ export function createDriver(kind: DeviceKind): DeviceDriver {
   const device = new FakeDevice({ fail: fake === '1' ? undefined : (fake as FakeStage) })
   Object.assign(globalThis, { guiFakeDevice: device })
   return device
+}
+
+/** Erases what Gui's phones that aren't in use keep: Safari's cookies and storage. */
+export async function erasePhones() {
+  if (!fake) await eraseIPhones()
 }
 
 /** Why this machine can't show that phone, whatever is installed on it; null when it can. */

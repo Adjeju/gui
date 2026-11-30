@@ -3,6 +3,7 @@ import { basename, join } from 'node:path'
 import { app, session } from 'electron'
 import type { StorageKind, StorageUsage } from '../shared/types'
 import { shadowRepoName } from './checkpoints'
+import { erasePhones } from './device/registry'
 import { claimedHistoryFiles, historyFile } from './history'
 import { recordingProjectKey } from './recordings'
 
@@ -55,7 +56,7 @@ async function clearDir(dir: string, keep: Set<string>) {
 export async function clearStorage(kind: StorageKind, openRoots: string[]) {
   if (kind === 'previewData') {
     const preview = session.fromPartition(PREVIEW_PARTITION)
-    await Promise.all([preview.clearStorageData(), preview.clearCache()])
+    await Promise.all([preview.clearStorageData(), preview.clearCache(), erasePhones()])
     return
   }
   if (kind === 'chats') {

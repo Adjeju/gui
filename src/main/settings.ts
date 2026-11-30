@@ -286,10 +286,16 @@ export async function confirmAndClear(kind: StorageKind) {
   const open = openRoots()
   const prompt = CLEAR_PROMPTS[kind]
   const keepsOpen = kind !== 'previewData' && open.length > 0
+  const keepsPhone = kind === 'previewData' && allTabs().some((tab) => tab.showsPhone)
+  const kept = keepsOpen
+    ? ' Projects open in a tab keep theirs.'
+    : keepsPhone
+      ? ' A phone that’s running keeps its own.'
+      : ''
   const options: MessageBoxOptions = {
     type: 'warning',
     message: prompt.message,
-    detail: keepsOpen ? `${prompt.detail} Projects open in a tab keep theirs.` : prompt.detail,
+    detail: prompt.detail + kept,
     buttons: ['Clear', 'Cancel'],
     defaultId: 1,
     cancelId: 1,
