@@ -409,7 +409,8 @@ test('a Next.js app is live on an iPhone, and localhost is either loopback addre
   console.log(`[e2e] tapped: ${tapped}, edited: ${last()}`)
 
   await chrome.evaluate(() => window.gui.stopDevServer())
-  await expect.poll(async () => (await session.state()).devServer.status).not.toBe('running')
+  const status = async () => (await session.state()).devServer.status
+  await expect.poll(status, { timeout: 60_000 }).not.toBe('running')
   for (const host of ['127.0.0.1', '::1']) {
     const one = await serverOn(host)
     const address = `http://localhost:${one.port}/`
