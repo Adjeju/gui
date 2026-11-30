@@ -1,5 +1,5 @@
 import { nativeImage } from 'electron'
-import type { DeviceInput, DeviceOrientation } from '../../shared/device'
+import type { DeviceInput } from '../../shared/device'
 import { type DeviceDriver, DeviceError, type DeviceEvents } from './driver'
 
 /** Where a fake phone can be told to fail; `stream` is once it's running. */
@@ -27,7 +27,6 @@ export class FakeDevice implements DeviceDriver {
   private on: DeviceEvents | null = null
   private timer: NodeJS.Timeout | null = null
   private step = 0
-  private orientation: DeviceOrientation = 'portrait'
 
   constructor(private readonly options: FakeOptions = {}) {}
 
@@ -46,7 +45,7 @@ export class FakeDevice implements DeviceDriver {
     on.state({ status: 'starting', name: 'Fake phone' })
     this.fails('start', 'boot_failed')
     this.on = on
-    this.running()
+    on.state({ status: 'running', name: 'Fake phone', screen: SCREEN, scale: 2 })
     this.timer = setInterval(() => this.frame(), 1000 / (this.options.fps ?? FAKE_FPS))
   }
 
@@ -57,14 +56,17 @@ export class FakeDevice implements DeviceDriver {
 
   input(event: DeviceInput) {
     this.inputs.push(event)
-    if (event.kind !== 'rotate' || event.to === this.orientation) return
-    this.orientation = event.to
-    this.running()
+  }
+
+  async settled() {}
+
+  untypeable() {
+    return []
   }
 
   async screenshot() {
     this.fails('screenshot', 'other')
-    const { width, height } = this.screen
+    const { width, height } = SCREEN
     return this.draw(width, height).png()
   }
 
@@ -78,16 +80,6 @@ export class FakeDevice implements DeviceDriver {
     this.timer = null
   }
 
-  private get screen() {
-    const { width, height } = SCREEN
-    return this.orientation === 'portrait' ? { width, height } : { width: height, height: width }
-  }
-
-  private running() {
-    const { screen, orientation } = this
-    this.on?.state({ status: 'running', name: 'Fake phone', screen, scale: 2, orientation })
-  }
-
   private frame() {
     if (this.options.fail === 'stream') {
       return this.on?.state({
@@ -96,8 +88,8 @@ export class FakeDevice implements DeviceDriver {
         message: 'The fake phone stopped.',
       })
     }
-    const width = this.screen.width * FRAME_SCALE
-    const height = this.screen.height * FRAME_SCALE
+    const width = SCREEN.width * FRAME_SCALE
+    const height = SCREEN.height * FRAME_SCALE
     const data = this.draw(width, height).jpeg()
     this.step++
     this.on?.frame({ kind: 'jpeg', data, width, height })

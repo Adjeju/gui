@@ -5,6 +5,8 @@ export type ToHelper =
   /** Once, when the simulator has booted */
   | { do: 'start'; udid: string }
   | { do: 'input'; input: HelperInput }
+  /** Asks to be told once the input so far is done */
+  | { do: 'settle'; id: number }
   | { do: 'refresh' }
   | { do: 'screenshot'; id: number }
 
@@ -16,6 +18,10 @@ export type FromHelper =
   | { is: 'loaded' }
   /** The screen's size in device pixels, before the first frame */
   | { is: 'screen'; width: number; height: number }
+  /** It can be touched and typed on. */
+  | { is: 'ready' }
+  /** `ok`: all of the input since the one before it reached the phone */
+  | { is: 'settled'; id: number; ok: boolean }
   | { is: 'frame'; frame: Extract<DeviceFrame, { kind: 'h264' }> }
   | { is: 'picture'; id: number; png: Uint8Array | null }
   /** It can't go on: `detail` is for the log. */

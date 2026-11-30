@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import type { GuiSession } from './helpers/session'
 import { expect, test } from './helpers/test'
+import { ask, installToolAgent, type ToolResult } from './helpers/tool-agent'
 
 // The iPhone preview with a real simulator (main/device/iphone.ts): boots one, so only on
 // request. Nothing shows: the simulator has no window, and Gui's is hidden with GUI_E2E_HIDDEN=1.
@@ -157,7 +158,6 @@ test('a web page on an iPhone, touched and typed into', async ({ launch }) => {
   const began = await showPhone(session)
   const state = await device(session)
   if (state.status !== 'running') throw new Error('Not running')
-  expect(state.orientation).toBe('portrait')
   expect(state.screen.height).toBeGreaterThan(state.screen.width)
   console.log(`[e2e] ${state.name} ${JSON.stringify(state.screen)} @${state.scale}x`)
   expect(booted()).toHaveLength(1)
@@ -251,6 +251,76 @@ test('a web page on an iPhone, touched and typed into', async ({ launch }) => {
   await expect.poll(booted, { timeout: 30_000 }).toEqual([])
   await expect.poll(() => helpers(session)).toEqual([])
   expect(running(helper)).toBe(false)
+})
+
+test('what is typed is in its field before the next tap, the user’s and the agent’s', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  const { chrome } = session
+  const { port } = server.address() as AddressInfo
+  await session.waitForPreview()
+  writeFileSync(join(session.fixture.root, 'index.html'), page(port))
+  await showPhone(session)
+  const state = await device(session)
+  if (state.status !== 'running') throw new Error('Not running')
+  await expect.poll(() => heard.some(({ kind }) => kind === 'load'), BOOT).toBe(true)
+  const id = (await session.state()).preview.deviceSession ?? ''
+  const { width, height } = state.screen
+  /** A tap as long as a person's, of which nothing is waited for. */
+  const tap = (y: number) =>
+    chrome.evaluate(
+      async ({ id, at }) => {
+        const touch = { kind: 'touch', pointer: 0, at } as const
+        window.gui.deviceInput(id, { ...touch, phase: 'down' } as never)
+        await new Promise((resolve) => setTimeout(resolve, 60))
+        window.gui.deviceInput(id, { ...touch, phase: 'up' } as never)
+      },
+      { id, at: { x: width / 2, y: height * y } },
+    )
+  await expect
+    .poll(
+      async () => {
+        await tap(0.36)
+        return heard.some(({ kind }) => kind === 'touch')
+      },
+      { ...BOOT, intervals: [2000] },
+    )
+    .toBe(true)
+  await session.app.evaluate(() => new Promise((resolve) => setTimeout(resolve, 3000)))
+
+  const order = () =>
+    [...heard]
+      .sort((a, b) => a.at - b.at)
+      .filter(({ kind }) => kind === 'touch' || kind === 'typed')
+      .map(({ kind, value }) => value ?? kind)
+  heard = []
+  await tap(0.6)
+  await chrome.evaluate((id) => window.gui.deviceInput(id, { kind: 'text', text: 'abc' }), id)
+  await tap(0.3)
+  await expect.poll(order, { timeout: 30_000 }).toEqual(['touch', 'a', 'ab', 'abc', 'touch'])
+
+  await installToolAgent(session)
+  const [shot] = (await ask(session, [{ name: 'preview_screenshot' }])) as [ToolResult]
+  const size = /(\d+)×(\d+) image/.exec(shot.content.map(({ text }) => text ?? '').join(''))
+  const at = (y: number) => ({ x: Number(size?.[1]) / 2, y: Number(size?.[2]) * y })
+  // The field has moved up from under the keyboard; its Paste bubble is in its middle.
+  heard = []
+  const long = 'x'.repeat(200)
+  const began = Date.now()
+  const answers = await ask(session, [
+    { name: 'preview_click', args: at(0.42) },
+    { name: 'preview_type', args: { text: 'café' } },
+    { name: 'preview_type', args: { text: long } },
+    { name: 'preview_click', args: at(0.2) },
+  ])
+  console.log(`[e2e] ${long.length} keys typed by the agent in ${Date.now() - began} ms`)
+  expect(answers.map((answer) => answer.isError ?? false)).toEqual([false, true, false, false])
+  expect(answers[1]?.content[0]?.text).toContain('no key for é')
+  // Every key landed, between the two taps: the caret is wherever the first one put it.
+  await expect
+    .poll(() => order().map((each) => (each === 'touch' ? each : each.length)))
+    .toEqual(['touch', ...Array.from(long, (_, i) => 'abc'.length + i + 1), 'touch'])
 })
 
 for (const how of ['quit', 'killed']) {

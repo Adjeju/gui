@@ -10,7 +10,7 @@ import type {
 /** What a driver tells its session, from `start` until `dispose`. */
 export interface DeviceEvents {
   frame(frame: DeviceFrame): void
-  /** Starting with a name, running (again after it turned), or failed since it ran */
+  /** Starting with a name, running (once input reaches it too), or failed since it ran */
   state(state: Extract<DeviceState, { status: 'starting' }> | RunningDevice | DeviceProblem): void
 }
 
@@ -33,6 +33,10 @@ export interface DeviceDriver {
   open(url: string): Promise<void>
   /** Never throws: input a phone can't take is dropped. */
   input(event: DeviceInput): void
+  /** Settles once the input so far has reached the phone; rejects when that fails or takes too long. */
+  settled(): Promise<void>
+  /** What in `text` the phone's keyboard has no keys for, each once; `input` leaves it out. */
+  untypeable(text: string): string[]
   /** The screen now, as a PNG. */
   screenshot(): Promise<Uint8Array>
   /** Sends a whole picture soon (a JPEG, or an H.264 key frame): someone started watching. */

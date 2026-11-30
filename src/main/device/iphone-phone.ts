@@ -1,0 +1,266 @@
+import { MAX_DEVICE_TEXT } from '../../shared/bounded'
+import { annexB, type H264Setup, readAvcC } from './h264'
+import { Fingers, keyFor, SHIFT, type TouchCall, type TouchPhase } from './iphone-input'
+import type { FromHelper, HelperInput } from './iphone-protocol'
+
+// What the helper process (iphone-helper.ts) does with a simulator: reads its screen, touches
+// it and types, through serve-sim's native code.
+
+/** The part of serve-sim's native code used here (its src/native.ts). */
+export interface Native {
+  SimCapture: new (
+    udid: string,
+    mjpegFps: number,
+    mjpegQuality: number,
+    maxDimension: number,
+    h264Fps: number,
+    h264Bitrate: number,
+    screen: number,
+  ) => {
+    start(): Promise<void>
+    stop(): Promise<void>
+    screenSize(): Promise<{ width: number; height: number; screenId?: number }>
+    subscribe(
+      codec: number,
+      frame: (data: Uint8Array, width: number, height: number) => Promise<void>,
+    ): Promise<unknown>
+    updateStreamSettings(
+      mjpegFps: number,
+      mjpegQuality: number,
+      maxDimension: number,
+      h264Fps: number,
+      h264Bitrate: number,
+    ): Promise<void>
+    screenshot(screen: number, maxWidth: number): Promise<Uint8Array>
+  }
+  SimHID: new (
+    udid: string,
+  ) => {
+    setScreen(screen: number): Promise<boolean>
+    touch(
+      phase: TouchPhase,
+      x: number,
+      y: number,
+      w: number,
+      h: number,
+      edge: number,
+    ): Promise<void>
+    multiTouch(
+      phase: TouchPhase,
+      x1: number,
+      y1: number,
+      x2: number,
+      y2: number,
+      w: number,
+      h: number,
+    ): Promise<void>
+    key(phase: 'down' | 'up', usage: number): Promise<void>
+  }
+}
+
+const AVCC = 1
+/** A packet: its length in four bytes, what it is in one, and what it holds. */
+const HEADER = 5
+const SETUP = 1
+const KEY = 2
+const DELTA = 3
+const MAIN_SCREEN = 1
+const FPS = 60
+const BITRATE = 6_000_000
+/** The encoder's own key frames come every 5 to 6 seconds; a decoder in trouble waits for one. */
+const KEY_EVERY_MS = 2000
+/** Keys sent before the keyboard of a field just tapped is up may be lost. */
+const KEYBOARD_UP_MS = 1000
+/**
+ * A key is sent in a moment, but a phone takes about 10 ms over each: sent faster, they pile up
+ * in it, where a touch overtakes them.
+ */
+const KEY_MS = 20
+/** Until the page has the last key sent: some 50 ms, 110 on a busy Mac. */
+const KEY_LANDS_MS = 300
+const RETRY_MS = 250
+/** Enough for a phone's first boot on a slow Mac. */
+const READY_MS = 60_000
+
+type Hid = InstanceType<Native['SimHID']>
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+const said = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** Until it works, or time is up and the last error is thrown. */
+async function retry<T>(attempt: () => Promise<T>): Promise<T> {
+  const until = Date.now() + READY_MS
+  for (;;) {
+    try {
+      return await attempt()
+    } catch (error) {
+      if (Date.now() > until) throw error
+      await wait(RETRY_MS)
+    }
+  }
+}
+
+export class Phone {
+  private readonly capture: InstanceType<Native['SimCapture']>
+  private hid: Hid | null = null
+  private screen: { width: number; height: number } | null = null
+  private setup: H264Setup | null = null
+  private bitrate = BITRATE
+  private readonly fingers = new Fingers()
+  /** Touches and keys, one after another, in the order they came. */
+  private queue: Promise<unknown> = Promise.resolve()
+  /** Some of it didn't reach the phone, since `settle` last said. */
+  private missed = false
+  /** Characters in the queue */
+  private typing = 0
+  /** When the last finger lifted, and the last key was sent */
+  private touched = 0
+  private keyed = 0
+  /** How long this gesture waited in the queue: the rest of it keeps its pace. */
+  private late = 0
+
+  constructor(
+    private readonly native: Native,
+    private readonly udid: string,
+    private readonly send: (message: FromHelper) => void,
+    private readonly keyMs = KEY_MS,
+  ) {
+    this.capture = new native.SimCapture(udid, FPS, 0.7, 0, FPS, BITRATE, 0)
+  }
+
+  async start() {
+    try {
+      // Right after it boots, a phone has no screen yet.
+      await retry(() => this.capture.start())
+      await this.capture.subscribe(AVCC, (...frame) => this.frame(...frame))
+      setInterval(() => this.refresh(), KEY_EVERY_MS)
+    } catch (error) {
+      return this.send({ is: 'failed', stage: 'screen', detail: said(error) })
+    }
+    try {
+      this.hid = await retry(async () => {
+        // Its setup is kept per instance, failed or not.
+        const hid = new this.native.SimHID(this.udid)
+        if ((await hid.setScreen(MAIN_SCREEN)) === false) throw new Error('No keyboard')
+        return hid
+      })
+      this.send({ is: 'ready' })
+    } catch (error) {
+      this.send({ is: 'failed', stage: 'input', detail: said(error) })
+    }
+  }
+
+  /** A key frame: the encoder has no call for one, but starts over for another bitrate. */
+  refresh() {
+    this.bitrate = this.bitrate === BITRATE ? BITRATE + 1 : BITRATE
+    this.capture.updateStreamSettings(FPS, 0.7, 0, FPS, this.bitrate).catch(() => undefined)
+  }
+
+  async screenshot(id: number) {
+    const png = await this.capture.screenshot(MAIN_SCREEN, 0).catch(() => null)
+    this.send({ is: 'picture', id, png: png && new Uint8Array(png) })
+  }
+
+  input(input: HelperInput) {
+    const { hid } = this
+    if (!hid) return
+    if (input.kind === 'text') {
+      for (const char of input.text) {
+        if (this.typing >= MAX_DEVICE_TEXT) {
+          this.missed = true
+          return
+        }
+        this.typing++
+        this.enqueue(() => this.type(hid, char)).finally(() => this.typing--)
+      }
+      return
+    }
+    const call = this.fingers.touch(input)
+    const came = Date.now()
+    if (call) this.enqueue(() => this.touch(hid, call, came))
+  }
+
+  /** Answers once what came before it is done. */
+  settle(id: number) {
+    this.queue = this.queue.then(async () => {
+      await this.keysLanded()
+      this.send({ is: 'settled', id, ok: !this.missed })
+      this.missed = false
+    })
+  }
+
+  private enqueue(act: () => Promise<void>) {
+    const done = this.queue.then(act).catch(() => {
+      this.missed = true
+    })
+    this.queue = done
+    return done
+  }
+
+  /** `came`: when it was asked for. A tap that waited is as long as it was, not a blink. */
+  private async touch(hid: Hid, { phase, points }: TouchCall, came: number) {
+    const { screen } = this
+    if (!screen) return
+    if (phase === 'begin') {
+      await this.keysLanded()
+      this.late = Date.now() - came
+    }
+    const early = came + this.late - Date.now()
+    if (early > 0) await wait(early)
+    if (phase === 'end') this.touched = Date.now()
+    const { width, height } = screen
+    const [a, b] = points.map(({ x, y }) => ({ x: x / width, y: y / height }))
+    if (a && b) await hid.multiTouch(phase, a.x, a.y, b.x, b.y, width, height)
+    else if (a) await hid.touch(phase, a.x, a.y, width, height, 0)
+  }
+
+  /** Characters with no key are left out: a simulator takes no paste from its keyboard. */
+  private async type(hid: Hid, char: string) {
+    const key = keyFor(char)
+    if (!key) return
+    const early = this.touched + KEYBOARD_UP_MS - Date.now()
+    if (early > 0) await wait(early)
+    if (key.shift) await hid.key('down', SHIFT)
+    try {
+      await hid.key('down', key.usage)
+      await hid.key('up', key.usage)
+    } finally {
+      if (key.shift) await hid.key('up', SHIFT)
+    }
+    this.keyed = Date.now()
+    if (this.keyMs) await wait(this.keyMs)
+  }
+
+  private async keysLanded() {
+    const early = this.keyed + KEY_LANDS_MS - Date.now()
+    if (early > 0) await wait(early)
+  }
+
+  private async frame(data: Uint8Array, width: number, height: number) {
+    const kind = data[HEADER - 1]
+    const held = data.subarray(HEADER)
+    try {
+      if (kind === SETUP) this.setup = readAvcC(held)
+      else if (kind === KEY || kind === DELTA) this.packet(held, kind === KEY, width, height)
+    } catch (error) {
+      this.send({ is: 'failed', stage: 'screen', detail: said(error) })
+    }
+  }
+
+  /** `annexB` copies: the native code reuses the packet's memory. */
+  private packet(data: Uint8Array, key: boolean, width: number, height: number) {
+    const { setup } = this
+    if (!setup) return
+    if (!this.screen) {
+      this.screen = { width, height }
+      this.send({ is: 'screen', width, height })
+    }
+    if (key) {
+      const config = { codec: setup.codec, width, height }
+      const whole = annexB(data, setup.parameterSets)
+      this.send({ is: 'frame', frame: { kind: 'h264', key: true, data: whole, config } })
+    } else {
+      this.send({ is: 'frame', frame: { kind: 'h264', key: false, data: annexB(data) } })
+    }
+  }
+}

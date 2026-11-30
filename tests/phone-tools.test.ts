@@ -4,6 +4,7 @@ import { registerPreviewTools } from '../src/main/mcp-preview-tools'
 import { PhoneTools, type ShownPhone } from '../src/main/phone-tools'
 import { PreviewTools } from '../src/main/preview-tools'
 import { describeRegion, describeViewport } from '../src/main/prompt'
+import { MAX_DEVICE_TEXT } from '../src/shared/bounded'
 import { shotPoint } from '../src/shared/coords'
 import type { DeviceInput, DeviceState } from '../src/shared/device'
 
@@ -37,12 +38,13 @@ class Picture implements EncodableImage {
 function phone() {
   const inputs: DeviceInput[] = []
   const urls: (string | null)[] = []
+  /** What the next waits for the phone do */
+  const settles: (() => Promise<void>)[] = []
   let state: DeviceState = {
     status: 'running',
     name: 'iPhone 17',
     screen: SCREEN,
     scale: 3,
-    orientation: 'portrait',
   }
   const session = {
     id: 'one',
@@ -50,13 +52,19 @@ function phone() {
       return state
     },
     input: (input: DeviceInput) => void inputs.push(input),
+    settled: () => settles.shift()?.() ?? Promise.resolve(),
+    untypeable: () => on.without,
     screenshot: async () => new Uint8Array([1]),
     setUrl: (url: string | null) => void urls.push(url),
     reopen: () => void urls.push('again'),
   }
   const shown: ShownPhone = { name: 'iPhone', session, shown: true }
   let showing: ShownPhone | null = shown
-  return {
+  const on = {
+    /** What it has no keys for */
+    without: [] as string[],
+    session,
+    settles,
     host: () => showing,
     inputs,
     urls,
@@ -72,6 +80,7 @@ function phone() {
       state = next
     },
   }
+  return on
 }
 
 function phoneTools() {
@@ -120,17 +129,65 @@ describe('places on the phone', () => {
     expect(on.touches()).toEqual(['down 0,0', 'up 0,0', 'down 130,0', 'up 130,0', 'text'])
   })
 
-  test('a turned phone, or another, needs another screenshot', async () => {
+  test('another phone needs another screenshot', async () => {
     const { on, tools } = phoneTools()
     await tools.screenshot()
-    on.become({
-      status: 'running',
-      name: 'iPhone 17',
-      screen: { width: 2556, height: 1179 },
-      scale: 3,
-      orientation: 'landscape',
+    on.set({ session: { ...on.session, id: 'two' } })
+    await expect(tools.tap(shotPoint(1, 1))).rejects.toThrow('Take preview_screenshot first')
+    expect(on.inputs).toEqual([])
+  })
+
+  test('they answer once the phone has taken it, and say when it may not have', async () => {
+    const { on, tools } = phoneTools()
+    await tools.screenshot()
+    let taken!: () => void
+    // The user's own input first, which may have failed; then the agent's.
+    on.settles.push(
+      () => Promise.reject(new Error('The user’s')),
+      () =>
+        new Promise((resolve) => {
+          taken = resolve
+        }),
+    )
+    let answered = false
+    const typing = tools.type('abc').then(() => {
+      answered = true
     })
-    await expect(tools.tap(shotPoint(1, 1))).rejects.toThrow('was turned')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(on.inputs).toEqual([{ kind: 'text', text: 'abc' }])
+    expect(answered).toBe(false)
+    const tapping = tools.tap(shotPoint(0, 0))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(on.touches()).toEqual(['text'])
+    taken()
+    await typing
+    await tapping
+    expect(on.touches()).toEqual(['text', 'down 0,0', 'up 0,0'])
+    for (const act of [
+      () => tools.type('a'),
+      () => tools.press('Home'),
+      () => tools.tap(shotPoint(0, 0)),
+      () => tools.scroll(null, shotPoint(0, 100)),
+    ]) {
+      on.settles.push(
+        async () => {},
+        () => Promise.reject(new Error('Not taken')),
+      )
+      await expect(act()).rejects.toThrow('Not taken')
+    }
+  })
+
+  test('a text with what no key types is refused whole, and says what', async () => {
+    const { on, tools } = phoneTools()
+    on.without = ['é', '–', '👍🏽', '\u00a0']
+    await expect(tools.type('café')).rejects.toThrow(
+      "Nothing was typed: the iPhone's keyboard here has no key for é – 👍🏽 U+00A0.",
+    )
+    expect(on.inputs).toEqual([])
+    expect(() => tools.type('x'.repeat(MAX_DEVICE_TEXT + 1))).toThrow('1000 characters at most')
+    on.without = []
+    await tools.type('a\r\nb')
+    expect(on.inputs).toEqual([{ kind: 'text', text: 'a\nb' }])
   })
 
   test('nothing reaches a phone that isn’t on screen', async () => {

@@ -70,14 +70,14 @@ test('a phone in place of the web preview', async ({ launch }) => {
   const id = (await state()).preview.deviceSession ?? ''
   await chrome.evaluate((id) => {
     window.gui.deviceInput(id, { kind: 'key', key: 'home' })
-    window.gui.deviceInput('another', { kind: 'key', key: 'lock' })
-    window.gui.deviceInput(id, { kind: 'rotate', to: 'landscape' })
+    window.gui.deviceInput('another', { kind: 'key', key: 'home' })
+    window.gui.deviceInput(id, { kind: 'text', text: 'a' })
   }, id)
   await expect
     .poll(async () => (await app.evaluate(phone))?.inputs)
     .toEqual([
       { kind: 'key', key: 'home' },
-      { kind: 'rotate', to: 'landscape' },
+      { kind: 'text', text: 'a' },
     ])
 
   // Opened again (in a tab of its own), the project is on a phone as it was left; closing the
@@ -296,6 +296,33 @@ test('the mouse, the wheel and the keys reach the phone', async ({ launch }) => 
   )
   expect(free).toEqual([true, true, true])
   expect(await told()).toEqual([])
+
+  // Another tab chosen by the keyboard, mid-press or mid-scroll: the finger lifts.
+  const { activeTab } = await session.state()
+  const away = async () => {
+    await chrome.evaluate(() => window.gui.newTab())
+    await expect(phoneScreen(chrome)).toHaveCount(0)
+    await expect.poll(async () => (await told()).at(-1)).toMatch(/^up/)
+    expect((await told()).filter((line) => /^(down|up)/.test(line))).toHaveLength(2)
+    await chrome.evaluate((tab) => window.gui.selectTab(tab), activeTab)
+    await expect(phoneScreen(chrome)).toBeVisible()
+    await app.evaluate(forget)
+  }
+  await chrome.mouse.move(box.x + 60, box.y + 100)
+  await chrome.mouse.down()
+  await expect.poll(told).toHaveLength(1)
+  await away()
+  await chrome.mouse.up()
+  // The wheel's finger is down until it pauses, so the tab changes right after.
+  await chrome.evaluate(() => {
+    document.addEventListener('wheel', () => window.gui.newTab(), { once: true })
+  })
+  await chrome.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await chrome.mouse.wheel(0, 60)
+  await expect(phoneScreen(chrome)).toHaveCount(0)
+  await expect.poll(async () => (await told()).at(-1)).toMatch(/^up/)
+  await chrome.evaluate((tab) => window.gui.selectTab(tab), activeTab)
+  await expect(phoneScreen(chrome)).toBeVisible()
 
   // The viewports' menu items go back to the page.
   await app.evaluate(({ Menu }) => {

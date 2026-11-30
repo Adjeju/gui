@@ -1,8 +1,9 @@
 import { app } from 'electron'
 import type { DeviceFrame, DeviceInput, DeviceReason } from '../../shared/device'
 import { type DeviceDriver, DeviceError, type DeviceEvents } from './driver'
+import { untypeable } from './iphone-input'
 import { type Helper, type Keeper, keepBooted, startHelper } from './iphone-process'
-import type { FromHelper } from './iphone-protocol'
+import type { FromHelper, ToHelper } from './iphone-protocol'
 import { iPhoneProblem } from './iphone-setup'
 import { type Claim, type Run, run, Simulators, XCRUN } from './simulators'
 
@@ -24,6 +25,8 @@ const BOOT_MS = 120_000
 const FIRST_FRAME_MS = 90_000
 const LOAD_MS = 20_000
 const PICTURE_MS = 10_000
+/** Enough to type MAX_DEVICE_TEXT. */
+const SETTLE_MS = 60_000
 /** A phone just booted, the first time above all, opens nothing for a while. */
 const OPEN_MS = 180_000
 const OPEN_RETRY_MS = 1000
@@ -66,8 +69,7 @@ export const forgetLoaded = () => {
 /**
  * An iPhone simulator with no window, its screen read and touched through a helper process
  * (iphone-helper.ts). Frames: the helper encodes H.264 and posts each packet to this process,
- * which passes it on; nothing listens on a port. Portrait only for now: the simulator's frame
- * stays portrait when it turns, so `rotate` is dropped, as are the keys but Home.
+ * which passes it on; nothing listens on a port. Portrait only for now.
  */
 export class IPhone implements DeviceDriver {
   private on: DeviceEvents | null = null
@@ -77,12 +79,17 @@ export class IPhone implements DeviceDriver {
   private helper: Helper | null = null
   private timer: NodeJS.Timeout | null = null
   private screen: { width: number; height: number } | null = null
+  /** Touches and keys reach it. */
+  private ready = false
   private running = false
   private failed = false
   private disposed: Promise<void> | null = null
   private silent = 0
-  private pictures = 0
-  private readonly wanted = new Map<number, (png: Uint8Array | null) => void>()
+  /** What the helper was asked and hasn't answered */
+  private asks = 0
+  private readonly wanted = new Map<number, (answer: unknown) => void>()
+  /** Whether Home, if it was pressed, worked */
+  private home: Promise<boolean> = Promise.resolve(true)
   private readonly ended = new AbortController()
   /** Rejects when the phone breaks, or is disposed, before it runs. */
   private broke!: (error: DeviceError) => void
@@ -169,25 +176,30 @@ export class IPhone implements DeviceDriver {
     } else if (event.kind === 'key' && event.key === 'home' && this.claim) {
       const args = ['simctl', 'launch', this.claim.udid, 'com.apple.springboard']
       const { signal } = this.ended
-      this.tools
-        .run(XCRUN, args, { signal, timeout: 30_000 })
-        .catch((error: unknown) => console.error('[gui] iPhone didn’t go home', error))
+      this.home = this.tools.run(XCRUN, args, { signal, timeout: 30_000 }).then(
+        () => true,
+        (error: unknown) => {
+          console.error('[gui] iPhone didn’t go home', error)
+          return false
+        },
+      )
     }
   }
 
+  async settled() {
+    const { home } = this
+    this.home = Promise.resolve(true)
+    const done = await this.ask<boolean>((id) => ({ do: 'settle', id }), SETTLE_MS)
+    if (!(await home) || !done)
+      throw new DeviceError('other', 'The iPhone may not have taken all of that.')
+  }
+
+  untypeable(text: string) {
+    return untypeable(text)
+  }
+
   async screenshot(): Promise<Uint8Array> {
-    const { helper } = this
-    if (!helper || this.disposed) throw new DeviceError('other', 'The iPhone isn’t running.')
-    const id = ++this.pictures
-    const png = await new Promise<Uint8Array | null>((resolve) => {
-      const timer = setTimeout(() => resolve(null), PICTURE_MS)
-      this.wanted.set(id, (picture) => {
-        clearTimeout(timer)
-        resolve(picture)
-      })
-      helper.send({ do: 'screenshot', id })
-    })
-    this.wanted.delete(id)
+    const png = await this.ask<Uint8Array>((id) => ({ do: 'screenshot', id }), PICTURE_MS)
     if (!png) throw new DeviceError('other', 'The iPhone’s screen couldn’t be read.')
     return png
   }
@@ -210,6 +222,23 @@ export class IPhone implements DeviceDriver {
     for (const done of this.wanted.values()) done(null)
     this.broke(new DeviceError('other', 'The iPhone was closed.'))
     return this.disposed
+  }
+
+  /** The helper's answer; null when none comes in time, or it or the phone goes. */
+  private async ask<T>(message: (id: number) => ToHelper, ms: number): Promise<T | null> {
+    const { helper } = this
+    if (!helper || this.disposed) throw new DeviceError('other', 'The iPhone isn’t running.')
+    const id = ++this.asks
+    const answer = await new Promise<unknown>((resolve) => {
+      const timer = setTimeout(() => resolve(null), ms)
+      this.wanted.set(id, (answer) => {
+        clearTimeout(timer)
+        resolve(answer)
+      })
+      helper.send(message(id))
+    })
+    this.wanted.delete(id)
+    return answer as T | null
   }
 
   /** Starts the helper, unless `check` did. */
@@ -238,6 +267,8 @@ export class IPhone implements DeviceDriver {
   private hear(message: FromHelper) {
     if (this.disposed) return
     if (message.is === 'loaded') this.loaded(true)
+    else if (message.is === 'ready') this.ready = true
+    else if (message.is === 'settled') this.wanted.get(message.id)?.(message.ok)
     else if (message.is === 'screen') {
       this.screen = { width: message.width, height: message.height }
     } else if (message.is === 'picture') this.wanted.get(message.id)?.(message.png)
@@ -252,14 +283,13 @@ export class IPhone implements DeviceDriver {
   private frame(frame: DeviceFrame) {
     this.silent = 0
     if (this.failed) return
-    if (!this.running && this.claim && this.screen) {
+    if (!this.running && this.ready && this.claim && this.screen) {
       this.running = true
       this.on?.state({
         status: 'running',
         name: this.claim.model,
         screen: this.screen,
         scale: this.claim.scale,
-        orientation: 'portrait',
       })
       this.firstFrame()
     }

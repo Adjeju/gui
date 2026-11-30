@@ -22,7 +22,7 @@ import { FramePainter } from './device-frames'
 import {
   devicePixelAt,
   POINTER,
-  pastedInputs,
+  pastedText,
   placeDevice,
   typedText,
   WheelDrag,
@@ -78,7 +78,7 @@ export function DeviceScreen({
     )
 
   const wheel = useRef<WheelDrag | null>(null)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `send` reads what's current; a turned phone starts over.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `send` reads what's current; another screen starts over.
   useEffect(() => {
     const drag = new WheelDrag({ screen, scale }, send)
     wheel.current = drag
@@ -144,7 +144,8 @@ export function DeviceScreen({
         }}
         onPaste={(event) => {
           event.preventDefault()
-          for (const input of pastedInputs(event.clipboardData.getData('text/plain'))) send(input)
+          const text = pastedText(event.clipboardData.getData('text/plain'))
+          if (text) send({ kind: 'text', text })
         }}
       />
       {selecting && (

@@ -22,7 +22,6 @@ import {
   shotPoint,
   shotRect,
   shotRectFromDevice,
-  viewFromDevice,
   viewFromViewport,
   viewPoint,
   viewportFromPage,
@@ -67,7 +66,6 @@ describe('canvas board coordinate spaces', () => {
 
 test('a phone’s pixels are its view’s over the scale it’s drawn at', () => {
   expect(deviceFromView(viewPoint(10, 20), 0.25)).toEqual(devicePoint(40, 80))
-  expect(viewFromDevice(devicePoint(40, 80), 0.25)).toEqual(viewPoint(10, 20))
   expect(deviceRectFromView(viewRect(1, 2, 3, 4), 0.5)).toEqual(deviceRect(2, 4, 6, 8))
   expect(viewRectFromDevice(deviceRect(2, 4, 6, 8), 0.5)).toEqual(viewRect(1, 2, 3, 4))
 })

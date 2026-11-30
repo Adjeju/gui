@@ -1,3 +1,4 @@
+import { MAX_DEVICE_TEXT } from '../shared/bounded'
 import {
   type DevicePoint,
   deviceFromShot,
@@ -16,7 +17,10 @@ export interface ShownPhone {
   name: string
   /** Null until there is one */
   session:
-    | ({ id: string } & Pick<DeviceSession, 'state' | 'input' | 'screenshot' | 'setUrl' | 'reopen'>)
+    | ({ id: string } & Pick<
+        DeviceSession,
+        'state' | 'input' | 'settled' | 'untypeable' | 'screenshot' | 'setUrl' | 'reopen'
+      >)
     | null
   /** Its screen is drawn: the phone and the app are both up */
   shown: boolean
@@ -39,11 +43,21 @@ const DRAG_MS = 320
 const DRAG_STEPS = 20
 const REST_MS = 80
 
+const RESTARTED = 'The phone was started again; take preview_screenshot.'
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 /** What a tool that needs the web page says while a phone is in its place. */
 export const phoneRefusal = (name: string) =>
   `The preview is on an ${name}, where this doesn't work: use preview_screenshot, preview_click or preview_scroll with x and y, preview_type and preview_press without a selector, preview_wait with ms, preview_navigate or preview_reload.`
+
+/** What has no place in a sentence, such as a control character, by its number. */
+const named = (shown: string) =>
+  /[\p{C}\p{Z}]/u.test(shown) && !/\p{Extended_Pictographic}/u.test(shown)
+    ? `U+${(shown.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}`
+    : shown
+/** Characters a refusal names */
+const MAX_NAMED = 20
 
 /**
  * What the agent can do with a phone in the preview: see its screen, touch it and type.
@@ -131,14 +145,30 @@ export class PhoneTools {
       throw new Error(
         `Pass the text to type; on the ${this.name}, preview_press with Backspace deletes.`,
       )
-    return this.queued(() => this.running().session.input({ kind: 'text', text }))
+    const typed = text.replaceAll(/\r\n?/g, '\n')
+    if (typed.length > MAX_DEVICE_TEXT)
+      throw new Error(
+        `The ${this.name} is typed on key by key: pass ${MAX_DEVICE_TEXT} characters at most.`,
+      )
+    return this.queued(async () => {
+      const { session } = this.running()
+      const without = session.untypeable(typed)
+      if (without.length)
+        throw new Error(
+          `Nothing was typed: the ${this.name}'s keyboard here has no key for ${without.slice(0, MAX_NAMED).map(named).join(' ')}.`,
+        )
+      await this.done(session, () => session.input({ kind: 'text', text: typed }))
+    })
   }
 
   press(key: PreviewKey) {
     const input = PHONE_KEYS[key]
     if (!input)
       throw new Error(`The ${this.name} has only ${Object.keys(PHONE_KEYS).join(', ')} to press.`)
-    return this.queued(() => this.running().session.input(input))
+    return this.queued(async () => {
+      const { session } = this.running()
+      await this.done(session, () => session.input(input))
+    })
   }
 
   async wait(ms = 1000) {
@@ -168,17 +198,12 @@ export class PhoneTools {
     return onScreen(deviceFromShot(at, shot.scale), shot.screen)
   }
 
-  /** The agent's screenshot, while it's still of the screen as it is. */
+  /** The agent's screenshot, while the phone it's of is there. */
   private lastShot() {
-    const { session, state } = this.running()
+    const { session } = this.running()
     const { shot } = this
     if (!shot || shot.session !== session.id)
       throw new Error('Take preview_screenshot first: x and y are in its pixels.')
-    const { width, height } = state.screen
-    if (shot.screen.width !== width || shot.screen.height !== height)
-      throw new Error(
-        `The ${this.name} was turned since the last preview_screenshot: take another.`,
-      )
     return { session, shot }
   }
 
@@ -188,10 +213,19 @@ export class PhoneTools {
   ) {
     return this.queued(async () => {
       const { session } = this.lastShot()
-      await act((phase, at) => session.input({ kind: 'touch', phase, pointer: POINTER, at }))
-      if (this.running().session.id !== session.id)
-        throw new Error('The phone was started again; take preview_screenshot.')
+      await this.done(session, () =>
+        act((phase, at) => session.input({ kind: 'touch', phase, pointer: POINTER, at })),
+      )
+      if (this.running().session.id !== session.id) throw new Error(RESTARTED)
     })
+  }
+
+  /** Acts once the user's own input is through, and waits until the phone has taken it. */
+  private async done(session: NonNullable<ShownPhone['session']>, act: () => void | Promise<void>) {
+    await session.settled().catch(() => undefined)
+    if (this.running().session.id !== session.id) throw new Error(RESTARTED)
+    await act()
+    await session.settled()
   }
 
   private queued<T>(act: () => T | Promise<T>): Promise<T> {

@@ -56,3 +56,12 @@ row(0x33, ";'`,./", ':"~<>?')
 
 /** The key that types `char`; undefined when the keyboard has none, as for é or an emoji. */
 export const keyFor = (char: string) => keys.get(char)
+
+/** What in `text` has no key, as a reader sees it: é is one, however it's put together. */
+export const untypeable = (text: string) => [
+  ...new Set(
+    [...new Intl.Segmenter().segment(text)]
+      .map(({ segment }) => segment)
+      .filter((shown) => [...shown].some((char) => !keyFor(char))),
+  ),
+]

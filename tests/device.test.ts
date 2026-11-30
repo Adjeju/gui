@@ -6,7 +6,7 @@ import { FramePipe, type FramePort } from '../src/main/device/frames'
 import { type DeviceSession, showDevice } from '../src/main/device/session'
 import { deviceUrl } from '../src/main/device/url'
 import { ProjectResources } from '../src/main/project-resources'
-import { MAX_DEVICE_FRAMES_IN_FLIGHT } from '../src/shared/bounded'
+import { MAX_DEVICE_FRAMES_IN_FLIGHT, MAX_DEVICE_TEXT } from '../src/shared/bounded'
 import { devicePoint } from '../src/shared/coords'
 import {
   DEVICE_UNDRAWN,
@@ -62,6 +62,10 @@ class TestPort implements FramePort {
   undrawn() {
     this.heard.get('message')?.({ data: DEVICE_UNDRAWN })
   }
+  /** The page that drew it is gone. */
+  lost() {
+    this.heard.get('close')?.()
+  }
 }
 
 function show(resources: ProjectResources, driver: DeviceDriver = fake()) {
@@ -101,13 +105,52 @@ describe('device session', () => {
       'starting',
       'running',
     ])
-    session.input({ kind: 'rotate', to: 'landscape' })
-    expect(states.at(-1)).toMatchObject({
-      orientation: 'landscape',
-      screen: { width: 1688, height: 780 },
-    })
-    // Turned, it's still the one that came up.
     expect(usage).toEqual([['phone_preview_started', { kind: 'iphone' }]])
+  })
+
+  test('fingers down lift, where they are, when the port closes or is replaced', async () => {
+    const driver = fake()
+    const { session } = show(opening(), driver)
+    await running(session)
+    const touch = (phase: 'down' | 'move' | 'up', pointer: number, x: number) =>
+      session.input({ kind: 'touch', phase, pointer, at: devicePoint(x, 0) })
+    const told = () =>
+      driver.inputs.splice(0).map((input) => {
+        if (input.kind !== 'touch') throw new Error('Not a touch')
+        return `${input.phase} ${input.pointer} ${input.at.x}`
+      })
+    const first = new TestPort()
+    session.watch(first)
+    touch('down', 0, 1)
+    touch('move', 0, 2)
+    touch('down', 1, 8)
+    first.lost()
+    expect(told()).toEqual(['down 0 1', 'move 0 2', 'down 1 8', 'up 0 2', 'up 1 8'])
+    const second = new TestPort()
+    session.watch(second)
+    expect(told()).toEqual([])
+    touch('down', 0, 3)
+    touch('up', 0, 3)
+    touch('down', 0, 4)
+    session.watch(new TestPort())
+    expect(second.closed).toBe(true)
+    // Its page going afterwards changes nothing.
+    touch('down', 0, 5)
+    second.lost()
+    expect(told()).toEqual(['down 0 3', 'up 0 3', 'down 0 4', 'up 0 4', 'down 0 5'])
+  })
+
+  test('input is settled only on a phone that runs', async () => {
+    const driver = fake()
+    let settled = 0
+    driver.settled = async () => void settled++
+    const { session } = show(opening(), driver)
+    await expect(session.settled()).rejects.toThrow('isn’t running')
+    await running(session)
+    await session.settled()
+    await session.dispose()
+    await expect(session.settled()).rejects.toThrow('isn’t running')
+    expect(settled).toBe(1)
   })
 
   test('closing the project ends the driver, and waits for it', async () => {
@@ -380,7 +423,7 @@ test('device input is checked before a driver sees it', () => {
   expect(isDeviceInput({ kind: 'touch', phase: 'move', pointer: 1, at })).toBe(true)
   expect(isDeviceInput({ kind: 'text', text: 'a\n' })).toBe(true)
   expect(isDeviceInput({ kind: 'key', key: 'home' })).toBe(true)
-  expect(isDeviceInput({ kind: 'rotate', to: 'landscape' })).toBe(true)
+  expect(isDeviceInput({ kind: 'text', text: 'x'.repeat(MAX_DEVICE_TEXT) })).toBe(true)
   for (const bad of [
     null,
     { kind: 'touch', phase: 'hover', pointer: 0, at },
@@ -389,7 +432,9 @@ test('device input is checked before a driver sees it', () => {
     { kind: 'touch', phase: 'down', pointer: 0 },
     { kind: 'text', text: '' },
     { kind: 'key', key: 'power' },
-    { kind: 'rotate', to: 'left' },
+    { kind: 'key', key: 'lock' },
+    { kind: 'rotate', to: 'landscape' },
+    { kind: 'text', text: 'x'.repeat(MAX_DEVICE_TEXT + 1) },
   ])
     expect(isDeviceInput(bad)).toBe(false)
 })

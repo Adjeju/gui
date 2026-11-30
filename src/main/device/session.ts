@@ -93,10 +93,19 @@ export class DeviceSession {
     this.driver.input(event)
   }
 
+  /** Once the input so far has reached the phone. */
+  async settled() {
+    this.assertRunning()
+    await this.driver.settled()
+  }
+
+  /** What in `text` the phone can't type. */
+  untypeable(text: string) {
+    return this.driver.untypeable(text)
+  }
+
   async screenshot(): Promise<Uint8Array> {
-    if (!this.going || this.current.status !== 'running') {
-      throw new DeviceError('other', 'The phone isn’t running.')
-    }
+    this.assertRunning()
     return this.driver.screenshot()
   }
 
@@ -133,6 +142,11 @@ export class DeviceSession {
     return this.ended
   }
 
+  private assertRunning() {
+    if (this.going && this.current.status === 'running') return
+    throw new DeviceError('other', 'The phone isn’t running.')
+  }
+
   private lift() {
     for (const [pointer, at] of this.fingers)
       this.input({ kind: 'touch', phase: 'up', pointer, at })
@@ -149,9 +163,8 @@ export class DeviceSession {
     state: (state) => {
       if (!this.going) return
       if (state.status === 'failed' || state.status === 'needs_setup') return this.fail(state)
-      const came = state.status === 'running' && this.current.status !== 'running'
       this.set(state)
-      if (!came) return
+      if (state.status !== 'running') return
       // Whoever was watching it start has drawn nothing yet.
       if (this.pipe) this.driver.refresh()
       void this.openPage()
@@ -193,12 +206,11 @@ export class DeviceSession {
     this.changed(state)
   }
 
-  /** Counts it coming up, not turning while it's up, and how it failed. */
+  /** Counts it coming up, and how it failed. */
   private count(state: DeviceState) {
     const { kind } = this
-    if (state.status === 'running') {
-      if (this.current.status !== 'running') this.track('phone_preview_started', { kind })
-    } else if (state.status === 'failed' || state.status === 'needs_setup') {
+    if (state.status === 'running') this.track('phone_preview_started', { kind })
+    else if (state.status === 'failed' || state.status === 'needs_setup') {
       this.track('phone_preview_failed', { kind, reason: state.reason })
     }
   }

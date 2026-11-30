@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { annexB, readAvcC } from '../src/main/device/h264'
 import { forgetLoaded, IPhone, type IPhoneTools } from '../src/main/device/iphone'
-import { Fingers, keyFor } from '../src/main/device/iphone-input'
+import { Fingers, keyFor, untypeable } from '../src/main/device/iphone-input'
 import type { FromHelper, ToHelper } from '../src/main/device/iphone-protocol'
 import { forgetReady, iPhoneProblem } from '../src/main/device/iphone-setup'
 import { type Run, RunError, Simulators } from '../src/main/device/simulators'
@@ -338,6 +338,7 @@ function phone(more: Partial<IPhoneTools> = {}) {
       boot()
       await until(() => told.some((each) => each.do === 'start'))
       hear({ is: 'screen', width: 1206, height: 2622 })
+      hear({ is: 'ready' })
       frame()
       await starting
     },
@@ -393,7 +394,6 @@ describe('the iPhone driver', () => {
         name: 'iPhone 18 Pro',
         screen: { width: 1206, height: 2622 },
         scale: 3,
-        orientation: 'portrait',
       },
     ])
     expect(one.frames).toHaveLength(1)
@@ -403,6 +403,66 @@ describe('the iPhone driver', () => {
     await new Promise((resolve) => setTimeout(resolve, 100))
     stop()
     expect(last(one.states).status).toBe('running')
+  })
+
+  test('runs only once it can be touched', async () => {
+    const one = phone()
+    const starting = one.start()
+    await until(() => one.events.some((each) => each.startsWith('keep')))
+    one.boot()
+    await until(() => one.told.some((each) => each.do === 'start'))
+    one.hear({ is: 'screen', width: 1206, height: 2622 })
+    one.frame()
+    one.frame()
+    expect(one.states.map(({ status }) => status)).toEqual(['starting'])
+    one.hear({ is: 'ready' })
+    one.frame()
+    await starting
+    expect(one.states.map(({ status }) => status)).toEqual(['starting', 'running'])
+
+    // Its screen is there, but touches never will be.
+    const two = phone()
+    const failing = two.start()
+    await until(() => two.events.some((each) => each.startsWith('keep')))
+    two.boot()
+    await until(() => two.told.some((each) => each.do === 'start'))
+    two.hear({ is: 'screen', width: 1206, height: 2622 })
+    two.frame()
+    two.hear({ is: 'failed', stage: 'input', detail: 'No keyboard' })
+    await expect(failing).rejects.toMatchObject({ reason: 'stream_failed' })
+  })
+
+  test('input is settled when the helper says so, and Home with it', async () => {
+    const one = phone()
+    await one.up()
+    const stop = stream(one.frame)
+    const answer = (ok: boolean) => {
+      const asked = one.told.at(-1)
+      if (asked?.do !== 'settle') throw new Error('Not asked')
+      one.hear({ is: 'settled', id: asked.id, ok })
+    }
+    let done = false
+    const settling = one.driver.settled().then(() => {
+      done = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(done).toBe(false)
+    answer(true)
+    await settling
+    const missing = one.driver.settled()
+    answer(false)
+    await expect(missing).rejects.toThrow('may not have taken all of that')
+    xcode.fail = { launch: new RunError(1, 'no') }
+    one.driver.input({ kind: 'key', key: 'home' })
+    const home = one.driver.settled()
+    answer(true)
+    await expect(home).rejects.toThrow('may not have taken all of that')
+    // Disposed, whoever waits is told.
+    const waiting = one.driver.settled()
+    void one.driver.dispose()
+    await expect(waiting).rejects.toThrow('may not have taken all of that')
+    await expect(one.driver.settled()).rejects.toThrow('isn’t running')
+    stop()
   })
 
   test('a simulator that can’t boot, or stops, is said so', async () => {
@@ -543,7 +603,7 @@ describe('the iPhone driver', () => {
     expect(asked().slice(4)).toEqual(['openurl'])
   })
 
-  test('touches and text go to the helper, Home to the simulator, the rest nowhere', async () => {
+  test('touches and text go to the helper, Home to the simulator', async () => {
     const one = phone()
     const down = { kind: 'touch', phase: 'down', pointer: 0, at: devicePoint(1, 2) } as const
     one.driver.input(down)
@@ -551,8 +611,6 @@ describe('the iPhone driver', () => {
     const { length } = one.told
     one.driver.input(down)
     one.driver.input({ kind: 'text', text: 'hi\n\b' })
-    one.driver.input({ kind: 'key', key: 'lock' })
-    one.driver.input({ kind: 'rotate', to: 'landscape' })
     expect(one.told.slice(length)).toEqual([
       { do: 'input', input: down },
       { do: 'input', input: { kind: 'text', text: 'hi\n\b' } },
@@ -628,5 +686,12 @@ describe('input', () => {
     expect(keyFor('~')).toEqual({ usage: 0x35, shift: true })
     expect(keyFor('|')).toEqual({ usage: 0x31, shift: true })
     expect(keyFor('é')).toBeUndefined()
+  })
+
+  test('what has no key is named as it’s read, once', () => {
+    expect(untypeable('abc XYZ 123 ~`|\n\b\t')).toEqual([])
+    expect(untypeable('a\r\nb')).toEqual(['\r\n'])
+    expect(untypeable('café – café')).toEqual(['é', '–'])
+    expect(untypeable('cafe\u0301 👍🏽 日本')).toEqual(['e\u0301', '👍🏽', '日', '本'])
   })
 })

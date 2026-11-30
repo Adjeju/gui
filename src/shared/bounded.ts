@@ -173,6 +173,11 @@ export function boundedTool<T extends ToolText>(tool: T): T {
 
 /** Phone screen frames sent to the page that draws them and not yet drawn (main/device/frames.ts). */
 export const MAX_DEVICE_FRAMES_IN_FLIGHT = 4
+/**
+ * Characters typed on a phone at once, and the most that wait to be: they're typed key by key,
+ * so a field's worth, not a file's. The rest of a paste is dropped.
+ */
+export const MAX_DEVICE_TEXT = 1000
 
 /**
  * Usage events (main/analytics.ts) waiting to be sent, including ones a failed send kept for

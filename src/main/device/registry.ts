@@ -14,6 +14,8 @@ const missing = (): DeviceDriver => ({
   start: () => Promise.reject(new DeviceError('helper_missing', 'There’s nothing to start.')),
   open: async () => {},
   input: () => {},
+  settled: async () => {},
+  untypeable: () => [],
   screenshot: () => Promise.reject(new DeviceError('helper_missing', 'There’s no screen.')),
   refresh: () => {},
   dispose: async () => {},

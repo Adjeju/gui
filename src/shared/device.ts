@@ -1,3 +1,4 @@
+import { MAX_DEVICE_TEXT } from './bounded'
 import type { DevicePoint } from './coords'
 
 /**
@@ -55,20 +56,14 @@ export const DEVICE_REASONS = [
 ] as const
 export type DeviceReason = (typeof DEVICE_REASONS)[number]
 
-export type DeviceOrientation = 'portrait' | 'landscape'
-
 /** A phone that's up. */
 export interface RunningDevice {
   status: 'running'
   name: string
-  /**
-   * The screen in device pixels, as it's turned now (wider than tall in landscape). A frame
-   * may hold fewer pixels; touches are always in these.
-   */
+  /** The screen in device pixels. A frame may hold fewer; touches are always in these. */
   screen: { width: number; height: number }
   /** Device pixels per point: 3 on most iPhones */
   scale: number
-  orientation: DeviceOrientation
 }
 
 /** A phone that isn't up, and what to do about it: `message` is for the user, in plain words. */
@@ -102,7 +97,7 @@ export type DeviceFrame =
   | { kind: 'h264'; data: Uint8Array; key: true; config: DeviceVideoConfig }
   | { kind: 'h264'; data: Uint8Array; key: false; config?: undefined }
 
-export const DEVICE_KEYS = ['home', 'lock', 'back', 'volume_up', 'volume_down'] as const
+export const DEVICE_KEYS = ['home'] as const
 export type DeviceKey = (typeof DEVICE_KEYS)[number]
 
 /**
@@ -113,10 +108,8 @@ export type DeviceInput =
   | { kind: 'touch'; phase: 'down' | 'move' | 'up'; pointer: number; at: DevicePoint }
   | { kind: 'text'; text: string }
   | { kind: 'key'; key: DeviceKey }
-  | { kind: 'rotate'; to: DeviceOrientation }
 
 const MAX_POINTER = 9
-export const MAX_DEVICE_TEXT = 10_000
 
 /** Input from a renderer, before a driver sees it. */
 export function isDeviceInput(value: unknown): value is DeviceInput {
@@ -128,7 +121,6 @@ export function isDeviceInput(value: unknown): value is DeviceInput {
     )
   }
   if (input.kind === 'key') return DEVICE_KEYS.some((key) => key === input.key)
-  if (input.kind === 'rotate') return input.to === 'portrait' || input.to === 'landscape'
   if (input.kind !== 'touch') return false
   const { phase, pointer } = input
   const at = (input.at ?? {}) as Record<string, unknown>

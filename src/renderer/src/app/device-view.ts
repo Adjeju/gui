@@ -1,3 +1,4 @@
+import { MAX_DEVICE_TEXT } from '../../../shared/bounded'
 import {
   type DevicePoint,
   deviceFromView,
@@ -7,7 +8,7 @@ import {
   pointsFromDevice,
   type ViewPoint,
 } from '../../../shared/coords'
-import { type DeviceInput, MAX_DEVICE_TEXT, type RunningDevice } from '../../../shared/device'
+import type { DeviceInput, RunningDevice } from '../../../shared/device'
 import { placeFrame } from '../../../shared/layout'
 import type { Rect } from '../../../shared/types'
 
@@ -50,14 +51,9 @@ export function typedText({ key, metaKey, ctrlKey, isComposing }: Key): string |
   return [...key].length === 1 ? key : null
 }
 
-/** Pasted text as the inputs that type it, each as long as main takes. */
-export function pastedInputs(pasted: string): DeviceInput[] {
-  const text = pasted.replaceAll(/\r\n?/g, '\n')
-  const inputs: DeviceInput[] = []
-  for (let at = 0; at < text.length; at += MAX_DEVICE_TEXT)
-    inputs.push({ kind: 'text', text: text.slice(at, at + MAX_DEVICE_TEXT) })
-  return inputs
-}
+/** What a paste types: as much as a phone takes (MAX_DEVICE_TEXT), and no more. */
+export const pastedText = (pasted: string) =>
+  pasted.replaceAll(/\r\n?/g, '\n').slice(0, MAX_DEVICE_TEXT)
 
 /** The one finger the mouse and the wheel are. */
 export const POINTER = 0

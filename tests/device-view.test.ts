@@ -3,14 +3,15 @@ import { placePreview } from '../src/main/viewport'
 import { FramePainter } from '../src/renderer/src/app/device-frames'
 import {
   devicePixelAt,
-  pastedInputs,
+  pastedText,
   placeDevice,
   typedText,
   WHEEL_PAUSE_MS,
   WheelDrag,
 } from '../src/renderer/src/app/device-view'
+import { MAX_DEVICE_TEXT } from '../src/shared/bounded'
 import { devicePoint, viewPoint } from '../src/shared/coords'
-import { type DeviceFrame, type DeviceInput, MAX_DEVICE_TEXT } from '../src/shared/device'
+import type { DeviceFrame, DeviceInput } from '../src/shared/device'
 
 const area = (width: number, height: number) => ({ x: 0, y: 0, width, height })
 const phone = { screen: { width: 1170, height: 2532 }, scale: 3 }
@@ -62,14 +63,10 @@ describe('keys', () => {
     expect(key('a', { isComposing: true })).toBeNull()
   })
 
-  test('a paste is typed, in pieces main takes', () => {
-    expect(pastedInputs('a\r\nb')).toEqual([{ kind: 'text', text: 'a\nb' }])
-    expect(pastedInputs('')).toEqual([])
-    const long = pastedInputs('x'.repeat(MAX_DEVICE_TEXT + 1))
-    expect(long.map((input) => input.kind === 'text' && input.text.length)).toEqual([
-      MAX_DEVICE_TEXT,
-      1,
-    ])
+  test('a paste is typed, as much of it as a phone takes', () => {
+    expect(pastedText('a\r\nb\rc')).toBe('a\nb\nc')
+    expect(pastedText('')).toBe('')
+    expect(pastedText('x'.repeat(MAX_DEVICE_TEXT * 5))).toBe('x'.repeat(MAX_DEVICE_TEXT))
   })
 })
 
