@@ -1,6 +1,6 @@
 import { parentPort } from 'node:worker_threads'
 import { type RawSourceMap, SourceMapConsumer } from 'source-map-js'
-import { MAX_EXPO_MAP, MAX_EXPO_SOURCES } from '../shared/bounded'
+import { MAX_EXPO_MAP, MAX_EXPO_MAP_PARTS, MAX_EXPO_SOURCES } from '../shared/bounded'
 import { readCapped } from './capped-body'
 import type { MetroMapAnswer, MetroMapRequest, Place } from './metro-map-protocol'
 
@@ -11,9 +11,33 @@ import type { MetroMapAnswer, MetroMapRequest, Place } from './metro-map-protoco
 
 const FETCH_MS = 60_000
 const MAX_PATH = 1024
+const [OPEN_ARRAY, OPEN_OBJECT, QUOTE, BACKSLASH] = [91, 123, 34, 92]
 
 const MapConsumer = SourceMapConsumer as unknown as new (map: unknown) => SourceMapConsumer
 let kept: SourceMapConsumer | null = null
+
+/**
+ * Whether JSON has no more arrays and objects than a map. Nothing stops its parsing once it has
+ * begun, and it takes a minute for tens of millions.
+ */
+function fewParts(text: string): boolean {
+  let parts = 0
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code === OPEN_ARRAY || code === OPEN_OBJECT) {
+      if (++parts > MAX_EXPO_MAP_PARTS) return false
+    } else if (code === QUOTE) {
+      for (;;) {
+        i = text.indexOf('"', i + 1)
+        if (i < 0) return false
+        let before = i
+        while (text.charCodeAt(before - 1) === BACKSLASH) before--
+        if ((i - before) % 2 === 0) break
+      }
+    }
+  }
+  return true
+}
 
 async function load(url: string): Promise<MetroMapAnswer> {
   kept = null
@@ -21,7 +45,7 @@ async function load(url: string): Promise<MetroMapAnswer> {
   if (protocol !== 'http:' || hostname !== '127.0.0.1') throw new Error('Not a local server')
   const response = await fetch(url, { signal: AbortSignal.timeout(FETCH_MS), redirect: 'error' })
   const text = response.ok && response.body ? await readCapped(response.body, MAX_EXPO_MAP) : null
-  if (text === null) throw new Error('No source map')
+  if (text === null || !fewParts(text)) throw new Error('No source map')
   const raw = JSON.parse(text) as RawSourceMap & { sections?: { map?: RawSourceMap }[] }
   kept = new MapConsumer(raw)
   const maps = Array.isArray(raw.sections) ? raw.sections.map(({ map }) => map) : [raw]

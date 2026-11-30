@@ -10,7 +10,7 @@ import { ExpoViews, mapUrl, ownPath } from '../src/main/device/expo-views'
 import { enclosingTag, mayBeSame, offsetOf, sameComponent, tagAt } from '../src/main/jsx-source'
 import { describeElement } from '../src/main/prompt'
 import { pickLabel, pickName } from '../src/renderer/src/chat/picks'
-import { MAX_EXPO_ANSWER, MAX_EXPO_SOURCES } from '../src/shared/bounded'
+import { MAX_EXPO_ANSWER, MAX_EXPO_MAP_PARTS, MAX_EXPO_SOURCES } from '../src/shared/bounded'
 import { viewPoint } from '../src/shared/coords'
 import type { ElementContext } from '../src/shared/types'
 import { type FakeMetro, fakeMetro, framesOf as frames, EXPO_GO as GO } from './fixtures/fake-metro'
@@ -406,6 +406,27 @@ describe('the view at a point', () => {
     }
     expect(await look()).toMatchObject({ view: { source: { line: 7 } } })
     expect(metro.reloads).toBe(1)
+  })
+
+  test('is only an area when the map is none', async () => {
+    metro.found = [[TEXT, CARD_FIBER]]
+    const nested = '['.repeat(MAX_EXPO_MAP_PARTS + 1) + ']'.repeat(MAX_EXPO_MAP_PARTS + 1)
+    for (const map of [
+      'no',
+      '{}',
+      `{"sections":${nested}}`,
+      `{"a":"\\","sections":${nested}}`,
+      '{"a":"',
+    ]) {
+      metro.map = map
+      metro.run++
+      metro.started = Date.now() + 5
+      const began = Date.now()
+      await open()
+      expect(await look()).toMatchObject({ kind: 'area' })
+      expect(Date.now() - began).toBeLessThan(2000)
+    }
+    expect(metro.reloads).toBe(0)
   })
 
   test('that Metro doesn’t place is only an area, never what’s around it', async () => {

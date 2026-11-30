@@ -26,6 +26,8 @@ export interface FakeMetro {
   run: number
   places: Places
   symbolicated: Places
+  /** Its source map, said instead of one of `places` */
+  map: string | null
   /** Other files its map names */
   sources: string[]
   /** What /symbolicate answers with */
@@ -124,6 +126,7 @@ export async function fakeMetro(device: string, appPort?: () => number): Promise
       ])
     if (pathname === '/index.map') {
       fake.maps++
+      if (fake.map !== null) return response.end(fake.map)
       return json(mapOf(fake.places, fake.sources))
     }
     if (pathname === '/symbolicate') {
@@ -167,6 +170,7 @@ export async function fakeMetro(device: string, appPort?: () => number): Promise
     run: 1,
     places: {},
     symbolicated: {},
+    map: null,
     sources: [],
     symbolicates: 200,
     page: 1,
