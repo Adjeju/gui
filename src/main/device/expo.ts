@@ -27,6 +27,12 @@ import { bundleOf, type Run, RunError, run } from './simulators'
 const EXPO_GO = 'host.exp.Exponent'
 const VERSIONS = 'https://api.expo.dev/v2/versions/latest'
 const TAR = '/usr/bin/tar'
+/** Files and folders alone, with nothing on them that could keep Gui from deleting them */
+const UNPACK = [
+  ...['--no-mac-metadata', '--no-acls', '--no-xattrs', '--no-fflags'],
+  ...['--no-same-permissions', '--no-same-owner'],
+]
+const CHMOD = '/bin/chmod'
 const USTAR_AT = 257
 const VERSIONS_MS = 20_000
 /** How long what Expo says is the newest is taken as that, and a failed download as failing */
@@ -154,14 +160,14 @@ export async function unzip(
 }
 
 /**
- * Whether what `tar -tv` lists may be unpacked: plain files and folders, in the folder it's
- * unpacked to, and no more of them than Expo Go is.
+ * Whether what `tar -tv` lists may be unpacked: plain files and folders that are the user's to
+ * read and delete, in the folder it's unpacked to, and no more of them than Expo Go is.
  */
 export function safeArchive(listing: string): boolean {
   let bytes = 0
   const lines = listing.split('\n').filter(Boolean)
   for (const line of lines) {
-    if (!/^[-d]/.test(line) || / link to /.test(line)) return false
+    if (!/^(?:-r|drwx)/.test(line) || / link to /.test(line)) return false
     // A name is the line's end: it starts at a space, and anywhere else a `/` follows a name.
     if (/\s\//.test(line) || /(?:^|[\s/])\.\.(?:\/|$)/.test(line)) return false
     const size = Number(line.split(/\s+/)[4])
@@ -315,10 +321,10 @@ export class ExpoGo {
       const options = { signal, timeout: UNPACK_MS }
       if (!safeArchive(await run(TAR, ['--numeric-owner', '-tvf', tar], options)))
         throw new Error('Not an archive Gui unpacks')
-      await run(TAR, ['-xf', tar, '-C', unpacked], options)
+      await run(TAR, [...UNPACK, '-xf', tar, '-C', unpacked], options)
       const app = await this.appAt(unpacked, sdk)
       if (!app) throw new Error('Not Expo Go')
-      await rm(path, { recursive: true, force: true })
+      await this.remove(path)
       await rename(unpacked, path)
       this.show(queue, OPENING)
       await used(path)
@@ -327,6 +333,8 @@ export class ExpoGo {
       if (!signal.aborted && !(error instanceof NoConnection)) this.bad.set(path, Date.now())
       throw error
     } finally {
+      // Not left behind with a folder that can't be deleted.
+      for (const file of [archive, tar]) await rm(file, { force: true }).catch(logged)
       await this.remove(part)
     }
   }
@@ -398,8 +406,17 @@ export class ExpoGo {
     return found.sort((a, b) => b.at - a.at).map(({ name }) => name)
   }
 
-  private remove(path: string) {
-    return rm(path, { recursive: true, force: true }).catch(logged)
+  private async remove(path: string) {
+    const gone = () => rm(path, { recursive: true, force: true })
+    try {
+      await gone().catch(async () => {
+        // Folders that aren't writable keep what's in them.
+        await this.tools.run(CHMOD, ['-R', 'u+rwX', path])
+        await gone()
+      })
+    } catch (error) {
+      logged(error)
+    }
   }
 }
 

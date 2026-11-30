@@ -222,6 +222,10 @@ describe('opening an Expo app', () => {
       bsd('hrw-r--r--', './a link to b'),
       bsd('-rw-r--r--', './a link to b'),
       bsd('brw-r--r--', './disk'),
+      bsd('d---------', './shut/'),
+      bsd('dr-xr-xr-x', './kept/'),
+      bsd('drw-r--r--', './kept/'),
+      bsd('--w-------', './unread'),
       bsd('-rw-r--r--', './large', MAX_EXPO_GO_UNPACKED + 1),
       'nonsense',
     ])
@@ -409,7 +413,7 @@ describe('Expo Go’s copies', () => {
     await expect(get({ download: () => Promise.reject(full) })).rejects.toThrow(room)
     const tarFull = new RunError(1, 'tar: Write failed: No space left on device')
     const run: ExpoGoTools['run'] = (file, args, options) =>
-      args[0] === '-xf' ? Promise.reject(tarFull) : tools.run(file, args, options)
+      args.includes('-xf') ? Promise.reject(tarFull) : tools.run(file, args, options)
     await expect(get({ run })).rejects.toThrow(room)
 
     const gone: typeof download = (_url, file, options) =>
@@ -511,7 +515,10 @@ describe('Expo Go’s copies', () => {
     await mkdir(join(stuck, 'in'), { recursive: true })
     await chmod(stuck, 0o500)
     const old = join(expo.folder, '55-55.0.1.app')
-    const go = new ExpoGo(await expo.open())
+    const tools = await expo.open()
+    const run: ExpoGoTools['run'] = (file, args, options) =>
+      file === '/bin/chmod' ? Promise.reject(new Error('No')) : tools.run(file, args, options)
+    const go = new ExpoGo({ ...tools, run })
     const get = async (sdk: number) => (await go.get(sdk, expo.asker)).done()
     try {
       await get(55)
@@ -524,6 +531,23 @@ describe('Expo Go’s copies', () => {
       await chmod(stuck, 0o700)
       await chmod(old, 0o700)
     }
+  })
+
+  test('what’s in folders that aren’t writable is deleted all the same', async () => {
+    const expo = new Expo()
+    expo.builds = { 56: '56.0.1', 57: '57.0.1' }
+    const old = join(expo.folder, '55-55.0.1.app')
+    await expo.app(old, '55.0.1')
+    for (const path of [join(old, 'shut'), join(expo.folder, '.part-1', 'shut')]) {
+      await mkdir(join(path, 'in'), { recursive: true })
+      await writeFile(join(path, 'in', 'file'), '')
+      await chmod(join(path, 'in'), 0o500)
+      await chmod(path, 0)
+    }
+    const go = new ExpoGo(await expo.open())
+    for (const sdk of [56, 57, 56]) (await go.get(sdk, expo.asker)).done()
+    expect(await expo.kept()).toEqual(['56-56.0.1.app', '57-57.0.1.app'])
+    expect(logged).not.toHaveBeenCalled()
   })
 
   test('the two used last are kept, and one being installed', async () => {
@@ -623,6 +647,64 @@ describe.skipIf(!bsdtar)('a hostile archive', () => {
     const expo = new Expo()
     expo.archive = await packed(async () => {})
     expect((await new ExpoGo(await expo.open()).get(58, expo.asker)).app.version).toBe('58.0.7')
+  })
+
+  test('a folder or a file that isn’t its owner’s', async () => {
+    const bytes = await packed(async (folder) => {
+      await mkdir(join(folder, 'shut'))
+      await writeFile(join(folder, 'shut', 'file'), 'in it')
+    })
+    for (const [name, mode] of [
+      ['./shut/', 0],
+      ['./shut/', 0o500],
+      ['./shut/file', 0o200],
+    ] as const) {
+      const plain = gunzipSync(bytes)
+      const at = plain.indexOf(`${name}\0`)
+      expect(at % 512).toBe(0)
+      plain.write(`${mode.toString(8).padStart(6, '0')} \0`, at + 100)
+      plain.write('        ', at + 148)
+      const sum = plain.subarray(at, at + 512).reduce((total, byte) => total + byte, 0)
+      plain.write(`${sum.toString(8).padStart(6, '0')}\0 `, at + 148)
+      await refused(gzipSync(plain))
+    }
+  })
+
+  test('what’s hidden beside its files is left out, and it’s deleted like any other', async () => {
+    const expo = new Expo()
+    const shut = (folder: string) => join(folder, 'shut')
+    expo.archive = await packed(async (folder) => {
+      await mkdir(shut(folder))
+      await writeFile(join(shut(folder), 'file'), '')
+      for (const path of [join(shut(folder), 'file'), shut(folder)]) {
+        await run('/usr/bin/xattr', ['-w', 'com.example.large', 'x'.repeat(50_000), path])
+        await run('/bin/chmod', ['+a', 'everyone deny delete,delete_child', path])
+      }
+    })
+    await run('/bin/chmod', ['-R', '-N', join(home, 'hostile')])
+    const go = new ExpoGo(await expo.open())
+    const { app, done } = await go.get(58, expo.asker)
+    done()
+    const said = await run('/bin/ls', ['-leR@', app.path])
+    expect(said).toContain('file')
+    expect(said).not.toMatch(/deny|com\.example/)
+    expo.archive = null
+    expo.builds = { 56: '56.0.1', 57: '57.0.1' }
+    const more = new ExpoGo(await expo.open())
+    for (const sdk of [56, 57, 56]) (await more.get(sdk, expo.asker)).done()
+    expect(await expo.kept()).toEqual(['56-56.0.1.app', '57-57.0.1.app'])
+    expect(logged).not.toHaveBeenCalled()
+  })
+
+  test('a refused one that has hidden things leaves nothing', async () => {
+    const id = 'com.example.other'
+    const bytes = await packed(async (folder) => {
+      await new Expo().app(folder, '58.0.7', id)
+      await mkdir(join(folder, 'shut'))
+      await run('/bin/chmod', ['+a', 'everyone deny delete,delete_child', join(folder, 'shut')])
+    })
+    await run('/bin/chmod', ['-R', '-N', join(home, 'hostile')])
+    await refused(bytes)
   })
 
   test('a zip that says its files are empty', async () => {
