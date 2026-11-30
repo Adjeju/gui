@@ -169,6 +169,8 @@ export interface ProjectInfo {
    * production build (`next start`), to say why nothing starts. Null otherwise.
    */
   productionScript: string | null
+  /** An Expo app: Gui runs its server itself, and a phone shows the app in Expo Go */
+  expo: boolean
 }
 
 /**

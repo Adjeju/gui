@@ -43,20 +43,31 @@ async function downloadFile(
     encoding,
     onProgress,
     signal,
+    maxBytes = Number.POSITIVE_INFINITY,
+    mayFetch = () => true,
   }: {
     what: string
     algorithm: 'sha256' | 'sha512'
     encoding: 'hex' | 'base64'
     onProgress: (progress: DownloadProgress) => void
     signal: AbortSignal
+    /** A longer file is refused. */
+    maxBytes?: number
+    /** Whether an address may be asked: the file's, and each it redirects to */
+    mayFetch?: (url: URL) => boolean
   },
 ): Promise<string> {
-  const response = await fetch(url, { signal })
+  const response = await follow(new URL(url), what, mayFetch, signal)
   if (!response.ok || !response.body) {
     throw new Error(`Couldn't download ${what} (${response.status}).`)
   }
   const length = Number(response.headers.get('content-length'))
   const total = Number.isFinite(length) && length > 0 ? length : null
+  const tooLarge = () => new Error(`Couldn't download ${what}: it's larger than expected.`)
+  if (total !== null && total > maxBytes) {
+    await response.body.cancel()
+    throw tooLarge()
+  }
   const hash = createHash(algorithm)
   let received = 0
   let stall: NodeJS.Timeout | undefined
@@ -69,6 +80,7 @@ async function downloadFile(
     transform(chunk: Buffer, _encoding, callback) {
       hash.update(chunk)
       received += chunk.length
+      if (received > maxBytes) return callback(tooLarge())
       resetStall()
       onProgress({ received, total })
       callback(null, chunk)
@@ -91,4 +103,25 @@ async function downloadFile(
     clearTimeout(stall)
   }
   return hash.digest(encoding)
+}
+
+const MAX_REDIRECTS = 5
+
+/** The answer at `url`, through redirects `mayFetch` allows. */
+async function follow(
+  url: URL,
+  what: string,
+  mayFetch: (url: URL) => boolean,
+  signal: AbortSignal,
+): Promise<Response> {
+  let at = url
+  for (let hops = 0; hops <= MAX_REDIRECTS; hops++) {
+    if (!mayFetch(at)) break
+    const response = await fetch(at, { signal, redirect: 'manual' })
+    const location = response.headers.get('location')
+    if (response.status < 300 || response.status >= 400 || !location) return response
+    await response.body?.cancel()
+    at = new URL(location, at)
+  }
+  throw new Error(`Couldn't download ${what}: it's somewhere else than expected.`)
 }

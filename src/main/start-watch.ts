@@ -11,7 +11,7 @@ const DEBOUNCE_MS = 1000
 
 /** Config files a dev server reads once, at its start. */
 const CONFIG =
-  /^(?:vite|next|astro|nuxt|svelte|remix|react-router|webpack|vue|craco|gatsby-config|gatsby-node|rsbuild|rspack)\.config\.[cm]?[jt]s$|^angular\.json$/
+  /^(?:vite|next|astro|nuxt|svelte|remix|react-router|webpack|vue|craco|gatsby-config|gatsby-node|rsbuild|rspack|metro)\.config\.[cm]?[jt]s$|^angular\.json$/
 /**
  * Dev servers that restart themselves when their config or env files change (Vite and what
  * runs on it, Next.js): Gui restarting them too would only do it twice.

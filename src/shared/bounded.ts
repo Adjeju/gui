@@ -179,6 +179,11 @@ export const MAX_DEVICE_FRAMES_IN_FLIGHT = 4
  */
 export const MAX_DEVICE_TEXT = 1000
 
+/** Expo Go (main/device/expo.ts): its archive, what that unpacks to, and how many are kept. */
+export const MAX_EXPO_GO_ARCHIVE = 512 * 1024 * 1024
+export const MAX_EXPO_GO_UNPACKED = 2 * 1024 * 1024 * 1024
+export const MAX_EXPO_GO_KEPT = 2
+
 /**
  * Usage events (main/analytics.ts) waiting to be sent, including ones a failed send kept for
  * the next try; past it the oldest go. One request carries at most a batch of them.

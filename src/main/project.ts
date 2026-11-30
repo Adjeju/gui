@@ -63,6 +63,9 @@ const FRAMEWORK_BINS = new Map<string, Exclude<Framework, 'other' | 'none' | 'un
   ['docusaurus', 'docusaurus'],
   ['vinxi', 'vinxi'],
 ])
+/** Commands of an Expo app's own scripts, and the entry the app's templates give it */
+const EXPO_BINS = new Set(['expo', 'react-native'])
+const EXPO_ENTRY = /(?:^|\/)expo(?:-router\/entry|\/AppEntry)/
 /** Build tools whose watch mode is a library's `dev` script, not a server. */
 const BUILD_TOOLS = new Set([
   'tsc',
@@ -208,6 +211,29 @@ export function chooseDevScript(pkg: PackageJson | null): ScriptChoice {
     production ??= name
   }
   return { script: null, production }
+}
+
+/**
+ * An Expo app: `expo` is a dependency, and something of the package's runs it (a library that
+ * only uses it doesn't), and its `dev` isn't a web framework's or a whole monorepo's.
+ */
+export function isExpoApp(pkg: PackageJson | null): boolean {
+  if (!pkg || !dependencyNames(pkg.dependencies).includes('expo')) return false
+  const { script } = chooseDevScript(pkg)
+  if (script && isWorkspaceRunner(script.body)) return false
+  const dev = DEV_SCRIPTS.some((name) => name === script?.name) ? script : null
+  if (dev && commands(dev.body).some((words) => words.some((word) => FRAMEWORK_BINS.has(word))))
+    return false
+  const runs = (body: unknown) =>
+    typeof body === 'string' &&
+    commands(body).some((words) => words.some((word) => EXPO_BINS.has(word)))
+  return Object.values(pkg.scripts ?? {}).some(runs) || EXPO_ENTRY.test(String(pkg.main ?? ''))
+}
+
+/** The script that starts a package; whatever an Expo app's own does, Gui runs `expo start`. */
+function startScript(pkg: PackageJson | null): ScriptChoice & { expo: boolean } {
+  if (!isExpoApp(pkg)) return { ...chooseDevScript(pkg), expo: false }
+  return { script: { name: 'start', body: 'expo start' }, production: null, expo: true }
 }
 
 /**
@@ -455,6 +481,7 @@ async function matchSegments(root: string, base: string, segments: string[]): Pr
  * rebuilds it on change (`tsup --watch`).
  */
 function appScore(pkg: PackageJson, script: DevScript): number {
+  if (isExpoApp(pkg)) return 2
   const words = commands(script.body).flat()
   const watches = words.some((word) => word === '--watch' || word === '-w' || word === 'watch')
   const builds = words.some((word) => word === 'build' || BUILD_TOOLS.has(word))
@@ -471,6 +498,7 @@ interface Workspace extends WorkspaceApp {
   script: DevScript
   /** Its package.json name, for `turbo --filter` */
   packageName: string | null
+  expo: boolean
 }
 
 /** The repo root's own app, when it's offered next to workspace apps. */
@@ -482,10 +510,10 @@ async function findApps(root: string, pkg: PackageJson | null): Promise<Workspac
   const found = await Promise.all(
     dirs.map(async (dir) => {
       const child = await readPackageJson(join(root, dir))
-      const script = chooseDevScript(child).script
+      const { script, expo } = startScript(child)
       if (!child || !script) return null
       const packageName = typeof child.name === 'string' && child.name ? child.name : null
-      const app: Workspace = { dir, name: packageName || basename(dir), script, packageName }
+      const app: Workspace = { dir, name: packageName || basename(dir), script, packageName, expo }
       return { app, score: appScore(child, script) }
     }),
   )
@@ -518,29 +546,40 @@ export async function detectProject(
   const pkg = await readPackageJson(root)
   const packageManager = await detectPackageManager(root, pkg)
   const base = { root, name: pkg?.name || basename(root), packageManager }
-  const rootChoice = chooseDevScript(pkg)
+  const rootChoice = startScript(pkg)
   const run = (
     script: DevScript | null,
     appDir: string | null,
+    expo = false,
     command: string | null = null,
-  ): ProjectInfo => ({
-    ...base,
-    devCommand: command ?? (script ? `${packageManager} run ${script.name}` : null),
-    devScript: script?.body ?? null,
-    appDir,
-    custom: null,
-    productionScript: script ? null : rootChoice.production,
-  })
+  ): ProjectInfo => {
+    const own = expo ? `${RUN_BIN[packageManager]} expo start --localhost` : command
+    return {
+      ...base,
+      devCommand: own ?? (script ? `${packageManager} run ${script.name}` : null),
+      devScript: expo ? own : (script?.body ?? null),
+      appDir,
+      custom: null,
+      productionScript: script ? null : rootChoice.production,
+      expo,
+    }
+  }
 
   const rootScript = rootChoice.script
   const rootApp: Workspace | null =
     rootScript && !isWorkspaceRunner(rootScript.body)
-      ? { dir: ROOT_APP_DIR, name: base.name, script: rootScript, packageName: null }
+      ? {
+          dir: ROOT_APP_DIR,
+          name: base.name,
+          script: rootScript,
+          packageName: null,
+          expo: rootChoice.expo,
+        }
       : null
   const candidates = [...(rootApp ? [rootApp] : []), ...(await findApps(root, pkg))]
   // Nothing to choose between: the root's script, runner or not.
   if (candidates.length <= 1 && (rootApp || candidates.length === 0)) {
-    return { project: run(rootScript, null), apps: [], choosing: false }
+    return { project: run(rootScript, null, rootChoice.expo), apps: [], choosing: false }
   }
 
   const apps = candidates.map(({ dir, name }) => ({ dir, name }))
@@ -549,10 +588,10 @@ export async function detectProject(
     (candidates.length === 1 ? candidates[0] : undefined)
   if (!chosen) return { project: run(null, null), apps, choosing: true }
   if (chosen.dir === ROOT_APP_DIR)
-    return { project: run(chosen.script, null), apps, choosing: false }
+    return { project: run(chosen.script, null, chosen.expo), apps, choosing: false }
   const turbo = await turboCommand(root, pkg, packageManager, chosen)
   return {
-    project: run(chosen.script, chosen.dir, turbo),
+    project: run(chosen.script, chosen.dir, chosen.expo, turbo),
     apps,
     choosing: false,
   }

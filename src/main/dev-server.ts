@@ -12,6 +12,7 @@ import {
   RECENT_OUTPUT_MS,
   SLOW_START_MS,
 } from './app-address'
+import { EXPO_ENV, expoServerAt, takeExpoPort } from './expo-server'
 import { DEFAULT_SHELL } from './os'
 import { Output } from './output'
 import { listenersOf, listenersOn, loopbackFor, portOpen, processGroups } from './ports'
@@ -153,14 +154,23 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     return origins
   }
 
-  /** `url` is where the app will answer, for a server that doesn't print its address. */
-  async start(command: string, url: string | null = null) {
+  /**
+   * `url` is where the app will answer, for a server that doesn't print its address. `expo` is
+   * an Expo app's server: `gui` when Gui chose the command, which then gets a free port too.
+   */
+  async start(command: string, url: string | null = null, expo: 'gui' | 'own' | null = null) {
     // A restart or app switch can still be waiting on the old server when its tab closes.
     if (this.proc || this.disposed) return
     this.fixedUrl = url
     const run = ++this.run
     const env = await getShellEnv()
-    if (run !== this.run) return
+    const taken = expo === 'gui' ? await takeExpoPort().catch(() => null) : null
+    if (run !== this.run) return taken?.release()
+    if (taken) {
+      command = `${command} --port ${taken.port}`
+      url = `http://localhost:${taken.port}/`
+      this.fixedUrl = url
+    }
 
     // The last line so far belongs to an earlier run or the install.
     this.pendingLastLine = null
@@ -187,8 +197,9 @@ export class DevServer extends EventEmitter<DevServerEvents> {
 
     let proc: IPty
     try {
-      proc = this.spawn(command, this.cwd, env, run, false)
+      proc = this.spawn(command, this.cwd, env, run, false, expo ? EXPO_ENV : {})
     } catch (error) {
+      taken?.release()
       const message = error instanceof Error ? error.message : String(error)
       this.write(`${ESC}[31mCouldn't start the dev server: ${message}${ESC}[0m\r\n`)
       this.update({
@@ -199,7 +210,9 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       })
       return
     }
-    if (url) {
+    if (taken) proc.onExit(() => taken.release())
+    if (taken && url) void this.waitForExpo(url, taken.port, run)
+    else if (url) {
       this.update({ url })
       void this.waitUntilReachable(url, run)
     } else void this.findApp(run)
@@ -347,7 +360,14 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   }
 
   /** Runs `command` in the user's login shell on a fresh PTY; throws if it can't start. */
-  private spawn(command: string, cwd: string, env: NodeJS.ProcessEnv, run: number, task: boolean) {
+  private spawn(
+    command: string,
+    cwd: string,
+    env: NodeJS.ProcessEnv,
+    run: number,
+    task: boolean,
+    extra: Record<string, string | undefined> = {},
+  ) {
     this.stopping = false
     this.task = task
     this.partial = ''
@@ -368,6 +388,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
           TERM: 'xterm-256color',
           TURBO_UI: '0',
           GUI_PATH_FIRST: this.pathFirst ?? undefined,
+          ...extra,
         },
         browser: 'none',
       },
@@ -527,6 +548,21 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       }
       this.pendingLastLine = null
     }, 100)
+  }
+
+  /** For an Expo server Gui gave its port: running once it says so, and for this project. */
+  private async waitForExpo(url: string, port: number, run: number) {
+    const started = Date.now()
+    const live = () => run === this.run && this.state.status === 'starting'
+    while (live()) {
+      // The port was free: a server there that names the project some other way is ours too.
+      const root = Date.now() - started > OWNERSHIP_GRACE_MS ? undefined : this.cwd
+      if (await expoServerAt(port, root)) {
+        if (live()) this.update({ status: 'running', url })
+        return
+      }
+      await new Promise((resolve) => setTimeout(resolve, 400))
+    }
   }
 
   /** For an address set in Gui: running once something of ours answers there. */

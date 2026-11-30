@@ -3,7 +3,13 @@ import { join, posix } from 'node:path'
 import { THIS_COMPUTER } from '../shared/platform'
 import type { StartCommand, StartCommandInput } from '../shared/types'
 import { isLoopback } from './loopback'
-import { type DetectedProject, detectProject, realRelative } from './project'
+import {
+  type DetectedProject,
+  detectProject,
+  isExpoApp,
+  readPackageJson,
+  realRelative,
+} from './project'
 import { canonical, rootStore } from './root-store'
 
 /**
@@ -95,6 +101,7 @@ export async function resolveProject(
     getStartCommand(root),
   ])
   if (!custom) return detected
+  const expo = isExpoApp(await readPackageJson(join(root, custom.dir ?? '')))
   return {
     project: {
       ...detected.project,
@@ -102,6 +109,7 @@ export async function resolveProject(
       devScript: custom.command,
       appDir: custom.dir,
       custom,
+      expo,
     },
     apps: detected.apps,
     // The command says what to run: there's nothing to choose.

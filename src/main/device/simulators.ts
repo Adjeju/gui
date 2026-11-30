@@ -33,6 +33,21 @@ export const run: Run = (file, args, { signal, timeout = 60_000 } = {}) =>
 
 export const XCRUN = '/usr/bin/xcrun'
 
+/** An app bundle's id and version; null for a folder that isn't a whole one. */
+export async function bundleOf(run: Run, path: string) {
+  const read = (key: string) =>
+    run('/usr/bin/plutil', ['-extract', key, 'raw', '-o', '-', join(path, 'Info.plist')])
+  try {
+    const [id, version, binary] = await Promise.all(
+      ['CFBundleIdentifier', 'CFBundleShortVersionString', 'CFBundleExecutable'].map(read),
+    )
+    if (!id || !version || !binary || !existsSync(join(path, binary.trim()))) return null
+    return { id: id.trim(), version: version.trim() }
+  } catch {
+    return null
+  }
+}
+
 interface Runtime {
   identifier: string
   platform?: string

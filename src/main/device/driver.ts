@@ -13,6 +13,14 @@ export interface DeviceIdentity {
   udid: string
 }
 
+/** An app for a phone, unpacked on this machine. */
+export interface PhoneApp {
+  /** Its bundle id */
+  id: string
+  version: string
+  path: string
+}
+
 /** What a driver tells its session, from `start` until `dispose`. */
 export interface DeviceEvents {
   frame(frame: DeviceFrame): void
@@ -37,6 +45,8 @@ export interface DeviceDriver {
   start(on: DeviceEvents): Promise<void>
   /** Opens a page in the phone's browser: an address on this machine. */
   open(url: string): Promise<void>
+  /** Starts an app afresh with `args`, installed first if the phone has no such version. */
+  launch(app: PhoneApp, args: readonly string[]): Promise<void>
   /** Never throws: input a phone can't take is dropped. */
   input(event: DeviceInput): void
   /** Settles once the input so far has reached the phone; rejects when that fails or takes too long. */

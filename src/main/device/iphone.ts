@@ -1,11 +1,11 @@
 import { app } from 'electron'
 import type { DeviceFrame, DeviceInput, DeviceReason } from '../../shared/device'
-import { type DeviceDriver, DeviceError, type DeviceEvents } from './driver'
+import { type DeviceDriver, DeviceError, type DeviceEvents, type PhoneApp } from './driver'
 import { untypeable } from './iphone-input'
 import { type Helper, type Keeper, keepBooted, startHelper } from './iphone-process'
 import type { FromHelper, ToHelper } from './iphone-protocol'
 import { iPhoneProblem, type Machine, neverHadIPhones } from './iphone-setup'
-import { type Claim, type Run, run, Simulators, XCRUN } from './simulators'
+import { bundleOf, type Claim, type Run, run, Simulators, XCRUN } from './simulators'
 
 /** What the driver runs; the tests give their own. */
 export interface IPhoneTools {
@@ -169,22 +169,38 @@ export class IPhone implements DeviceDriver {
     await this.unlessBroken(this.drawn, screenMs, 'stream_failed')
   }
 
-  async open(url: string) {
+  open(url: string) {
+    return this.untilTaken(async (claim, simctl) => {
+      if (claim.isNew) {
+        await simctl('launch', claim.udid, 'com.apple.mobilesafari')
+        await new Promise((resolve) => setTimeout(resolve, this.tools.firstMs))
+      }
+      await simctl('openurl', claim.udid, url)
+      if (claim.isNew) await claim.opened()
+      claim.isNew = false
+    })
+  }
+
+  launch({ id, version, path }: PhoneApp, args: readonly string[]) {
+    return this.untilTaken(async ({ udid }, simctl) => {
+      const installed = await simctl('get_app_container', udid, id).catch(() => null)
+      if (!installed || (await bundleOf(this.tools.run, installed.trim()))?.version !== version)
+        await simctl('install', udid, path)
+      await simctl('launch', '--terminate-running-process', udid, id, ...args)
+    })
+  }
+
+  /** Tries until the phone does it: one just booted may not, yet. */
+  private async untilTaken(
+    act: (claim: Claim, simctl: (...args: string[]) => Promise<string>) => Promise<void>,
+  ) {
     const { signal } = this.ended
     const until = Date.now() + OPEN_MS
     while (!signal.aborted && this.claim) {
       try {
-        const { claim } = this
-        const simctl = (...args: string[]) =>
-          this.tools.run(XCRUN, ['simctl', ...args], { signal, timeout: OPEN_MS })
-        if (claim.isNew) {
-          await simctl('launch', claim.udid, 'com.apple.mobilesafari')
-          await new Promise((resolve) => setTimeout(resolve, this.tools.firstMs))
-        }
-        await simctl('openurl', claim.udid, url)
-        if (claim.isNew) await claim.opened()
-        claim.isNew = false
-        return
+        return await act(this.claim, (...args) =>
+          this.tools.run(XCRUN, ['simctl', ...args], { signal, timeout: OPEN_MS }),
+        )
       } catch (error) {
         if (signal.aborted) return
         if (Date.now() > until) {

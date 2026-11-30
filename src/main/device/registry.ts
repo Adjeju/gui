@@ -13,6 +13,7 @@ const missing = (): DeviceDriver => ({
   }),
   start: () => Promise.reject(new DeviceError('helper_missing', 'There’s nothing to start.')),
   open: async () => {},
+  launch: async () => {},
   input: () => {},
   settled: async () => {},
   untypeable: () => [],

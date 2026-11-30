@@ -350,6 +350,7 @@ const boardProject = (root: string, name: string): ProjectInfo => ({
   appDir: null,
   custom: null,
   productionScript: null,
+  expo: false,
 })
 
 /**
