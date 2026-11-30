@@ -509,6 +509,7 @@ async function until(done: () => boolean) {
     await new Promise((resolve) => setTimeout(resolve, 5))
   }
   throw new Error('Never happened')
+    screenMs: 10_000,
 }
 /** Keeps frames coming, as a screen does. */
 const stream = (frame: () => void) => {

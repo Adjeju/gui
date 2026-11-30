@@ -17,12 +17,15 @@ export interface IPhoneTools {
   rootPid(udid: string): Promise<number | null>
   /** How long Safari has to itself the first time it ever starts */
   firstMs: number
+  /** How long a booted phone has to show its screen and take touches */
+  screenMs: number
   /** How often a running phone is looked at */
   tickMs: number
 }
 
 const BOOT_MS = 120_000
-const FIRST_FRAME_MS = 90_000
+/** Longer than the helper tries for the screen, then for touches: a minute each. */
+const SCREEN_MS = 130_000
 const LOAD_MS = 20_000
 const PICTURE_MS = 10_000
 /** Enough to type MAX_DEVICE_TEXT. */
@@ -39,6 +42,8 @@ const FIRST_MS = 5000
 const MAX_SILENT_TICKS = 8
 
 const UNSUPPORTED = 'Gui can’t show the iPhone with this version of Xcode yet.'
+const SLOW_SCREEN = 'The iPhone took too long to show its screen. Try again.'
+const UNTOUCHABLE = 'The iPhone stopped taking touches and typing. Try again.'
 const STOPPED = 'The iPhone’s screen stopped coming. Try again.'
 
 let real: IPhoneTools | null = null
@@ -57,6 +62,7 @@ function realTools(): IPhoneTools {
     tickMs: 1000,
   }
   return real
+    screenMs: SCREEN_MS,
 }
 
 /** Erases Gui's iPhones, which every project's phones share; one in use keeps what it has. */
@@ -128,7 +134,7 @@ export class IPhone implements DeviceDriver {
 
   async start(on: DeviceEvents) {
     this.on = on
-    const { simulators, keep, rootPid, tickMs } = this.tools
+    const { simulators, keep, rootPid, screenMs, tickMs } = this.tools
     const claiming = simulators.claim(this.ended.signal)
     // Disposed meanwhile, `dispose` lets it go.
     this.claiming = claiming.then((claim) => {
@@ -148,7 +154,7 @@ export class IPhone implements DeviceDriver {
     // screen no touch reaches. Both end its first process.
     this.timer = setInterval(() => this.look(pid), tickMs)
     helper.send({ do: 'start', udid: claim.udid })
-    await this.unlessBroken(this.drawn, FIRST_FRAME_MS, 'stream_failed')
+    await this.unlessBroken(this.drawn, screenMs, 'stream_failed')
   }
 
   async open(url: string) {
@@ -332,7 +338,7 @@ export class IPhone implements DeviceDriver {
     let timer: NodeJS.Timeout | undefined
     const late = new Promise<never>((_resolve, reject) => {
       const message =
-        reason === 'boot_failed' ? 'The iPhone simulator took too long to boot.' : UNSUPPORTED
+        reason === 'boot_failed' ? 'The iPhone simulator took too long to boot.' : SLOW_SCREEN
       timer = setTimeout(() => reject(new DeviceError(reason, message)), ms)
     })
     return Promise.race([work, this.broken, late]).finally(() => clearTimeout(timer))
