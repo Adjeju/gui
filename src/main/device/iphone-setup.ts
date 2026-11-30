@@ -13,7 +13,7 @@ const LICENCE =
 const FIRST_LAUNCH = 'Xcode isn’t finished installing. Open it once and let it finish.'
 const NO_HELPER = 'This copy of Gui is missing what it shows an iPhone with. Install Gui again.'
 
-/** Developer folders found ready: a licence stays accepted. */
+/** Developer folders whose Xcode was found ready: a licence stays accepted. */
 const ready = new Set<string>()
 
 const problem = (reason: DeviceReason, message: string): DeviceProblem => ({
@@ -61,12 +61,17 @@ export async function iPhoneProblem(
     )
     return problem('no_xcode', installed ? NOT_SELECTED : NO_XCODE)
   }
+  // Xcode was moved or deleted: the Mac still names its folder, but nothing in it can be run.
+  try {
+    await run('/bin/ls', ['-d', folder], options)
+  } catch {
+    return problem('no_xcode', NO_XCODE)
+  }
   if (!ready.has(folder)) {
     const xcodebuild = `${folder}/usr/bin/xcodebuild`
     try {
       await run(xcodebuild, ['-license', 'check'], options)
     } catch (error) {
-      // Xcode was moved or deleted: there's no such file.
       if (error instanceof RunError && error.code === 'ENOENT') return problem('no_xcode', NO_XCODE)
       return problem('licence', LICENCE)
     }
