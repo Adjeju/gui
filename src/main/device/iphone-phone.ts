@@ -18,8 +18,6 @@ export interface Native {
     screen: number,
   ) => {
     start(): Promise<void>
-    stop(): Promise<void>
-    screenSize(): Promise<{ width: number; height: number; screenId?: number }>
     subscribe(
       codec: number,
       frame: (data: Uint8Array, width: number, height: number) => Promise<void>,
@@ -87,6 +85,7 @@ type Hid = InstanceType<Native['SimHID']>
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 const said = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
+const notDone = () => Promise.reject(new Error('Not done'))
 /** Until it works, or time is up and the last error is thrown. */
 async function retry<T>(attempt: () => Promise<T>): Promise<T> {
   const until = Date.now() + READY_MS
@@ -177,7 +176,13 @@ export class Phone {
     }
     const call = this.fingers.touch(input)
     const came = Date.now()
-    if (call) this.enqueue(() => this.touch(hid, call, came))
+    // With none, another finger's gesture is under way, or was ended by one.
+    this.enqueue(call ? () => this.touch(hid, call, came) : notDone)
+  }
+
+  /** Home was pressed: the keys still queued are dropped. */
+  dropKeys() {
+    this.homes++
   }
 
   /** Answers once what came before it is done. */

@@ -25,7 +25,7 @@ export class DeviceSession {
   private current: DeviceState = { status: 'off' }
   private ended: Promise<void> | null = null
   private pipe: FramePipe | null = null
-  /** The fingers on the screen, and where */
+  /** The window's fingers on the screen, and where */
   private readonly fingers = new Map<number, DevicePoint>()
   /** The app's address while its server runs, and the one last opened */
   private url: string | null = null
@@ -81,13 +81,17 @@ export class DeviceSession {
   }
 
   input(event: DeviceInput) {
-    if (!this.going || this.current.status !== 'running') return
-    if (event.kind === 'touch') {
+    if (this.going && this.current.status === 'running') this.driver.input(event)
+  }
+
+  /** Input from the window that watches it, whose fingers lift when it goes. */
+  windowInput(event: DeviceInput) {
+    if (this.going && this.current.status === 'running' && event.kind === 'touch') {
       const { phase, pointer, at } = event
       if (phase === 'up') this.fingers.delete(pointer)
       else if (phase === 'down' || this.fingers.has(pointer)) this.fingers.set(pointer, at)
     }
-    this.driver.input(event)
+    this.input(event)
   }
 
   /** Once the input so far has reached the phone. */
@@ -146,7 +150,7 @@ export class DeviceSession {
 
   private lift() {
     for (const [pointer, at] of this.fingers)
-      this.input({ kind: 'touch', phase: 'up', pointer, at })
+      this.windowInput({ kind: 'touch', phase: 'up', pointer, at })
   }
 
   private get going() {

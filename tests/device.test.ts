@@ -110,7 +110,7 @@ describe('device session', () => {
     const { session } = show(opening(), driver)
     await running(session)
     const touch = (phase: 'down' | 'move' | 'up', pointer: number, x: number) =>
-      session.input({ kind: 'touch', phase, pointer, at: devicePoint(x, 0) })
+      session.windowInput({ kind: 'touch', phase, pointer, at: devicePoint(x, 0) })
     const told = () =>
       driver.inputs.splice(0).map((input) => {
         if (input.kind !== 'touch') throw new Error('Not a touch')
@@ -135,6 +135,18 @@ describe('device session', () => {
     touch('down', 0, 5)
     second.lost()
     expect(told()).toEqual(['down 0 3', 'up 0 3', 'down 0 4', 'up 0 4', 'down 0 5'])
+  })
+
+  test('the agent’s finger stays down when the window’s port closes', async () => {
+    const driver = fake()
+    const { session } = show(opening(), driver)
+    await running(session)
+    const port = new TestPort()
+    session.watch(port)
+    const down = { kind: 'touch', phase: 'down', pointer: 0, at: devicePoint(1, 2) } as const
+    session.input(down)
+    port.lost()
+    expect(driver.inputs).toEqual([down])
   })
 
   test('input is settled only on a phone that runs', async () => {

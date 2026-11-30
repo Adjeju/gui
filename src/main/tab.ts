@@ -2623,7 +2623,7 @@ export class ProjectTab implements ChatPanelOwner {
       this.panel.leftChat(true)
       this.panel.pagePressed()
     }
-    device.input(input)
+    device.windowInput(input)
   }
 
   /** The user's pick (toolbar, View menu, ⌃1–⌃4): theirs, and the agent's checks come back to it. */
@@ -4563,7 +4563,7 @@ export class ProjectTab implements ChatPanelOwner {
       return
     const whole = deviceRect(0, 0, screen.width, screen.height)
     const inPoints = pointsFromDevice(whole, scale)
-    // The same area, unless the phone is turned or is another since.
+    // The same area, unless it's another phone since.
     const same =
       isRegion(shown) &&
       shown.phone === DEVICE_NAMES[device.kind] &&

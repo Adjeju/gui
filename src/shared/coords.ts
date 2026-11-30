@@ -107,9 +107,9 @@ export function viewportRectFromView(rect: ViewRect, scale: number): ViewportRec
 }
 
 /*
- * A phone's screen (shared/device.ts) has its own pixels, from its top-left corner as it's
- * turned now. The view it's drawn in is in view pixels, from the same corner; `scale` is view
- * pixels per device pixel.
+ * A phone's screen (shared/device.ts) has its own pixels, from its top-left corner. The
+ * view it's drawn in is in view pixels, from the same corner; `scale` is view pixels per
+ * device pixel.
  */
 
 declare const devicePx: unique symbol
