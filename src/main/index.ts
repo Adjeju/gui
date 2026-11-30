@@ -1508,7 +1508,12 @@ function registerIpc() {
     if (isString(session) && isDeviceInput(input)) win.activeTab.deviceInput(session, input)
   })
   on(Send.toggleSelect, (tab) => void tab.toggleSelect())
-  on(Send.stopSelecting, (tab) => void tab.setSelecting(false))
+  ipcMain.on(Send.stopSelecting, (event) => {
+    const tab = tabFor(event)
+    if (!tab) return
+    if (event.sender === tab.chatView.webContents && tab.consumeCatchClick()) return
+    void tab.setSelecting(false)
+  })
   on(Send.pickHover, (tab, at) => (at === null || isPoint(at)) && tab.pickHover(at))
   on(Send.pickElement, (tab, at) => isPoint(at) && tab.pickElement(at))
   on(Send.pickArea, (tab, rect) => isRect(rect) && tab.pickArea(rect))

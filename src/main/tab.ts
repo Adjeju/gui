@@ -2750,6 +2750,25 @@ export class ProjectTab implements ChatPanelOwner {
     this.pageKeyboard().focus()
   }
 
+  /** Returns keyboard focus from the dragged/caught bubble to the picker, page, or window. */
+  focusPage() {
+    if (!this.host.isActive(this) || !this.host.win.isFocused()) return
+    if (this.picker.picking && this.picker.view.getVisible()) {
+      this.picker.view.webContents.focus()
+      return
+    }
+    if (this.showsPhone) {
+      this.host.win.webContents.focus()
+      return
+    }
+    const page = this.website?.view ?? this.preview
+    if (page.getVisible()) {
+      this.pageKeyboard().focus()
+      return
+    }
+    this.host.win.webContents.focus()
+  }
+
   /** What takes the keyboard for the page: a website's overlay while the agent's turn holds it. */
   private pageKeyboard() {
     const website = this.website
@@ -4671,6 +4690,10 @@ export class ProjectTab implements ChatPanelOwner {
   /** The message box's Show conversation: the floating panel grows to show it. */
   expandChat() {
     this.panel.expandChat()
+  }
+
+  consumeCatchClick() {
+    return this.panel.consumeCatchClick()
   }
 
   chatCollapsed(seq: number) {

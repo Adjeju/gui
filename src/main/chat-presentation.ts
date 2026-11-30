@@ -1,6 +1,6 @@
 import type { BrowserWindow, WebContents } from 'electron'
 import { project } from '../shared/motion'
-import type { PanelCorner, Rect } from '../shared/types'
+import type { ChatForm, PanelCorner, Rect } from '../shared/types'
 import { onDisplayFrames, type Point, prefersReducedMotion } from './panel-flight'
 import type { ChatSize } from './prefs'
 
@@ -125,6 +125,57 @@ export function placeFloatingRect({
     width: size.width,
     height: size.height,
   }
+}
+
+/**
+ * Places the floating panel or its bubble. At rest (`point === null`), the bubble sits in the
+ * panel's anchored corner (`inCorner`) so clamping a tight window never separates the two; while
+ * dragged, flying, or held (`point !== null`), the bubble clamps to its own size so it can reach
+ * every edge of the window.
+ */
+export function placeFloatingForm({
+  form,
+  panelSize,
+  bubbleSize,
+  area,
+  anchor,
+  point,
+  contentWidth,
+  highest,
+  bottomEdge,
+}: {
+  form: ChatForm
+  panelSize: ChatSize
+  bubbleSize: ChatSize
+  area: Rect
+  anchor: Anchor
+  point: Point | null
+  contentWidth: number
+  highest: number
+  bottomEdge: number
+}): Rect {
+  if (form === 'bubble' && point === null) {
+    const panel = placeFloatingRect({
+      size: panelSize,
+      area,
+      anchor,
+      point: null,
+      contentWidth,
+      highest,
+      bottom: bottomEdge - panelSize.height,
+    })
+    return inCorner(panel, bubbleSize, anchor)
+  }
+  const size = form === 'bubble' ? bubbleSize : panelSize
+  return placeFloatingRect({
+    size,
+    area,
+    anchor,
+    point,
+    contentWidth,
+    highest,
+    bottom: bottomEdge - size.height,
+  })
 }
 
 /**

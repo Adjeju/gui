@@ -56,6 +56,45 @@ export function dragWithSlop(
 }
 
 /**
+ * Suppresses the synthetic pointer `click` that fires immediately after a pointer drag ends,
+ * without ever swallowing a keyboard activation (`detail === 0`) or leaking if no `click` fires
+ * (e.g. a cancelled or lost-release drag).
+ */
+export function createPostDragClickGuard() {
+  let suppressed = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const clear = () => {
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
+    suppressed = false
+  }
+  return {
+    reset: clear,
+    arm() {
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+      suppressed = true
+    },
+    release() {
+      if (!suppressed) return
+      // Pointerup is followed synchronously by click; clear on the next turn so a cancelled
+      // drag (which fires no click) never swallows a later click.
+      timer = setTimeout(clear, 0)
+    },
+    shouldSuppress(detail: number) {
+      if (detail === 0 || !suppressed) return false
+      clear()
+      return true
+    },
+    dispose: clear,
+  }
+}
+
+/**
  * Follows a pointer drag in screen coordinates, since the native view moves and resizes
  * under the pointer, and reports the deltas batched per frame; at the end, the pointer's
  * velocity as it let go (px/s), so a throw carries on.
@@ -96,6 +135,12 @@ export function trackDrag(
   }
   const move = (e: PointerEvent) => {
     if (e.pointerId !== id) return
+    // A lost pointerup leaves the primary button unpressed: end the drag cleanly so stale
+    // listeners never linger or swallow future clicks.
+    if ((e.buttons & 1) === 0) {
+      end(e)
+      return
+    }
     keep()
     pending = { dx: pending.dx + e.screenX - last.x, dy: pending.dy + e.screenY - last.y }
     last = { x: e.screenX, y: e.screenY }

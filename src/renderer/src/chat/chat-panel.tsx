@@ -1,6 +1,7 @@
 import {
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
   useCallback,
@@ -40,7 +41,7 @@ import {
   SquarePen,
 } from '../lib/icons'
 import { animateFade, animateSpring, motionMs, prefersReducedMotion } from '../lib/motion'
-import { dragWithSlop, trackDrag } from '../lib/pointer-drag'
+import { createPostDragClickGuard, dragWithSlop, trackDrag } from '../lib/pointer-drag'
 import { Badge, StatusDot } from '../lib/status'
 import { PanelHeader } from '../lib/surface'
 import { IconButton, Spinner, TIGHT_HIT_AREA } from '../lib/ui'
@@ -359,6 +360,9 @@ function FloatingPanel({
     const el = composer.current
     if (!el) return
     const measure = () => {
+      // Mounting during a bubble→panel morph before the native view has grown past the bubble's
+      // width would wrap the composer into a narrow column and flash a bogus height.
+      if (el.offsetWidth <= BUBBLE.width) return
       const border = card.current ? card.current.offsetHeight - card.current.clientHeight : 2
       const height = el.offsetHeight + border
       if (height === box.current) return
@@ -840,48 +844,35 @@ function ChatBubble({ running, picking }: { running: boolean; picking: boolean }
   const statusId = useId()
   // A permission card in the running turn; it shows once the panel is back.
   const waiting = useChat((s) => waitingCard(s.turns) !== null)
-  /** A drag just ended: ignore the click that follows pointerup so the bubble stays closed. */
-  const suppressClick = useRef(false)
-  const resetSuppress = useRef<ReturnType<typeof setTimeout> | null>(null)
-  useEffect(
-    () => () => {
-      if (resetSuppress.current) clearTimeout(resetSuppress.current)
-    },
-    [],
-  )
+  /** A drag just ended: ignore the pointer click that follows pointerup so the bubble stays closed. */
+  const clickGuard = useRef<ReturnType<typeof createPostDragClickGuard> | null>(null)
+  clickGuard.current ??= createPostDragClickGuard()
+  useEffect(() => () => clickGuard.current?.dispose(), [])
   const onPointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
     if (event.button !== 0) return
-    if (resetSuppress.current) {
-      clearTimeout(resetSuppress.current)
-      resetSuppress.current = null
-    }
-    suppressClick.current = false
+    const button = event.currentTarget
+    const guard = clickGuard.current
+    guard?.reset()
     const { screenX, screenY, clientX, clientY } = event
     gui.grabChat({ screenX, screenY, clientX, clientY })
     const gate = dragWithSlop(
       BUBBLE_DRAG_SLOP,
       (dx, dy) => {
-        suppressClick.current = true
+        guard?.arm()
         gui.dragChat(dx, dy)
       },
       (velocity, dragged) => {
         gui.endDragChat(velocity)
         if (!dragged) return
-        // Pointerup is followed synchronously by click; clear on the next turn so a cancelled
-        // drag (which fires no click) never swallows a later keyboard activation.
-        resetSuppress.current = setTimeout(() => {
-          resetSuppress.current = null
-          suppressClick.current = false
-        }, 0)
+        // Return focus off the bubble so Space/Enter afterwards doesn't expand the chat.
+        button.blur()
+        guard?.release()
       },
     )
     trackDrag(event, gate.move, gate.end)
   }
-  const onClick = () => {
-    if (suppressClick.current) {
-      suppressClick.current = false
-      return
-    }
+  const onClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    if (clickGuard.current?.shouldSuppress(event.detail)) return
     if (picking) gui.stopSelecting()
     else gui.expandChat()
   }
