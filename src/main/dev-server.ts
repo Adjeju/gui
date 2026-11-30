@@ -165,6 +165,15 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     const run = ++this.run
     const env = await getShellEnv()
     const taken = expo?.portArg ? await takeExpoPort().catch(() => null) : null
+    const own = expo?.port ?? null
+    // The CLI would ask for another port, and nobody answers it.
+    if (own && (await anyLoopbackOpen(own)) && !(await expoServerAt(own, this.cwd))) {
+      if (run === this.run)
+        this.fail(
+          `Port ${own} is in use. Stop what is using it, or take the port out of the start script.`,
+        )
+      return
+    }
     if (run !== this.run) return taken?.release()
     const expoPort = taken?.port ?? expo?.port ?? null
     if (taken) command = `${command}${expo?.portArg} ${taken.port}`

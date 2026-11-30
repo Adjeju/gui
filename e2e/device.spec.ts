@@ -999,6 +999,33 @@ test.describe('an Expo project', () => {
     await installToolAgent(session)
     const [context] = await ask(session, [{ context: '<selected_element_' }])
     expect(said(context as ToolResult)).toContain('Source: Card.js:3:5')
+
+    // A view looked for afresh, which takes a while, is nobody's once picking ends, and holds
+    // up nothing after it.
+    metro.sources = [`${realpathSync(fixture.root)}/app?ctx=1f2e3d`]
+    const lookAfresh = async () => {
+      const launched = await launches()
+      writeFileSync(card, `${readFileSync(card, 'utf8')}// ${Math.random()}\n`)
+      await click()
+      await expect.poll(launches).toBe((launched ?? 0) + 1)
+    }
+    const { length: had } = await picked()
+    await lookAfresh()
+    await chrome.keyboard.press('Escape')
+    await on()
+    await chrome.mouse.move(at.x + 20, at.y + 20)
+    await chrome.mouse.down()
+    await chrome.mouse.move(at.x + 120, at.y + 120, { steps: 5 })
+    await chrome.mouse.up()
+    await expect.poll(async () => (await picked()).length).toBe(had + 1)
+    expect((await picked()).at(-1)).toMatchObject({ kind: 'region' })
+    await lookAfresh()
+    await chrome.evaluate(() => window.gui.setPreviewTarget('web'))
+    await new Promise((resolve) => setTimeout(resolve, 2000))
+    expect(await failed()).toBeNull()
+    expect(await picked()).toHaveLength(had + 1)
+    await chrome.evaluate(() => window.gui.setPreviewTarget('iphone'))
+    await expect(phoneScreen(chrome)).toBeVisible({ timeout: 60_000 })
     // With the server, the connection to its debugger goes.
     await chrome.evaluate(() => window.gui.stopDevServer())
     const { length } = metro.asked
@@ -1041,7 +1068,19 @@ test.describe('an Expo project', () => {
     const { app, chrome, fixture } = session
     const port = await freePort()
     writeFakeExpo(fixture, `expo start --lan --port ${port}`)
+    // Another's server there.
+    const other = createServer((_request, response) => response.end('<h1>Another</h1>'))
+    await new Promise<void>((resolve) => other.listen(port, '127.0.0.1', resolve))
     await chrome.evaluate((path) => window.gui.openRecent(path), fixture.root)
+    const taken = `Port ${port} is in use. Stop what is using it, or take the port out of the start script.`
+    await expect
+      .poll(async () => (await session.state()).devServer, { timeout: 30_000 })
+      .toMatchObject({ status: 'exited', errorLine: taken })
+    await session.shot('expo-port-taken')
+    expect(existsSync(join(fixture.root, 'pre-ran'))).toBe(false)
+    other.closeAllConnections()
+    await new Promise((resolve) => other.close(resolve))
+    await chrome.evaluate(() => window.gui.restartDevServer())
     await expect(phoneScreen(chrome)).toBeVisible({ timeout: 60_000 })
     const { devServer } = await session.state()
     expect(devServer.command).toBe('npm run start')
