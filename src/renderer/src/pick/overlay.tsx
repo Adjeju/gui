@@ -355,21 +355,21 @@ function Guide({ guide }: { guide: GuideOverlay }) {
             />
           )}
           <svg
-            width="20"
-            height="22"
-            viewBox="0 0 20 22"
-            // The tip (2, 1.5) on the point, not the box's corner.
-            className="-mt-[1.5px] -ml-0.5 drop-shadow-pointer"
+            width="18"
+            height="18"
+            viewBox="0 0 18 18"
+            // The tip (2, 2) on the point, not the box's corner.
+            className="-mt-0.5 -ml-0.5 drop-shadow-pointer"
             aria-hidden="true"
           >
             <path
-              d="M2 1.5v16.2l4.6-4.3 3.1 6.9 3-1.3-3-6.8 6.3-.3z"
+              d="M2 2l4.5 14 2.7-6.8L16 6.5z"
               className="fill-accent stroke-knob"
               strokeWidth="1.5"
               strokeLinejoin="round"
             />
           </svg>
-          <span className="absolute top-4 left-3 inline-flex items-center gap-1 rounded-full bg-accent px-1.5 py-0.5 text-caption font-medium whitespace-nowrap text-knob drop-shadow-pointer select-none">
+          <span className="absolute top-3.5 left-3 inline-flex items-center gap-1 rounded-full bg-accent px-1.5 py-0.5 text-caption font-medium whitespace-nowrap text-knob drop-shadow-pointer select-none">
             Gui
             {pressed && (
               <Kbd
