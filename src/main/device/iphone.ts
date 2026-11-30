@@ -14,6 +14,8 @@ export interface IPhoneTools {
   helper(hear: (message: FromHelper) => void): Helper | null
   /** The simulator's first process, gone once it shuts down; null when it isn't found. */
   rootPid(udid: string): Promise<number | null>
+  /** How long Safari has to itself the first time it ever starts */
+  firstMs: number
   /** How often a running phone is looked at */
   tickMs: number
 }
@@ -25,6 +27,11 @@ const PICTURE_MS = 10_000
 /** A phone just booted, the first time above all, opens nothing for a while. */
 const OPEN_MS = 180_000
 const OPEN_RETRY_MS = 1000
+/**
+ * The first time Safari starts on a simulator it reloads itself moments later, and a page it
+ * had just begun to load is lost: it sits loading for good. So it starts first, then opens.
+ */
+const FIRST_MS = 5000
 /** An idle screen still sends 5 frames a second. Looks, not time: a Mac asleep sends none. */
 const MAX_SILENT_TICKS = 8
 
@@ -43,6 +50,7 @@ function realTools(): IPhoneTools {
       const found = await run('/usr/bin/pgrep', ['-f', `^launchd_sim .*${udid}`]).catch(() => '')
       return Number.parseInt(found, 10) || null
     },
+    firstMs: FIRST_MS,
     tickMs: 1000,
   }
   return real
@@ -70,7 +78,6 @@ export class IPhone implements DeviceDriver {
   private timer: NodeJS.Timeout | null = null
   private screen: { width: number; height: number } | null = null
   private running = false
-  private safariUp = false
   private failed = false
   private disposed: Promise<void> | null = null
   private silent = 0
@@ -133,13 +140,16 @@ export class IPhone implements DeviceDriver {
     const until = Date.now() + OPEN_MS
     while (!signal.aborted && this.claim) {
       try {
-        const { udid } = this.claim
+        const { claim } = this
         const simctl = (...args: string[]) =>
           this.tools.run(XCRUN, ['simctl', ...args], { signal, timeout: OPEN_MS })
-        // On a new simulator, Safari still starting may lose the page it's opened with.
-        if (!this.safariUp) await simctl('launch', udid, 'com.apple.mobilesafari')
-        this.safariUp = true
-        await simctl('openurl', udid, url)
+        if (claim.isNew) {
+          await simctl('launch', claim.udid, 'com.apple.mobilesafari')
+          await new Promise((resolve) => setTimeout(resolve, this.tools.firstMs))
+        }
+        await simctl('openurl', claim.udid, url)
+        if (claim.isNew) await claim.opened()
+        claim.isNew = false
         return
       } catch (error) {
         if (signal.aborted) return

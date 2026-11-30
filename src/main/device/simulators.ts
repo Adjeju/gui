@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { execFile } from '../process'
@@ -68,6 +69,9 @@ export interface Claim {
   model: string
   /** Device pixels per point */
   scale: number
+  /** Safari never opened a page here. */
+  isNew: boolean
+  opened(): Promise<void>
   release(): Promise<void>
 }
 
@@ -134,6 +138,7 @@ const KEYBOARD_PREFS = `<?xml version="1.0" encoding="UTF-8"?>
 `
 
 const OWNER_FILE = 'gui-owner'
+const OPENED_FILE = 'gui-opened'
 /** A phone's simulator is booted well before this: an owner file this old needs it booted. */
 const BOOTING_MS = 2 * 60_000
 const SHUTDOWN_MS = 30_000
@@ -232,6 +237,7 @@ export class Simulators {
 
   private async own(device: Device, listing: Listing): Promise<Claim> {
     const file = join(device.dataPath, OWNER_FILE)
+    const openedFile = join(device.dataPath, OPENED_FILE)
     const { udid } = device
     this.claimed.add(udid)
     const type = listing.devicetypes.find((each) => each.identifier === device.deviceTypeIdentifier)
@@ -243,6 +249,8 @@ export class Simulators {
         udid,
         model: type?.name ?? device.name,
         scale,
+        isNew: !existsSync(openedFile),
+        opened: () => writeFile(openedFile, '').catch(() => undefined),
         release: async () => {
           await rm(file, { force: true }).catch(() => undefined)
           this.claimed.delete(udid)

@@ -295,6 +295,7 @@ function phone(more: Partial<IPhoneTools> = {}) {
       return { send: (message) => told.push(message), kill: () => events.push('kill'), over }
     },
     rootPid: async () => pid,
+    firstMs: 5,
     tickMs: 5,
     ...more,
   }
@@ -516,20 +517,30 @@ describe('the iPhone driver', () => {
     expect(xcode.ran.filter((each) => each.includes('openurl'))).toHaveLength(2)
   })
 
-  test('Safari is up before the first page, and only then started', async () => {
+  test('a simulator’s Safari starts by itself once, before its first page', async () => {
+    const asked = () => xcode.ran.flatMap((each) => each.match(/launch|openurl/)?.[0] ?? [])
+    const open = async (one: ReturnType<typeof phone>) => {
+      const stop = stream(one.frame)
+      await one.driver.open('http://127.0.0.1:5173/')
+      stop()
+    }
     const one = phone()
     await one.up()
-    const stop = stream(one.frame)
-    const asked = () => xcode.ran.flatMap((each) => each.match(/launch|openurl/)?.[0] ?? [])
     xcode.fail = { launch: new RunError(1, 'not ready') }
-    const opening = one.driver.open('http://127.0.0.1:5173/')
+    const opening = open(one)
     await until(() => asked().length > 0)
-    expect(asked()).toEqual(['launch'])
     xcode.fail = {}
     await opening
-    await one.driver.open('http://127.0.0.1:5173/')
-    stop()
+    await open(one)
     expect(asked()).toEqual(['launch', 'launch', 'openurl', 'openurl'])
+    one.endHelper()
+    one.endKeeper()
+    await one.driver.dispose()
+
+    const two = phone()
+    await two.up()
+    await open(two)
+    expect(asked().slice(4)).toEqual(['openurl'])
   })
 
   test('touches and text go to the helper, Home to the simulator, the rest nowhere', async () => {
