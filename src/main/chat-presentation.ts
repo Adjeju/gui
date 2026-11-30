@@ -1,4 +1,5 @@
 import type { BrowserWindow, WebContents } from 'electron'
+import { project } from '../shared/motion'
 import type { PanelCorner, Rect } from '../shared/types'
 import { onDisplayFrames, type Point, prefersReducedMotion } from './panel-flight'
 import type { ChatSize } from './prefs'
@@ -84,4 +85,59 @@ export interface Anchor extends PanelCorner {
   dx: number
   /** From the canvas's top or bottom edge */
   dy: number
+}
+
+function clamp(value: number, min: number, max: number) {
+  return Math.min(Math.max(value, min), Math.max(min, max))
+}
+
+/**
+ * Places a floating box of `size` (the panel, its message box, or its bubble) from its anchored
+ * corner (at `point` while dragged, flying, or held, or at `anchor` inside `area`), clamped to
+ * the window's horizontal bounds and `[highest, bottom]` vertically.
+ */
+export function placeFloatingRect({
+  size,
+  area,
+  anchor,
+  point,
+  contentWidth,
+  highest,
+  bottom,
+}: {
+  size: ChatSize
+  area: Rect
+  anchor: Anchor
+  point: Point | null
+  contentWidth: number
+  highest: number
+  bottom: number
+}): Rect {
+  const corner = point ?? {
+    x: anchor.x === 'left' ? area.x + anchor.dx : area.x + area.width - anchor.dx,
+    y: anchor.y === 'top' ? area.y + anchor.dy : area.y + area.height - anchor.dy,
+  }
+  const left = anchor.x === 'left' ? corner.x : corner.x - size.width
+  const top = anchor.y === 'top' ? corner.y : corner.y - size.height
+  return {
+    x: Math.round(clamp(left, 0, contentWidth - size.width)),
+    y: Math.round(clamp(top, highest, bottom)),
+    width: size.width,
+    height: size.height,
+  }
+}
+
+/**
+ * The corner of `area` a floating box at `rect`, let go at `velocity`, lands in: where its
+ * center projects to.
+ */
+export function landingCorner(rect: Rect, area: Rect, velocity: Point): PanelCorner {
+  const landing = {
+    x: project(rect.x + rect.width / 2, velocity.x),
+    y: project(rect.y + rect.height / 2, velocity.y),
+  }
+  return {
+    x: landing.x < area.x + area.width / 2 ? 'left' : 'right',
+    y: landing.y < area.y + area.height / 2 ? 'top' : 'bottom',
+  }
 }

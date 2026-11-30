@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { type AgentId, CUSTOM_AGENT_PREFIX, type PanelCorner, type Rect } from '../src/shared/types'
@@ -501,4 +501,186 @@ test('the floating chat is its message box until there is a conversation, and ag
   )
   expect(shown.chat).toEqual(open.chat)
   await expect(session.chat.getByRole('article')).toHaveCount(1)
+})
+
+/** Runs in main: whether the dock target view is currently visible. */
+function dockTargetVisible({ BrowserWindow, WebContentsView }: ElectronModule) {
+  const win = BrowserWindow.getAllWindows()[0]
+  if (!win) return false
+  return win.contentView.children.some(
+    (view): view is InstanceType<typeof WebContentsView> =>
+      view instanceof WebContentsView &&
+      view.webContents.getURL().startsWith('data:text/html') &&
+      view.getVisible(),
+  )
+}
+
+/**
+ * Drags the bubble with real pointer events from its current corner toward `target` (window
+ * content coordinates for the bubble's center), checking that it stays bubble-sized and never
+ * shows a dock target along the way.
+ */
+async function dragBubbleTo(session: GuiSession, target: { x: number; y: number }) {
+  const start = await chatWhere(session, 'the bubble before dragging', isBubble)
+  const center = BUBBLE_VIEW / 2
+  // Press the bubble's center, cross the drag slop, then move all the way to `target`.
+  await session.chat.mouse.move(center, center)
+  await session.chat.mouse.down()
+  const nudge = {
+    x: target.x >= start.chat.x + center ? 12 : -12,
+    y: target.y >= start.chat.y + center ? 12 : -12,
+  }
+  await session.chat.mouse.move(center + nudge.x, center + nudge.y)
+  const started = await chatWhere(
+    session,
+    'the bubble following the drag',
+    (chat) => isBubble(chat) && (chat.x !== start.chat.x || chat.y !== start.chat.y),
+  )
+  // Move to the target in the current view's coordinates, so screen coords land at `target`.
+  await session.chat.mouse.move(target.x - started.chat.x, target.y - started.chat.y)
+  await chatWhere(
+    session,
+    'the bubble near the target edge',
+    (chat) =>
+      isBubble(chat) &&
+      Math.abs(chat.x + center - target.x) <= 24 &&
+      Math.abs(chat.y + center - target.y) <= 24,
+  )
+  expect(await session.app.evaluate(dockTargetVisible)).toBe(false)
+  await session.chat.mouse.up()
+}
+
+test('dragging the bubble moves it to another corner without expanding, and expanding opens on the new side', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', prefs: BOTTOM_LEFT_PREFS })
+  await session.waitForPreview()
+  const preview = await session.previewPage()
+  const counter = preview.locator(SELECTOR)
+  await expect(counter).toBeVisible({ timeout: 30_000 })
+
+  const profile = await session.app.evaluate(({ app }) => app.getPath('userData'))
+  const cornerSaved = (corner: PanelCorner) =>
+    waitFor(() => {
+      const prefs = JSON.parse(readFileSync(join(profile, 'prefs.json'), 'utf8'))
+      return prefs.chatCorner?.x === corner.x && prefs.chatCorner?.y === corner.y
+    }, `chatCorner ${corner.x}-${corner.y} in prefs.json`)
+
+  // Press in the page so the floating chat tucks into its bubble at bottom-left.
+  await counter.click()
+  const start = await chatWhere(session, 'the bubble at bottom-left', isBubble)
+  expect(start.chat.x + SHADOW).toBe(start.preview.x + PANEL_MARGIN)
+  expect(start.chat.y + start.chat.height - SHADOW).toBe(
+    start.preview.y + start.preview.height - PANEL_MARGIN,
+  )
+
+  // Drag the bubble all the way into the top-right corner (inside the dock zone): it stays a
+  // bubble, never docks, does not expand on release, and saves the new corner.
+  await dragBubbleTo(session, {
+    x: start.preview.x + start.preview.width - 24,
+    y: start.preview.y + 24,
+  })
+  const topRight = await chatWhere(
+    session,
+    'the bubble settled in top-right',
+    (chat) =>
+      isBubble(chat) &&
+      chat.x + chat.width - SHADOW === start.preview.x + start.preview.width - PANEL_MARGIN &&
+      chat.y + SHADOW === start.preview.y + PANEL_MARGIN,
+  )
+  await expect(showChat(session.chat)).toBeVisible()
+  expect((await session.state()).sidebarWidth).toBe(0)
+  await cornerSaved({ x: 'right', y: 'top' })
+
+  // Clicking the bubble now expands the panel from the top-right corner.
+  await showChat(session.chat).click()
+  const expanded = await chatWhere(
+    session,
+    'the panel expanded at top-right',
+    (chat) => !isBubble(chat),
+  )
+  expect(expanded.chat.x + expanded.chat.width - SHADOW).toBe(
+    topRight.preview.x + topRight.preview.width - PANEL_MARGIN,
+  )
+  expect(expanded.chat.y + SHADOW).toBe(topRight.preview.y + PANEL_MARGIN)
+
+  // In design mode, dragging the bubble moves it to another corner without ending picking.
+  await startSelecting(session)
+  await chatWhere(session, 'the bubble in design mode at top-right', isBubble)
+  await dragBubbleTo(session, {
+    x: start.preview.x + 24,
+    y: start.preview.y + start.preview.height - 24,
+  })
+  await chatWhere(
+    session,
+    'the bubble settled in bottom-left while picking',
+    (chat) =>
+      isBubble(chat) &&
+      chat.x + SHADOW === start.preview.x + PANEL_MARGIN &&
+      chat.y + chat.height - SHADOW === start.preview.y + start.preview.height - PANEL_MARGIN,
+  )
+  expect((await session.state()).preview.selecting).toBe(true)
+  await cornerSaved({ x: 'left', y: 'bottom' })
+
+  // Keyboard activation on the bubble still exits design mode and restores the panel there.
+  await showChat(session.chat).focus()
+  await session.chat.keyboard.press('Enter')
+  await selecting(session, false)
+  const restored = await chatWhere(
+    session,
+    'the panel restored at bottom-left',
+    (chat) => !isBubble(chat),
+  )
+  expect(restored.chat.x + SHADOW).toBe(start.preview.x + PANEL_MARGIN)
+  expect(restored.chat.y + restored.chat.height - SHADOW).toBe(
+    start.preview.y + start.preview.height - PANEL_MARGIN,
+  )
+
+  // Pressing the bubble mid-flight catches it where it is, staying bubble-sized.
+  await startSelecting(session)
+  const beforeThrow = await chatWhere(session, 'the bubble before throw', isBubble)
+  await session.chat.evaluate(() => window.gui.endDragChat({ x: 3000, y: -2500 }))
+  const moving = await waitFor(
+    async () => {
+      const layout = await session.app.evaluate(views)
+      if (!layout || !isBubble(layout.chat)) return null
+      const away = layout.chat.x !== beforeThrow.chat.x || layout.chat.y !== beforeThrow.chat.y
+      const landed =
+        layout.chat.x + layout.chat.width - SHADOW ===
+          layout.preview.x + layout.preview.width - PANEL_MARGIN &&
+        layout.chat.y + SHADOW === layout.preview.y + PANEL_MARGIN
+      return away && !landed ? layout : null
+    },
+    'the bubble in flight',
+    { interval: 10 },
+  )
+  const content = await session.app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]?.getContentBounds(),
+  )
+  if (!content) throw new Error('No window')
+  const center = BUBBLE_VIEW / 2
+  await session.chat.evaluate((g) => window.gui.grabChat(g), {
+    screenX: content.x + moving.chat.x + center,
+    screenY: content.y + moving.chat.y + center,
+    clientX: center,
+    clientY: center,
+  })
+  const caught = await chatWhere(
+    session,
+    'the bubble caught mid-flight',
+    (chat) => isBubble(chat) && chat.x === moving.chat.x && chat.y === moving.chat.y,
+  )
+  await sleep(300)
+  expect((await session.app.evaluate(views))?.chat).toEqual(caught.chat)
+  await session.chat.evaluate(() => window.gui.endDragChat({ x: 0, y: 0 }))
+  await chatWhere(
+    session,
+    'the caught bubble settled in a corner',
+    (chat) =>
+      isBubble(chat) &&
+      (chat.x + SHADOW === start.preview.x + PANEL_MARGIN ||
+        chat.x + chat.width - SHADOW === start.preview.x + start.preview.width - PANEL_MARGIN) &&
+      (chat.y + SHADOW === start.preview.y + PANEL_MARGIN ||
+        chat.y + chat.height - SHADOW === start.preview.y + start.preview.height - PANEL_MARGIN),
+  )
 })

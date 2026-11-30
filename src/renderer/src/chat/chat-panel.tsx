@@ -40,7 +40,7 @@ import {
   SquarePen,
 } from '../lib/icons'
 import { animateFade, animateSpring, motionMs, prefersReducedMotion } from '../lib/motion'
-import { trackDrag } from '../lib/pointer-drag'
+import { dragWithSlop, trackDrag } from '../lib/pointer-drag'
 import { Badge, StatusDot } from '../lib/status'
 import { PanelHeader } from '../lib/surface'
 import { IconButton, Spinner, TIGHT_HIT_AREA } from '../lib/ui'
@@ -827,16 +827,70 @@ function MoreButton() {
   )
 }
 
+/** How far the pointer moves before pressing the bubble drags it instead of clicking it. */
+const BUBBLE_DRAG_SLOP = 5
+
 /**
  * The floating panel out of the way while the user picks an element, or once they press in
  * the page with nothing in the panel for them. The panel morphs into this bubble at its
  * anchored corner and main shrinks the view to it. Clicking it brings the panel back (and
- * stops picking).
+ * stops picking); dragging it moves it to another corner of the window.
  */
 function ChatBubble({ running, picking }: { running: boolean; picking: boolean }) {
   const statusId = useId()
   // A permission card in the running turn; it shows once the panel is back.
   const waiting = useChat((s) => waitingCard(s.turns) !== null)
+  /** A drag just ended: ignore the click that follows pointerup so the bubble stays closed. */
+  const suppressClick = useRef(false)
+  const resetSuppress = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(
+    () => () => {
+      if (resetSuppress.current) clearTimeout(resetSuppress.current)
+    },
+    [],
+  )
+  const onPointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0) return
+    if (resetSuppress.current) {
+      clearTimeout(resetSuppress.current)
+      resetSuppress.current = null
+    }
+    suppressClick.current = false
+    const { screenX, screenY, clientX, clientY } = event
+    gui.grabChat({ screenX, screenY, clientX, clientY })
+    const gate = dragWithSlop(
+      BUBBLE_DRAG_SLOP,
+      (dx, dy) => {
+        suppressClick.current = true
+        gui.dragChat(dx, dy)
+      },
+      (velocity, dragged) => {
+        gui.endDragChat(velocity)
+        if (!dragged) return
+        // Pointerup is followed synchronously by click; clear on the next turn so a cancelled
+        // drag (which fires no click) never swallows a later keyboard activation.
+        resetSuppress.current = setTimeout(() => {
+          resetSuppress.current = null
+          suppressClick.current = false
+        }, 0)
+      },
+    )
+    trackDrag(event, gate.move, gate.end)
+  }
+  const onClick = () => {
+    if (suppressClick.current) {
+      suppressClick.current = false
+      return
+    }
+    if (picking) gui.stopSelecting()
+    else gui.expandChat()
+  }
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (picking && event.key === 'Escape' && !event.nativeEvent.isComposing) {
+      event.preventDefault()
+      gui.stopSelecting()
+    }
+  }
   const status = waiting
     ? 'The agent is waiting for you. '
     : running
@@ -849,10 +903,12 @@ function ChatBubble({ running, picking }: { running: boolean; picking: boolean }
         aria-label="Show chat"
         aria-describedby={statusId}
         title={picking ? 'Show chat (exits design mode)' : 'Show chat'}
-        onClick={() => (picking ? gui.stopSelecting() : gui.expandChat())}
+        onPointerDown={onPointerDown}
+        onClick={onClick}
+        onKeyDown={onKeyDown}
         // Floats over the page like the panel, so the same strong hairline and shadow.
         className={cn(
-          'group relative flex size-full items-center justify-center rounded-full border border-line-strong bg-raised text-muted shadow-panel transition-[color,opacity] hover:text-fg hover:tint',
+          'group relative flex size-full cursor-grab items-center justify-center rounded-full border border-line-strong bg-raised text-muted shadow-panel transition-[color,opacity] hover:text-fg hover:tint active:cursor-grabbing',
         )}
       >
         {/* 16px: a control's 14px icon looks lost in the 44px bubble */}

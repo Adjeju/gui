@@ -2,7 +2,7 @@ import { BrowserWindow, screen, type WebContentsView } from 'electron'
 import { viewportRectFrom, viewRectFromViewport } from '../shared/coords'
 import { Events } from '../shared/ipc'
 import { BUBBLE, PANEL_SHADOW_MARGIN, TAB_ROW_HEIGHT, TOOLBAR_HEIGHT } from '../shared/layout'
-import { project, SPRINGS, type SpringConfig } from '../shared/motion'
+import { SPRINGS, type SpringConfig } from '../shared/motion'
 import { IS_MAC } from '../shared/platform'
 import type {
   ChatFloat,
@@ -21,9 +21,10 @@ import {
   anchorFor,
   cornerPoint,
   fadeIn,
-  inCorner,
+  landingCorner,
   maxFloatingSize,
   PANEL_MARGIN,
+  placeFloatingRect,
 } from './chat-presentation'
 import { DockMorph } from './dock-morph'
 import { dockTarget, existingDockTarget } from './dock-target'
@@ -154,9 +155,10 @@ export class ChatPanel {
    * The pointer holds the floating chat: where it is in the window, and where the panel's
    * anchored corner is from it. The panel follows it there, free of the canvas, which can change
    * under it (the sidebar it was pulled out of going). `known`, the drag started with a press
-   * (`grabChat`), so the pointer's place is real and letting go at an edge can dock.
+   * (`grabChat`), so the pointer's place is real and letting go at an edge can dock. `moved`,
+   * it actually moved or caught a flight (so a resting bubble click doesn't touch its corner).
    */
-  private drag: { pointer: Point; grab: Point; known: boolean } | null = null
+  private drag: { pointer: Point; grab: Point; known: boolean; moved: boolean } | null = null
   /** Pressed on the sidebar's header, where, and where the pointer is: not yet pulled off. */
   private pull: { from: Point; pointer: Point } | null = null
   /** The window's edge the chat docks at if let go now, its target showing there. */
@@ -235,7 +237,7 @@ export class ChatPanel {
   coverRect(): Rect | null {
     if (!this.chatShown || this.docked || this.bubbled) return null
     const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
-    return this.floatingRect(contentWidth, contentHeight, true)
+    return this.floatingRect(contentWidth, contentHeight, true, 'panel')
   }
 
   clearFloatShown() {
@@ -510,9 +512,9 @@ export class ChatPanel {
   }
 
   /**
-   * A press on the floating chat's header, or the sidebar's. Floating, a flight
-   * is caught where it is and the panel follows the pointer from there; the sidebar waits to
-   * be pulled (`dragChat`).
+   * A press on the floating chat's header or bubble, or the sidebar's header. Floating, a flight
+   * is caught where it is and the panel or bubble follows the pointer from there; the sidebar
+   * waits to be pulled (`dragChat`).
    */
   grabChat(at: ChatGrab) {
     const pointer = this.pointerAt(at)
@@ -524,7 +526,8 @@ export class ChatPanel {
     }
     if (!this.chatShown || this.docked) return
     const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
-    if (this.flight || this.heldAt) {
+    const caught = this.flight !== null || this.heldAt !== null
+    if (caught) {
       const drawn = this.floatingRect(contentWidth, contentHeight)
       const view = this.floatingBounds(contentWidth, contentHeight, this.viewForm)
       const content = this.tab.host.win.getContentBounds()
@@ -535,8 +538,13 @@ export class ChatPanel {
       this.holdFlight(near ? { ...drawn, x: drawn.x + dx, y: drawn.y + dy } : drawn)
     }
     const corner = cornerPoint(this.floatingRect(contentWidth, contentHeight), this.anchor)
-    this.drag = { pointer, grab: { x: pointer.x - corner.x, y: pointer.y - corner.y }, known: true }
-    this.readyDockTarget()
+    this.drag = {
+      pointer,
+      grab: { x: pointer.x - corner.x, y: pointer.y - corner.y },
+      known: true,
+      moved: caught,
+    }
+    if (!this.bubbled) this.readyDockTarget()
     this.layoutChat()
   }
 
@@ -551,26 +559,30 @@ export class ChatPanel {
       return
     }
     if (!this.chatShown || this.docked) return
+    if (this.bubbled && this.viewForm !== 'bubble') this.settleForm('bubble')
     this.holdFlight()
     const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
     if (!this.drag) {
       // Moved without a press (a chat page reloaded mid-drag): from where the panel is, by its
       // corner, with no pointer to dock by.
       const corner = cornerPoint(this.floatingRect(contentWidth, contentHeight), this.anchor)
-      this.drag = { pointer: corner, grab: { x: 0, y: 0 }, known: false }
+      this.drag = { pointer: corner, grab: { x: 0, y: 0 }, known: false, moved: true }
     }
     const drag = this.drag
+    drag.moved = true
     drag.pointer = { x: drag.pointer.x + dx, y: drag.pointer.y + dy }
     this.followPointer()
   }
 
-  /** The panel where the pointer has it, and the edge it would dock at if let go there. */
+  /** The panel (or bubble) where the pointer has it, and the edge it would dock at if let go there. */
   private followPointer() {
     const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
     const rect = this.floatingRect(contentWidth, contentHeight)
     this.anchor = anchorFor(rect, this.anchorArea(contentWidth, contentHeight), this.anchor)
     const drag = this.drag
-    this.showDropSide(drag?.known ? this.dropSideAt(drag.pointer, contentWidth) : null)
+    this.showDropSide(
+      drag?.known && !this.bubbled ? this.dropSideAt(drag.pointer, contentWidth) : null,
+    )
     this.layoutChat()
   }
 
@@ -641,7 +653,12 @@ export class ChatPanel {
     this.anchor = anchorFor(rect, this.anchorArea(contentWidth, contentHeight), corner)
     // The pointer has it from the start, so the sidebar turns into the card right there.
     const at = cornerPoint(rect, corner)
-    this.drag = { pointer, grab: { x: pointer.x - at.x, y: pointer.y - at.y }, known: true }
+    this.drag = {
+      pointer,
+      grab: { x: pointer.x - at.x, y: pointer.y - at.y },
+      known: true,
+      moved: true,
+    }
     this.tab.setDocked(false)
     if (this.docked || !this.chatShown) {
       this.drag = null
@@ -667,28 +684,23 @@ export class ChatPanel {
     // Pressed on the sidebar's header without pulling it off: a click.
     if (this.pull) return this.endDrag()
     if (!this.chatShown || this.docked) return this.endDrag()
+    const speed = Math.hypot(release.x, release.y)
+    // Pressed on the resting bubble without dragging past the slop: a click, so leave its
+    // anchor and saved corner untouched.
+    if (this.bubbled && this.drag && !this.drag.moved && speed === 0) return this.endDrag()
     this.holdFlight()
     const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
     const rect = this.floatingRect(contentWidth, contentHeight)
-    const speed = Math.hypot(release.x, release.y)
     const cap = speed > MAX_THROW_SPEED ? MAX_THROW_SPEED / speed : 1
     const velocity = { x: release.x * cap, y: release.y * cap }
-    const side = this.dropSide
+    const side = this.bubbled ? null : this.dropSide
     // Let go at an edge, its target stays until the sidebar has grown over it.
     this.endDrag(side !== null)
     if (side) return this.dockAt(side, rect, velocity)
     const area = this.anchorArea(contentWidth, contentHeight)
-    const landing = {
-      x: project(rect.x + rect.width / 2, velocity.x),
-      y: project(rect.y + rect.height / 2, velocity.y),
-    }
-    this.anchor = {
-      x: landing.x < area.x + area.width / 2 ? 'left' : 'right',
-      y: landing.y < area.y + area.height / 2 ? 'top' : 'bottom',
-      dx: PANEL_MARGIN,
-      dy: PANEL_MARGIN,
-    }
-    setPrefs({ chatCorner: { x: this.anchor.x, y: this.anchor.y } })
+    const corner = landingCorner(rect, area, velocity)
+    this.anchor = { ...corner, dx: PANEL_MARGIN, dy: PANEL_MARGIN }
+    setPrefs({ chatCorner: corner })
     this.fly(rect, velocity, speed > THROW_SPEED ? SPRINGS.thrown : SPRINGS.default)
   }
 
@@ -934,6 +946,7 @@ export class ChatPanel {
     const showChat = this.chatShown
     // Hidden mid-way (⌘B, focus mode, a sheet's pick): it takes its place.
     if (!showChat || this.bubbled) this.dropShape()
+    if (this.bubbled && this.dropSide) this.showDropSide(null)
     // Hidden, the sidebar stays on screen until it has slid out of the window.
     const leaving = !showChat && this.docked && !!this.dockSlide?.leaving
     const docked = (showChat || leaving) && this.docked
@@ -1026,8 +1039,7 @@ export class ChatPanel {
   }
 
   private floatingBounds(contentWidth: number, contentHeight: number, form: ChatForm): Rect {
-    const base = this.floatingRect(contentWidth, contentHeight)
-    const { x, y, width, height } = form === 'bubble' ? inCorner(base, BUBBLE, this.anchor) : base
+    const { x, y, width, height } = this.floatingRect(contentWidth, contentHeight, false, form)
     return {
       x: x - PANEL_SHADOW_MARGIN,
       y: y - PANEL_SHADOW_MARGIN,
@@ -1036,35 +1048,37 @@ export class ChatPanel {
     }
   }
 
-  private floatingRect(contentWidth: number, contentHeight: number, atRest = false): Rect {
-    const { width, height } = this.floatingSize(contentWidth, contentHeight, this.viewCollapsed)
+  private floatingRect(
+    contentWidth: number,
+    contentHeight: number,
+    atRest = false,
+    form: ChatForm = this.viewForm,
+  ): Rect {
+    const size =
+      form === 'bubble'
+        ? BUBBLE
+        : this.floatingSize(contentWidth, contentHeight, this.viewCollapsed)
     const area = this.anchorArea(contentWidth, contentHeight)
-    const { x, y, dx, dy } = this.anchor
     const held = !atRest && this.heldAt ? cornerPoint(this.heldAt, this.anchor) : null
     const drag = atRest ? null : this.drag
     const dragged = drag && { x: drag.pointer.x - drag.grab.x, y: drag.pointer.y - drag.grab.y }
-    const corner = dragged ||
-      (!atRest && this.flight?.point) ||
-      held || {
-        x: x === 'left' ? area.x + dx : area.x + area.width - dx,
-        y: y === 'top' ? area.y + dy : area.y + area.height - dy,
-      }
-    const left = x === 'left' ? corner.x : corner.x - width
-    const top = y === 'top' ? corner.y : corner.y - height
     // Held or flying with a morph, the canvas has already changed under it: it keeps to the
     // window, not to the canvas, or it would jump there.
     const free =
       !atRest && (held !== null || (this.flight !== null && this.flight === this.morphFlight))
-    const bottom = free ? contentHeight - height : area.y + area.height - height
+    const bottom = free ? contentHeight - size.height : area.y + area.height - size.height
     // Held, it stays under the pointer even over the toolbar (as the sidebar's header is, pulled
     // off); let go, it comes back below it.
     const highest = dragged ? 0 : this.tab.host.chromeHeight
-    return {
-      x: Math.round(clamp(left, 0, contentWidth - width)),
-      y: Math.round(clamp(top, highest, bottom)),
-      width,
-      height,
-    }
+    return placeFloatingRect({
+      size,
+      area,
+      anchor: this.anchor,
+      point: dragged || (!atRest && this.flight?.point) || held || null,
+      contentWidth,
+      highest,
+      bottom,
+    })
   }
 
   private restingCorner(): Point {

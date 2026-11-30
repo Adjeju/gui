@@ -27,6 +27,35 @@ function releaseVelocity(samples: Sample[], t: number) {
 }
 
 /**
+ * Holds pointer moves back until the pointer has moved `slop` px from where it pressed, so a
+ * click's slight jitter doesn't move what was pressed. Once past `slop`, the full movement from
+ * the press is sent at once, then every move after.
+ */
+export function dragWithSlop(
+  slop: number,
+  onMove: (dx: number, dy: number) => void,
+  onEnd: (velocity: { x: number; y: number }, dragged: boolean) => void,
+) {
+  let moved = { x: 0, y: 0 }
+  let dragged = false
+  return {
+    move(dx: number, dy: number) {
+      moved = { x: moved.x + dx, y: moved.y + dy }
+      if (!dragged) {
+        if (Math.hypot(moved.x, moved.y) < slop) return
+        dragged = true
+        onMove(moved.x, moved.y)
+        return
+      }
+      onMove(dx, dy)
+    },
+    end(velocity: { x: number; y: number }) {
+      onEnd(dragged ? velocity : { x: 0, y: 0 }, dragged)
+    },
+  }
+}
+
+/**
  * Follows a pointer drag in screen coordinates, since the native view moves and resizes
  * under the pointer, and reports the deltas batched per frame; at the end, the pointer's
  * velocity as it let go (px/s), so a throw carries on.
