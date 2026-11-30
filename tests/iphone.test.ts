@@ -852,10 +852,23 @@ describe('the iPhone driver', () => {
     xcode.answers.VersionString = '58.0.7'
     await one.driver.launch(app, [])
     expect(commands()).toEqual(['launch --terminate-running-process udid-1 go'])
-    // What it won't install is given up, in the app's own words.
-    xcode.fail = { 'simctl install': new RunError(1, 'incompatible') }
+    // One for a newer iOS is given up, in the app's own words; anything else is tried again.
     xcode.answers.VersionString = '1'
+    const said = `An error was encountered processing the command (domain=IXUserPresentableErrorDomain, code=16):
+App installation failed: “Expo Go” Requires a Newer Version of iOS
+You need to update this iPhone to iOS 99.0 to install this app.
+The system version is lower than the minimum OS version specified for bundle at /staging/Expo.app. Have 27.2; need 99.0`
+    xcode.fail = { 'simctl install': new RunError(16, said) }
+    xcode.ran.splice(0)
     await expect(one.driver.launch(app, [])).rejects.toThrow('Update it.')
+    expect(commands()).toEqual(['install udid-1 /new.app'])
+    xcode.fail = { 'simctl install': new RunError(28, 'No space left on device') }
+    const launching = one.driver.launch(app, [])
+    const tries = () => xcode.ran.filter((each) => each.includes('simctl install')).length
+    for (let count = 1; count < 7; count++) await until(() => tries() >= count)
+    xcode.fail = {}
+    await launching
+    expect(commands().at(-1)).toBe('launch --terminate-running-process udid-1 go')
     stop()
   }, 15_000)
 

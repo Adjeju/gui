@@ -33,8 +33,8 @@ const SETTLE_MS = 60_000
 /** A phone just booted, the first time above all, opens nothing for a while. */
 const OPEN_MS = 180_000
 const OPEN_RETRY_MS = 1000
-/** An install that fails more often than this isn't the booting's fault. */
-const INSTALL_TRIES = 5
+/** What simctl's install says of an app for a newer iOS: trying again won't help. */
+const TOO_NEW = /lower than the minimum OS version/
 /**
  * The first time Safari starts on a simulator it reloads itself moments later, and a page it
  * had just begun to load is lost: it sits loading for good. So it starts first, then opens.
@@ -184,12 +184,11 @@ export class IPhone implements DeviceDriver {
   }
 
   launch({ id, version, path, refused }: PhoneApp, args: readonly string[]) {
-    let refusals = 0
     return this.untilTaken(async ({ udid }, simctl) => {
       const installed = await simctl('get_app_container', udid, id).catch(() => null)
       if (!installed || (await bundleOf(this.tools.run, installed.trim()))?.version !== version) {
         await simctl('install', udid, path).catch((error: unknown) => {
-          if (++refusals < INSTALL_TRIES) throw error
+          if (!(error instanceof Error && TOO_NEW.test(error.message))) throw error
           console.error('[gui] iPhone didn’t install the app', error)
           throw new DeviceError('open_failed', refused)
         })

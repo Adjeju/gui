@@ -19,7 +19,7 @@ export interface PhoneApp {
   id: string
   version: string
   path: string
-  /** For the user, when the phone won't install it */
+  /** For the user, when it's for a newer iOS than the phone has */
   refused: string
 }
 
