@@ -1086,96 +1086,98 @@ function AddressBar({ state }: { state: WindowState }) {
   }
 
   return (
-    <form onSubmit={submit} data-fit-flex="" className="no-drag min-w-0 flex-1">
-      <Input
-        id={ADDRESS_ID}
-        aria-label="App address"
-        title={withShortcut('App address', 'focusAddress')}
-        aria-keyshortcuts={ariaShortcut('focusAddress')}
-        // Addresses in monospace; the status in its place in the UI's font.
-        mono={value !== ''}
-        value={value}
-        spellCheck={false}
-        readOnly={phone}
-        placeholder={placeholder}
-        onChange={(event) => setDraft(event.target.value)}
-        onFocus={(event) => {
-          setDraft(url ?? '')
-          event.target.select()
-        }}
-        onBlur={() => setDraft(null)}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') event.currentTarget.blur()
-        }}
-        filled
-        trailing={
-          <span className="flex shrink-0 items-center gap-1 pr-1 pl-1.5">
-            {website ? (
-              <BackToApp />
-            ) : (
-              preview.target === 'web' &&
-              preview.viewport === 'desktop' &&
-              preview.zoom !== 1 && (
-                <ZoomPercent
-                  inField
-                  zoom={preview.zoom}
-                  action="reset to 100%"
-                  title="Reset zoom"
-                  shortcut="actualSize"
-                  onClick={() => gui.zoomPreview(0)}
+    <div data-fit-flex="" className="flex min-w-0 flex-1 items-center justify-center">
+      <form onSubmit={submit} className="no-drag w-full max-w-100 min-w-0">
+        <Input
+          id={ADDRESS_ID}
+          aria-label="App address"
+          title={withShortcut('App address', 'focusAddress')}
+          aria-keyshortcuts={ariaShortcut('focusAddress')}
+          // Addresses in monospace; the status in its place in the UI's font.
+          mono={value !== ''}
+          value={value}
+          spellCheck={false}
+          readOnly={phone}
+          placeholder={placeholder}
+          onChange={(event) => setDraft(event.target.value)}
+          onFocus={(event) => {
+            setDraft(url ?? '')
+            event.target.select()
+          }}
+          onBlur={() => setDraft(null)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') event.currentTarget.blur()
+          }}
+          filled
+          trailing={
+            <span className="flex shrink-0 items-center gap-1 pr-1 pl-1.5">
+              {website ? (
+                <BackToApp />
+              ) : (
+                preview.target === 'web' &&
+                preview.viewport === 'desktop' &&
+                preview.zoom !== 1 && (
+                  <ZoomPercent
+                    inField
+                    zoom={preview.zoom}
+                    action="reset to 100%"
+                    title="Reset zoom"
+                    shortcut="actualSize"
+                    onClick={() => gui.zoomPreview(0)}
+                  />
+                )
+              )}
+              {back && (
+                <IconButton
+                  size="xs"
+                  className={HIT_AREA}
+                  label="Back"
+                  shortcut="back"
+                  icon={ArrowLeft}
+                  onClick={() => gui.back()}
                 />
-              )
-            )}
-            {back && (
-              <IconButton
-                size="xs"
-                className={HIT_AREA}
-                label="Back"
-                shortcut="back"
-                icon={ArrowLeft}
-                onClick={() => gui.back()}
-              />
-            )}
-            {forward && (
-              <IconButton
-                size="xs"
-                className={HIT_AREA}
-                label="Forward"
-                shortcut="forward"
-                icon={ArrowRight}
-                onClick={() => gui.forward()}
-              />
-            )}
-            {reloadable && (
-              <IconButton
-                size="xs"
-                className={HIT_AREA}
-                label="Reload preview"
-                shortcut="reload"
-                icon={RotateCw}
-                loading={!phone && preview.loading && website === null}
-                onClick={() => gui.reload()}
-              />
-            )}
-          </span>
-        }
-        leading={
-          // A round target around the dot, its focus ring and hover drawn on the circle so
-          // they stay clear of the address beside it.
-          <button
-            type="button"
-            aria-label={`Dev server: ${label}`}
-            aria-haspopup="menu"
-            title={tooltip}
-            onClick={() => gui.showDevServerMenu()}
-            className={`group no-drag flex h-full shrink-0 items-center pr-1.5 pl-1 outline-none ${PRESS}`}
-          >
-            <span className="flex size-5 items-center justify-center rounded-full transition-[background-color,opacity] group-hover:bg-hover group-focus-visible:outline-2 group-focus-visible:outline-offset-0 group-focus-visible:outline-muted">
-              <StatusDot status={status} />
+              )}
+              {forward && (
+                <IconButton
+                  size="xs"
+                  className={HIT_AREA}
+                  label="Forward"
+                  shortcut="forward"
+                  icon={ArrowRight}
+                  onClick={() => gui.forward()}
+                />
+              )}
+              {reloadable && (
+                <IconButton
+                  size="xs"
+                  className={HIT_AREA}
+                  label="Reload preview"
+                  shortcut="reload"
+                  icon={RotateCw}
+                  loading={!phone && preview.loading && website === null}
+                  onClick={() => gui.reload()}
+                />
+              )}
             </span>
-          </button>
-        }
-      />
-    </form>
+          }
+          leading={
+            // A round target around the dot, its focus ring and hover drawn on the circle so
+            // they stay clear of the address beside it.
+            <button
+              type="button"
+              aria-label={`Dev server: ${label}`}
+              aria-haspopup="menu"
+              title={tooltip}
+              onClick={() => gui.showDevServerMenu()}
+              className={`group no-drag flex h-full shrink-0 items-center pr-1.5 pl-1 outline-none ${PRESS}`}
+            >
+              <span className="flex size-5 items-center justify-center rounded-full transition-[background-color,opacity] group-hover:bg-hover group-focus-visible:outline-2 group-focus-visible:outline-offset-0 group-focus-visible:outline-muted">
+                <StatusDot status={status} />
+              </span>
+            </button>
+          }
+        />
+      </form>
+    </div>
   )
 }

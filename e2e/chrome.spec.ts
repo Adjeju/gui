@@ -465,3 +465,69 @@ test('⌘B shows and hides the chat; ⌘L puts the cursor in its message box', a
   await clickMenu(session, 'Show Chat')
   await waitFor(visible, 'the chat to show again')
 })
+
+test('the toolbar leaves draggable titlebar space beside the address field and overflows when narrow', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', prefs: { chatSidebar: true } })
+  await session.waitForPreview()
+
+  const measure = () =>
+    session.chrome.evaluate(() => {
+      const bar = document.querySelector<HTMLElement>('header.drag')
+      const flex = bar?.querySelector<HTMLElement>('[data-fit-flex]')
+      const form = flex?.querySelector<HTMLElement>('form')
+      if (!bar || !flex || !form) return null
+      const region = (el: Element | null): string => {
+        for (let node = el; node instanceof HTMLElement; node = node.parentElement) {
+          const value = getComputedStyle(node).getPropertyValue('app-region').trim()
+          if (value && value !== 'none') return value
+        }
+        return 'none'
+      }
+      const flexBox = flex.getBoundingClientRect()
+      const formBox = form.getBoundingClientRect()
+      const midY = flexBox.top + flexBox.height / 2
+      const leftGap = formBox.left - flexBox.left
+      const rightGap = flexBox.right - formBox.right
+      return {
+        flexWidth: flexBox.width,
+        formWidth: formBox.width,
+        leftGap,
+        rightGap,
+        leftRegion:
+          leftGap >= 4 ? region(document.elementFromPoint(flexBox.left + leftGap / 2, midY)) : null,
+        rightRegion:
+          rightGap >= 4
+            ? region(document.elementFromPoint(formBox.right + rightGap / 2, midY))
+            : null,
+        formRegion: region(document.elementFromPoint(formBox.left + formBox.width / 2, midY)),
+      }
+    })
+
+  // On the default window, the address field stays capped with draggable room on both sides.
+  const wide = await measure()
+  if (!wide) throw new Error('Toolbar address bar missing')
+  expect(wide.formWidth).toBeLessThanOrEqual(400)
+  expect(wide.flexWidth - wide.formWidth).toBeGreaterThanOrEqual(80)
+  expect(wide.leftGap).toBeGreaterThanOrEqual(40)
+  expect(wide.rightGap).toBeGreaterThanOrEqual(40)
+  expect(wide.leftRegion).toBe('drag')
+  expect(wide.rightRegion).toBe('drag')
+  expect(wide.formRegion).toBe('no-drag')
+
+  // Narrowing the window shrinks the field smoothly and overflows tools into the "…" menu.
+  await session.app.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    if (!win) return
+    const [, height] = win.getSize()
+    win.setSize(960, height)
+  })
+  await expect(
+    toolbar(session).getByRole('button', { name: 'More tools', exact: true }),
+  ).toBeVisible()
+  const narrow = await measure()
+  if (!narrow) throw new Error('Toolbar address bar missing when narrow')
+  expect(narrow.formWidth).toBeGreaterThanOrEqual(240)
+  expect(narrow.formWidth).toBeLessThan(400)
+})
