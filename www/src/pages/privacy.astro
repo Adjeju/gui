@@ -6,7 +6,7 @@ import TextPage from '../components/TextPage.astro'
   title="Privacy"
   description="What Gui collects, why, and how to remove it."
   path="/privacy"
-  updated="November 28, 2026"
+  updated="November 29, 2026"
 >
   <p>
     Work In Progress LLC (“WIP”) makes Gui. This page tells you what Gui collects about you, why,
@@ -68,6 +68,13 @@ import TextPage from '../components/TextPage.astro'
       Your app does not start. The event contains the reason from a fixed list: the install failed,
       a command is missing, the start command stopped, or other. Gui sends each reason one time
       each time that you open the project.
+    </li>
+    <li>
+      A phone preview starts, needs to be set up, or fails. The event contains the type of phone
+      (iPhone or Android). If the preview needs to be set up or fails, the event also contains the
+      reason from a fixed list: no Xcode, no phone software, Xcode not set up, a part of Gui is
+      missing, the computer is not supported, the phone did not start or it stopped, its screen
+      did not show, it could not open your app, or other.
     </li>
     <li>You connect an agent, when you install it or sign in to it. The event contains the agent.</li>
     <li>

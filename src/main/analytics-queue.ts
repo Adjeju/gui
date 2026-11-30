@@ -1,4 +1,5 @@
 import { bounded, MAX_QUEUED_USAGE_EVENTS, USAGE_BATCH } from '../shared/bounded'
+import type { DeviceKind, DeviceReason } from '../shared/device'
 import { AGENTS, type AgentId, type TurnStatus } from '../shared/types'
 import { TimeoutError } from './errors'
 
@@ -150,6 +151,10 @@ export interface UsageEvents {
   preview_opened: undefined
   /** The user's app didn't start; once per reason each time a project is opened */
   app_start_failed: { reason: AppStartFailure }
+  /** A phone preview came up (device/session.ts) */
+  phone_preview_started: { kind: DeviceKind }
+  /** A phone preview needs setting up or failed, before it ran or since, and why */
+  phone_preview_failed: { kind: DeviceKind; reason: DeviceReason }
   agent_connected: { agent: string }
   /**
    * An installed agent's check failed; once per agent and reason each launch. `current`: it

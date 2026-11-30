@@ -38,19 +38,21 @@ export const isPreviewTarget = (value: unknown): value is PreviewTarget =>
   value === 'web' || isDeviceKind(value)
 
 /**
- * Why a phone can't be shown. Usage data may send these, so they are names from this list
+ * Why a phone can't be shown. Usage data sends these, so they are names from this list
  * only: never a path, a command or an error's text.
  */
-export type DeviceReason =
-  | 'no_xcode'
-  | 'no_runtime'
-  | 'licence'
-  | 'helper_missing'
-  | 'unsupported_os'
-  | 'boot_failed'
-  | 'stream_failed'
-  | 'open_failed'
-  | 'other'
+export const DEVICE_REASONS = [
+  'no_xcode',
+  'no_runtime',
+  'licence',
+  'helper_missing',
+  'unsupported_os',
+  'boot_failed',
+  'stream_failed',
+  'open_failed',
+  'other',
+] as const
+export type DeviceReason = (typeof DEVICE_REASONS)[number]
 
 export type DeviceOrientation = 'portrait' | 'landscape'
 

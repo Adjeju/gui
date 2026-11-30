@@ -480,6 +480,19 @@ const UPDATE_FAILURES = [
 const AGENT_UNAVAILABLE = ['signed_out', 'too_old', 'agent_quit', 'offline', 'timeout', 'error']
 /** How a Gui sign-in ended (the app's analytics-queue.ts `SIGN_IN_RESULTS`) */
 const SIGN_IN_RESULTS = ['done', 'cancelled', 'expired', 'failed', 'no_keyring']
+/** A phone preview's kind and why it failed (the app's src/shared/device.ts) */
+const DEVICE_KINDS = ['iphone', 'android']
+const DEVICE_REASONS = [
+  'no_xcode',
+  'no_runtime',
+  'licence',
+  'helper_missing',
+  'unsupported_os',
+  'boot_failed',
+  'stream_failed',
+  'open_failed',
+  'other',
+]
 /** @type {Record<string, Record<string, RegExp | string[]>>} */
 const EVENTS = {
   app_opened: { version: VERSION, os: NAME, osVersion: VERSION, arch: NAME },
@@ -497,6 +510,8 @@ const EVENTS = {
   canvas_created: {},
   preview_opened: {},
   app_start_failed: { reason: ['install_failed', 'command_missing', 'exited', 'other'] },
+  phone_preview_started: { kind: DEVICE_KINDS },
+  phone_preview_failed: { kind: DEVICE_KINDS, reason: DEVICE_REASONS },
   agent_connected: { agent: NAME },
   agent_unavailable: {
     agent: NAME,

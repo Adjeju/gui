@@ -2539,7 +2539,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (!this.disposed)
         this.patchPreview({ target, device: state, deviceSession: id, still: null })
     }
-    showDevice(resources, target, createDriver(target), changed)
+    showDevice(resources, target, createDriver(target), changed, track)
     this.sendPhoneUrl()
   }
 

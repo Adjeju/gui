@@ -58,8 +58,15 @@ class TestPort implements FramePort {
 
 function show(resources: ProjectResources, driver: DeviceDriver = fake()) {
   const states: DeviceState[] = []
-  const session = showDevice(resources, 'iphone', driver, (state) => states.push(state))
-  return { session, states }
+  const usage: unknown[] = []
+  const session = showDevice(
+    resources,
+    'iphone',
+    driver,
+    (state) => states.push(state),
+    (event, ...props) => usage.push([event, ...props]),
+  )
+  return { session, states, usage }
 }
 
 const running = (session: DeviceSession) => until(() => session.state.status === 'running')
@@ -67,7 +74,7 @@ const running = (session: DeviceSession) => until(() => session.state.status ===
 describe('device session', () => {
   test('checks, starts, runs, and takes input only while it runs', async () => {
     const driver = fake()
-    const { session, states } = show(opening(), driver)
+    const { session, states, usage } = show(opening(), driver)
     const down = {
       kind: 'touch',
       phase: 'down',
@@ -91,6 +98,8 @@ describe('device session', () => {
       orientation: 'landscape',
       screen: { width: 1688, height: 780 },
     })
+    // Turned, it's still the one that came up.
+    expect(usage).toEqual([['phone_preview_started', { kind: 'iphone' }]])
   })
 
   test('closing the project ends the driver, and waits for it', async () => {
@@ -129,7 +138,7 @@ describe('device session', () => {
       on = events
       return start(events)
     }
-    const { session, states } = show(resources, driver)
+    const { session, states, usage } = show(resources, driver)
     await running(session)
     const port = new TestPort(true)
     session.watch(port)
@@ -142,6 +151,7 @@ describe('device session', () => {
     driver.refresh()
     expect(port.sent.length).toBe(sent)
     expect(states.length).toBe(told)
+    expect(usage).toEqual([['phone_preview_started', { kind: 'iphone' }]])
   })
 
   test('closed while it checks or boots, it never starts', async () => {
@@ -156,13 +166,14 @@ describe('device session', () => {
     driver.start = async () => {
       started = true
     }
-    const { states } = show(resources, driver)
+    const { states, usage } = show(resources, driver)
     await until(() => checked !== undefined)
     await resources.dispose()
     checked()
     await new Promise((resolve) => setTimeout(resolve, 10))
     expect(started).toBe(false)
     expect(states).toEqual([{ status: 'checking' }])
+    expect(usage).toEqual([])
   })
 
   test('back to the web and to the phone again: the new one waits for the old to let go', async () => {
@@ -211,15 +222,15 @@ describe('device session', () => {
   })
 
   const failures = [
-    ['check', { status: 'needs_setup', reason: 'no_runtime' }],
-    ['start', { status: 'failed', reason: 'boot_failed' }],
-    ['stream', { status: 'failed', reason: 'stream_failed' }],
-    ['open', { status: 'failed', reason: 'open_failed' }],
+    ['check', { status: 'needs_setup', reason: 'no_runtime' }, false],
+    ['start', { status: 'failed', reason: 'boot_failed' }, false],
+    ['stream', { status: 'failed', reason: 'stream_failed' }, true],
+    ['open', { status: 'failed', reason: 'open_failed' }, true],
   ] as const
-  for (const [stage, state] of failures) {
-    test(`failing at ${stage} says so and ends the driver`, async () => {
+  for (const [stage, state, ran] of failures) {
+    test(`failing at ${stage} says so, ends the driver and is counted once`, async () => {
       const driver = fake(stage)
-      const { session } = show(opening(), driver)
+      const { session, usage } = show(opening(), driver)
       session.setUrl('http://127.0.0.1:1/')
       await until(() => session.over)
       expect(session.state).toMatchObject(state)
@@ -227,6 +238,11 @@ describe('device session', () => {
       const port = new TestPort()
       session.watch(port)
       expect(port.closed).toBe(true)
+      const { reason } = state
+      expect(usage).toEqual([
+        ...(ran ? [['phone_preview_started', { kind: 'iphone' }]] : []),
+        ['phone_preview_failed', { kind: 'iphone', reason }],
+      ])
     })
   }
 

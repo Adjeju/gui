@@ -1,9 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import type { DeviceInput, DeviceKind, DeviceProblem, DeviceState } from '../../shared/device'
+import type { track } from '../analytics'
 import type { ProjectResources } from '../project-resources'
 import { type DeviceDriver, DeviceError, type DeviceEvents } from './driver'
 import { FramePipe, type FramePort } from './frames'
 import { deviceUrl } from './url'
+
+/** Counts a usage event (analytics.ts, which needs Electron). */
+type Track = typeof track
 
 /**
  * One phone in one project's opening: started once, over when it's disposed or it fails.
@@ -19,12 +23,13 @@ export class DeviceSession {
   private opened: string | null = null
   private opening = false
 
-  /** `live`: the opening it belongs to still has it. `changed` is told of every state. */
+  /** `live`: the opening it belongs to still has it. `changed` is told of every state, `track` of usage. */
   constructor(
     readonly kind: DeviceKind,
     private readonly driver: DeviceDriver,
     private readonly live: () => boolean,
     private readonly changed: (state: DeviceState) => void,
+    private readonly track: Track,
   ) {}
 
   get state() {
@@ -150,8 +155,19 @@ export class DeviceSession {
 
   private set(state: DeviceState) {
     if (!this.going) return
+    this.count(state)
     this.current = state
     this.changed(state)
+  }
+
+  /** Counts it coming up, not turning while it's up, and how it failed. */
+  private count(state: DeviceState) {
+    const { kind } = this
+    if (state.status === 'running') {
+      if (this.current.status !== 'running') this.track('phone_preview_started', { kind })
+    } else if (state.status === 'failed' || state.status === 'needs_setup') {
+      this.track('phone_preview_failed', { kind, reason: state.reason })
+    }
   }
 }
 
@@ -177,6 +193,7 @@ export function showDevice(
   kind: DeviceKind,
   driver: DeviceDriver,
   changed: (state: DeviceState, session: DeviceSession) => void,
+  track: Track,
 ): DeviceSession {
   const closed = resources.closeDevice()
   const { generation } = resources
@@ -185,6 +202,7 @@ export function showDevice(
     driver,
     () => resources.stillCurrent(generation) && resources.device === session,
     (state) => changed(state, session),
+    track,
   )
   resources.device = session
   void session.start(closed)

@@ -8,6 +8,7 @@ import {
   TURN_STAGES,
   UPDATE_FAILURES,
 } from '../src/main/analytics-queue.ts'
+import { DEVICE_KINDS, DEVICE_REASONS } from '../src/shared/device.ts'
 import worker from './worker.js'
 
 const migrations = async () =>
@@ -1062,6 +1063,39 @@ test("every sign-in result is on the site's list, and nothing else is kept", asy
     return rest
   })
   expect(kept).toEqual([...SIGN_IN_RESULTS.map((result) => ({ result })), {}])
+})
+
+test("every phone preview kind and reason is on the site's list, and nothing else is kept", async () => {
+  posthog()
+  env.POSTHOG_KEY = 'phc_test'
+  const started = DEVICE_KINDS.map((kind) => ({ kind }))
+  const failed = DEVICE_KINDS.flatMap((kind) => DEVICE_REASONS.map((reason) => ({ kind, reason })))
+  /** @param {string} event */
+  const named = (event) => (/** @type {object} */ props) => ({ event, props })
+  const response = await sendUsage({
+    installId: INSTALL,
+    events: [
+      ...started.map(named('phone_preview_started')),
+      ...failed.map(named('phone_preview_failed')),
+      named('phone_preview_started')({ kind: 'iPhone 17 Pro', reason: 'other' }),
+      named('phone_preview_failed')({
+        kind: 'iphone',
+        reason: 'The iPhone simulator stopped.',
+        name: 'Gui iPhone',
+      }),
+    ],
+  })
+  expect(response.status).toBe(204)
+  const kept = (await sent()).map((e) => {
+    const { $ip, $geoip_disable, $process_person_profile, country, ...rest } = e.properties
+    return { event: e.event, ...rest }
+  })
+  expect(kept).toEqual([
+    ...started.map((props) => ({ event: 'phone_preview_started', ...props })),
+    ...failed.map((props) => ({ event: 'phone_preview_failed', ...props })),
+    { event: 'phone_preview_started' },
+    { event: 'phone_preview_failed', kind: 'iphone' },
+  ])
 })
 
 test('agent_unavailable from an older Gui, without current, is still kept', async () => {
