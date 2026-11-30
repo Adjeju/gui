@@ -7,7 +7,8 @@ const HELD_MS = 100
 
 /**
  * Draws a phone's frames on a canvas, newest only. An H.264 stream that can't be decoded is
- * dropped until its next key frame.
+ * tried once more from its next key frame, which comes within seconds; failing again before
+ * anything is drawn, it's given up.
  */
 export class FramePainter {
   private readonly context: CanvasRenderingContext2D | null
@@ -20,9 +21,15 @@ export class FramePainter {
   private setUp = ''
   /** Frames being decoded, and how to say each is done with */
   private readonly decoding = new Map<number, () => void>()
+  /** It couldn't be decoded, and nothing was since. */
+  private failed = false
   private closed = false
 
-  constructor(private readonly canvas: HTMLCanvasElement) {
+  /** `gaveUp` is called once, and nothing is drawn after it. */
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    private readonly gaveUp: () => void,
+  ) {
     this.context = canvas.getContext('2d', { alpha: false })
   }
 
@@ -84,6 +91,7 @@ export class FramePainter {
     this.drop()
     const decoder: VideoDecoder = new VideoDecoder({
       output: (frame) => {
+        this.failed = false
         this.paint(frame, frame.displayWidth, frame.displayHeight, frame.timestamp)
         frame.close()
         this.settle(frame.timestamp)
@@ -116,8 +124,15 @@ export class FramePainter {
   }
 
   private fail(error: unknown) {
+    if (this.closed) return
     console.error('[gui] a phone’s video couldn’t be decoded', error)
-    this.drop()
+    if (this.failed) {
+      this.close()
+      this.gaveUp()
+    } else {
+      this.failed = true
+      this.drop()
+    }
   }
 
   private drop() {

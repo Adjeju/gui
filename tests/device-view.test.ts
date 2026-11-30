@@ -175,7 +175,9 @@ describe('the phone’s frames', () => {
       height: 0,
       getContext: () => ({ drawImage: (frame: unknown) => drawn.push(frame) }),
     }
-    return { drawn, canvas, painter: new FramePainter(canvas as unknown as HTMLCanvasElement) }
+    let givenUp = 0
+    const painter = new FramePainter(canvas as unknown as HTMLCanvasElement, () => givenUp++)
+    return { drawn, canvas, painter, givenUp: () => givenUp }
   }
 
   test('a frame is answered once it’s drawn, at its own size', async () => {
@@ -214,23 +216,50 @@ describe('the phone’s frames', () => {
     p.close()
   })
 
-  test('after an error, or with nothing that decodes it, it drops until a key frame', async () => {
-    const { painter: p, drawn } = painter()
-    const first = p.draw(key())
+  /** Draws a key frame that the decoder then fails at. */
+  const broken = async (p: FramePainter) => {
+    const done = p.draw(key())
     await ticks()
-    Decoder.made[0]?.on.error(new Error('broken'))
-    await first
-    await p.draw(delta)
-    expect(Decoder.made).toHaveLength(1)
+    Decoder.made.at(-1)?.on.error(new Error('broken'))
+    await done
+  }
+
+  test('after an error it drops until a key frame, and goes on if that’s drawn', async () => {
+    const { painter: p, drawn, givenUp } = painter()
+    for (let turn = 1; turn <= 2; turn++) {
+      await broken(p)
+      const made = Decoder.made.length
+      await p.draw(delta)
+      expect(Decoder.made).toHaveLength(made)
+      const again = p.draw(key())
+      await ticks()
+      Decoder.made.at(-1)?.output(turn * 10)
+      await again
+      expect(drawn).toHaveLength(turn)
+    }
+    expect(givenUp()).toBe(0)
+    p.close()
+  })
+
+  test('failing again before anything is drawn, it gives up, once', async () => {
+    const { painter: p, givenUp } = painter()
+    await broken(p)
+    expect(givenUp()).toBe(0)
+    await broken(p)
+    expect(givenUp()).toBe(1)
+    await p.draw(key())
+    expect(Decoder.made).toHaveLength(2)
+    expect(givenUp()).toBe(1)
+  })
+
+  test('so it does for a stream nothing here decodes', async () => {
+    const { painter: p, givenUp } = painter()
     Decoder.supported = false
     await p.draw(key())
-    expect(Decoder.made).toHaveLength(1)
-    Decoder.supported = true
-    const again = p.draw(key())
-    await ticks()
-    Decoder.made[1]?.output(4)
-    await again
-    expect(drawn).toHaveLength(1)
-    p.close()
+    expect(givenUp()).toBe(0)
+    await p.draw(key())
+    await p.draw(key())
+    expect(givenUp()).toBe(1)
+    expect(Decoder.made).toHaveLength(0)
   })
 })

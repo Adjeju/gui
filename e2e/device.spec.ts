@@ -417,6 +417,30 @@ test('an H.264 screen is drawn', async ({ launch }) => {
   await expect.poll(pixel).toEqual({ width: 320, green: true })
 })
 
+test('a screen that can’t be decoded fails, and can be tried again', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite', env: { GUI_E2E_DEVICE: '1' } })
+  const { app, chrome } = session
+  await onPhone(session)
+  await app.evaluate(async () => {
+    const device = (
+      globalThis as unknown as {
+        guiFakeDevice: { timer: NodeJS.Timeout; on: { frame(frame: unknown): void } }
+      }
+    ).guiFakeDevice
+    clearInterval(device.timer)
+    const config = { codec: 'avc1.000000', width: 320, height: 640 }
+    for (let n = 0; n < 3; n++) {
+      device.on.frame({ kind: 'h264', data: new Uint8Array([n]), key: true, config })
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+  })
+  await expect(chrome.getByText('Gui couldn’t draw the iPhone’s screen. Try again.')).toBeVisible()
+  expect((await session.state()).preview.device).toMatchObject({ reason: 'stream_failed' })
+  await expect(phoneScreen(chrome)).toHaveCount(0)
+  await chrome.getByRole('button', { name: 'Try again' }).click()
+  await expect(phoneScreen(chrome)).toBeVisible()
+})
+
 const said = (result: ToolResult) => result.content.map((item) => item.text ?? '').join('\n')
 
 /** A PNG's size, from its header. */

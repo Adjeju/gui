@@ -8,6 +8,7 @@ import {
 import { deviceFromView, deviceRectFromView, viewPoint, viewRectFrom } from '../../../shared/coords'
 import {
   DEVICE_PORT,
+  DEVICE_UNDRAWN,
   type DeviceFrame,
   type DeviceInput,
   type RunningDevice,
@@ -244,8 +245,8 @@ function AreaPick({
 
 /** Draws a phone's frames on `canvas` until told to stop (shared/device.ts). */
 function watch(session: string, canvas: HTMLCanvasElement) {
-  const painter = new FramePainter(canvas)
   let port: MessagePort | null = null
+  const painter = new FramePainter(canvas, () => port?.postMessage(DEVICE_UNDRAWN))
   const onPort = (event: MessageEvent) => {
     if (event.source !== window || event.data?.type !== DEVICE_PORT) return
     if (event.data.session !== session) return

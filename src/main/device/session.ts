@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import type { DeviceInput, DeviceKind, DeviceProblem, DeviceState } from '../../shared/device'
+import {
+  DEVICE_NAMES,
+  type DeviceInput,
+  type DeviceKind,
+  type DeviceProblem,
+  type DeviceState,
+} from '../../shared/device'
 import type { track } from '../analytics'
 import type { ProjectResources } from '../project-resources'
 import { type DeviceDriver, DeviceError, type DeviceEvents } from './driver'
@@ -89,9 +95,18 @@ export class DeviceSession {
   watch(port: FramePort) {
     this.pipe?.close()
     if (!this.going) return port.close()
-    this.pipe = new FramePipe(port, () => {
-      if (this.going && this.current.status === 'running') this.driver.refresh()
-    })
+    this.pipe = new FramePipe(
+      port,
+      () => {
+        if (this.going && this.current.status === 'running') this.driver.refresh()
+      },
+      () =>
+        this.fail({
+          status: 'failed',
+          reason: 'stream_failed',
+          message: `Gui couldn’t draw the ${DEVICE_NAMES[this.kind]}’s screen. Try again.`,
+        }),
+    )
   }
 
   /** Ends the phone and closes the port; settles once nothing of it runs. */

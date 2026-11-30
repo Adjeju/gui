@@ -1,10 +1,10 @@
 import { MAX_DEVICE_FRAMES_IN_FLIGHT } from '../../shared/bounded'
-import type { DeviceFrame } from '../../shared/device'
+import { DEVICE_UNDRAWN, type DeviceFrame } from '../../shared/device'
 
 /** Main's end of the port a renderer draws frames from: Electron's MessagePortMain. */
 export interface FramePort {
   postMessage(message: unknown): void
-  on(event: 'message' | 'close', listener: () => void): unknown
+  on(event: 'message' | 'close', listener: (event?: { data?: unknown }) => void): unknown
   start(): void
   close(): void
 }
@@ -26,12 +26,16 @@ export class FramePipe {
   private asked = true
   private closed = false
 
-  /** `refresh` asks the phone for a whole picture. */
+  /** `refresh` asks the phone for a whole picture; `undrawn` hears the renderer gave up. */
   constructor(
     private readonly port: FramePort,
     private readonly refresh: () => void,
+    private readonly undrawn: () => void,
   ) {
-    port.on('message', () => this.drawn())
+    port.on('message', (event) => {
+      if (event?.data !== DEVICE_UNDRAWN) this.drawn()
+      else if (!this.closed) this.undrawn()
+    })
     port.on('close', () => {
       this.closed = true
       this.waiting = null

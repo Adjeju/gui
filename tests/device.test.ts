@@ -8,7 +8,12 @@ import { deviceUrl } from '../src/main/device/url'
 import { ProjectResources } from '../src/main/project-resources'
 import { MAX_DEVICE_FRAMES_IN_FLIGHT } from '../src/shared/bounded'
 import { devicePoint } from '../src/shared/coords'
-import { type DeviceFrame, type DeviceState, isDeviceInput } from '../src/shared/device'
+import {
+  DEVICE_UNDRAWN,
+  type DeviceFrame,
+  type DeviceState,
+  isDeviceInput,
+} from '../src/shared/device'
 
 const opened: ProjectResources[] = []
 const servers: Server[] = []
@@ -37,14 +42,14 @@ async function until(done: () => boolean) {
 class TestPort implements FramePort {
   readonly sent: DeviceFrame[] = []
   closed = false
-  private readonly heard = new Map<string, () => void>()
+  private readonly heard = new Map<string, (event?: { data?: unknown }) => void>()
   /** Answers each frame at once. */
   constructor(private readonly keepUp = false) {}
   postMessage(frame: unknown) {
     this.sent.push(frame as DeviceFrame)
     if (this.keepUp) queueMicrotask(() => this.drawn())
   }
-  on(event: string, listener: () => void) {
+  on(event: string, listener: (event?: { data?: unknown }) => void) {
     this.heard.set(event, listener)
   }
   start() {}
@@ -52,7 +57,10 @@ class TestPort implements FramePort {
     this.closed = true
   }
   drawn() {
-    this.heard.get('message')?.()
+    this.heard.get('message')?.({ data: null })
+  }
+  undrawn() {
+    this.heard.get('message')?.({ data: DEVICE_UNDRAWN })
   }
 }
 
@@ -246,6 +254,24 @@ describe('device session', () => {
     })
   }
 
+  test('a screen that can’t be drawn here fails the phone, and choosing it again starts over', async () => {
+    const resources = opening()
+    const driver = fake()
+    const { session } = show(resources, driver)
+    await running(session)
+    const port = new TestPort(true)
+    session.watch(port)
+    port.undrawn()
+    expect(session.state).toEqual({
+      status: 'failed',
+      reason: 'stream_failed',
+      message: 'Gui couldn’t draw the iPhone’s screen. Try again.',
+    })
+    expect(driver.disposed).toBe(true)
+    expect(port.closed).toBe(true)
+    await running(show(resources).session)
+  })
+
   test('a failed screenshot rejects and the phone goes on', async () => {
     const { session } = show(opening(), fake('screenshot'))
     await running(session)
@@ -283,7 +309,11 @@ describe('frames to a renderer', () => {
 
   test('a slow one gets the newest JPEG, not every one', () => {
     const port = new TestPort()
-    const pipe = new FramePipe(port, () => {})
+    const pipe = new FramePipe(
+      port,
+      () => {},
+      () => {},
+    )
     for (let n = 0; n < full + 5; n++) pipe.send(jpeg(n))
     expect(port.sent.length).toBe(full)
     port.drawn()
@@ -294,7 +324,11 @@ describe('frames to a renderer', () => {
   test('H.264 starts on a key frame, and after a drop asks for one once', () => {
     const port = new TestPort()
     let asked = 0
-    const pipe = new FramePipe(port, () => asked++)
+    const pipe = new FramePipe(
+      port,
+      () => asked++,
+      () => {},
+    )
     expect(asked).toBe(1)
     pipe.send(delta)
     expect(port.sent.length).toBe(0)
@@ -314,7 +348,11 @@ describe('frames to a renderer', () => {
 
   test('sends only a frame’s own bytes of a larger buffer', () => {
     const port = new TestPort()
-    new FramePipe(port, () => {}).send({ ...jpeg(0), data: new Uint8Array(64).subarray(8, 10) })
+    new FramePipe(
+      port,
+      () => {},
+      () => {},
+    ).send({ ...jpeg(0), data: new Uint8Array(64).subarray(8, 10) })
     expect(port.sent[0]?.data.buffer.byteLength).toBe(2)
   })
 })
