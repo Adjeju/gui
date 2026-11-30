@@ -5,6 +5,8 @@ export type ToHelper =
   /** Once, when the simulator has booted */
   | { do: 'start'; udid: string }
   | { do: 'input'; input: HelperInput }
+  /** Home was pressed: the keys not sent yet aren't for what's there now. */
+  | { do: 'dropKeys' }
   /** Asks to be told once the input so far is done */
   | { do: 'settle'; id: number }
   | { do: 'refresh' }

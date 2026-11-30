@@ -455,6 +455,15 @@ echo "$2 $3" >> "${log}"`,
     expect(await asked()).toEqual(['boot phone', 'begins phone', 'begins phone'])
   }, 30_000)
 
+  test('let go while it boots and it never does, it’s ended and shut down', async () => {
+    const { file, asked } = await standIn('exec sleep 60')
+    const keeper = keepBooted('phone', file, 5000, 1000)
+    keeper.release()
+    await keeper.over
+    expect(await asked()).toEqual(['begins phone', 'shutdown phone'])
+    await expect(keeper.booted).rejects.toMatchObject({ reason: 'boot_failed' })
+  }, 30_000)
+
   test('one that can’t boot isn’t shut down', async () => {
     const { file, asked } = await standIn('exit 1')
     const keeper = keepBooted('phone', file)
@@ -500,6 +509,7 @@ function phone(more: Partial<IPhoneTools> = {}) {
     },
     rootPid: async () => pid,
     firstMs: 5,
+    screenMs: 10_000,
     tickMs: 5,
     ...more,
   }
@@ -510,15 +520,6 @@ function phone(more: Partial<IPhoneTools> = {}) {
       state: (state) => states.push(state),
     })
   const frame = () =>
-  test('let go while it boots and it never does, it’s ended and shut down', async () => {
-    const { file, asked } = await standIn('exec sleep 60')
-    const keeper = keepBooted('phone', file, 5000, 1000)
-    keeper.release()
-    await keeper.over
-    expect(await asked()).toEqual(['begins phone', 'shutdown phone'])
-    await expect(keeper.booted).rejects.toMatchObject({ reason: 'boot_failed' })
-  }, 30_000)
-
     hear({
       is: 'frame',
       frame: {
@@ -564,7 +565,6 @@ async function until(done: () => boolean) {
     await new Promise((resolve) => setTimeout(resolve, 5))
   }
   throw new Error('Never happened')
-    screenMs: 10_000,
 }
 /** Keeps frames coming, as a screen does. */
 const stream = (frame: () => void) => {
@@ -644,6 +644,28 @@ describe('the iPhone driver', () => {
     two.frame()
     two.hear({ is: 'failed', stage: 'input', detail: 'No keyboard' })
     await expect(failing).rejects.toMatchObject({ reason: 'stream_failed' })
+  })
+
+  test('a screen that’s too late says that, not that Xcode is at fault', async () => {
+    const one = phone({ screenMs: 20 })
+    const starting = one.start()
+    await until(() => one.events.some((each) => each.startsWith('keep')))
+    one.boot()
+    await expect(starting).rejects.toMatchObject({
+      reason: 'stream_failed',
+      message: 'The iPhone took too long to show its screen. Try again.',
+    })
+  })
+
+  test('a phone that stops taking input fails, and can be tried again', async () => {
+    const one = phone()
+    await one.up()
+    one.hear({ is: 'failed', stage: 'input', detail: 'No answer' })
+    expect(last(one.states)).toEqual({
+      status: 'failed',
+      reason: 'stream_failed',
+      message: 'The iPhone stopped taking touches and typing. Try again.',
+    })
   })
 
   test('input is settled when the helper says so, and Home with it', async () => {
@@ -832,6 +854,7 @@ describe('the iPhone driver', () => {
     xcode.fail = { launch: new RunError(1, 'no') }
     one.driver.input({ kind: 'key', key: 'home' })
     expect(xcode.ran.at(-1)).toContain('com.apple.springboard')
+    expect(one.told.at(-1)).toEqual({ do: 'dropKeys' })
   })
 
   test('a screenshot is the helper’s, and fails when the helper does', async () => {

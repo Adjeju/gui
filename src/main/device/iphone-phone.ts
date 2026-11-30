@@ -76,6 +76,8 @@ const KEYBOARD_UP_MS = 1000
 const KEY_MS = 20
 /** Until the page has the last key sent: some 50 ms, 110 on a busy Mac. */
 const KEY_LANDS_MS = 300
+/** How long the native code has to take a touch or a key: it takes moments. */
+const ANSWER_MS = 5000
 const RETRY_MS = 250
 /** Enough for a phone's first boot on a slow Mac. */
 const READY_MS = 60_000
@@ -83,9 +85,9 @@ const READY_MS = 60_000
 type Hid = InstanceType<Native['SimHID']>
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+const notDone = () => Promise.reject(new Error('Not done'))
 const said = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-const notDone = () => Promise.reject(new Error('Not done'))
 /** Until it works, or time is up and the last error is thrown. */
 async function retry<T>(attempt: () => Promise<T>): Promise<T> {
   const until = Date.now() + READY_MS
@@ -110,6 +112,8 @@ export class Phone {
   private queue: Promise<unknown> = Promise.resolve()
   /** Some of it didn't reach the phone, since `settle` last said. */
   private missed = false
+  /** How often it went home: what was to be typed before isn't for the Home Screen. */
+  private homes = 0
   /** Characters in the queue */
   private typing = 0
   /** When the last finger lifted, and the last key was sent */
@@ -123,6 +127,7 @@ export class Phone {
     private readonly udid: string,
     private readonly send: (message: FromHelper) => void,
     private readonly keyMs = KEY_MS,
+    private readonly answerMs = ANSWER_MS,
   ) {
     this.capture = new native.SimCapture(udid, FPS, 0.7, 0, FPS, BITRATE, 0)
   }
@@ -170,7 +175,8 @@ export class Phone {
           return
         }
         this.typing++
-        this.enqueue(() => this.type(hid, char)).finally(() => this.typing--)
+        const { homes } = this
+        this.enqueue(() => this.type(hid, char, homes)).finally(() => this.typing--)
       }
       return
     }
@@ -215,22 +221,35 @@ export class Phone {
     if (phase === 'end') this.touched = Date.now()
     const { width, height } = screen
     const [a, b] = points.map(({ x, y }) => ({ x: x / width, y: y / height }))
-    if (a && b) await hid.multiTouch(phase, a.x, a.y, b.x, b.y, width, height)
-    else if (a) await hid.touch(phase, a.x, a.y, width, height, 0)
+    if (a && b) await this.answered(hid.multiTouch(phase, a.x, a.y, b.x, b.y, width, height))
+    else if (a) await this.answered(hid.touch(phase, a.x, a.y, width, height, 0))
+  }
+
+  /** A native call that never answers would hold up all input after it: the phone fails. */
+  private async answered(call: Promise<void>) {
+    let timer: NodeJS.Timeout | undefined
+    const late = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        this.send({ is: 'failed', stage: 'input', detail: 'No answer' })
+        reject(new Error('No answer'))
+      }, this.answerMs)
+    })
+    await Promise.race([call, late]).finally(() => clearTimeout(timer))
   }
 
   /** Characters with no key are left out: a simulator takes no paste from its keyboard. */
-  private async type(hid: Hid, char: string) {
+  private async type(hid: Hid, char: string, homes: number) {
     const key = keyFor(char)
     if (!key) return
     const early = this.touched + KEYBOARD_UP_MS - Date.now()
     if (early > 0) await wait(early)
-    if (key.shift) await hid.key('down', SHIFT)
+    if (homes !== this.homes) return notDone()
+    if (key.shift) await this.answered(hid.key('down', SHIFT))
     try {
-      await hid.key('down', key.usage)
-      await hid.key('up', key.usage)
+      await this.answered(hid.key('down', key.usage))
+      await this.answered(hid.key('up', key.usage))
     } finally {
-      if (key.shift) await hid.key('up', SHIFT)
+      if (key.shift) await this.answered(hid.key('up', SHIFT))
     }
     this.keyed = Date.now()
     if (this.keyMs) await wait(this.keyMs)

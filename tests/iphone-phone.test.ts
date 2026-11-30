@@ -11,12 +11,13 @@ import { devicePoint } from '../src/shared/coords'
 const SETUP = [1, 0x64, 0, 0x33, 0xff, 0xe1, 0, 2, 0x67, 1, 1, 0, 1, 0x68, 0xfd]
 const packet = (kind: number, held: number[]) => new Uint8Array([0, 0, 0, 0, kind, ...held])
 
-/** `untouchable`: how many tries touch setup fails. */
-function phone({ untouchable = 0, keyMs = 1 } = {}) {
+/** `untouchable`: how many tries touch setup fails. A touch in `hangs` never answers. */
+function phone({ untouchable = 0, keyMs = 1, answerMs = 5000 } = {}) {
   const did: { what: string; at: number }[] = []
   const said: FromHelper[] = []
   const note = (what: string) => did.push({ what, at: Date.now() })
   const fails = new Set<string>()
+  const hangs = new Set<string>()
   let tries = 0
   let draw!: (data: Uint8Array, width: number, height: number) => Promise<void>
   const native = {
@@ -36,6 +37,7 @@ function phone({ untouchable = 0, keyMs = 1 } = {}) {
       }
       async touch(phase: string, x: number, y: number) {
         note(`${phase} ${x * 100},${y * 200}`)
+        if (hangs.has(phase)) await new Promise(() => {})
       }
       async multiTouch(phase: string, x1: number, y1: number, x2: number, y2: number) {
         note(`${phase} ${x1 * 100},${y1 * 200} ${x2 * 100},${y2 * 200}`)
@@ -48,13 +50,14 @@ function phone({ untouchable = 0, keyMs = 1 } = {}) {
       }
     },
   } as unknown as Native
-  const on = new Phone(native, 'udid', (message) => said.push(message), keyMs)
+  const on = new Phone(native, 'udid', (message) => said.push(message), keyMs, answerMs)
   const is = (what: FromHelper['is']) => said.filter((message) => message.is === what)
   let settles = 0
   return {
     on,
     said,
     fails,
+    hangs,
     /** What reached the simulator, forgotten */
     did: () => did.splice(0).map(({ what }) => what),
     /** The same, with its times */
@@ -68,8 +71,8 @@ function phone({ untouchable = 0, keyMs = 1 } = {}) {
       await on.start()
       await this.frames()
     },
-    touch: (phase: 'down' | 'move' | 'up', x: number, y = 0) =>
-      on.input({ kind: 'touch', phase, pointer: 0, at: devicePoint(x, y) }),
+    touch: (phase: 'down' | 'move' | 'up', x: number, y = 0, pointer = 0) =>
+      on.input({ kind: 'touch', phase, pointer, at: devicePoint(x, y) }),
     type: (text: string) => on.input({ kind: 'text', text }),
     async settled() {
       const id = ++settles
@@ -195,6 +198,77 @@ describe('what can’t be done', () => {
     expect(one.did()).toEqual(['down shift', 'up shift', 'down c', 'up c'])
     one.type('a')
     expect(await one.settled()).toBe(true)
+  })
+
+  test('a finger that’s down already, or was lifted by another, is said', async () => {
+    const one = phone()
+    await one.up()
+    // The user's is down; the agent taps with the same one.
+    one.touch('down', 10)
+    expect(await one.settled()).toBe(true)
+    one.touch('down', 90)
+    expect(await one.settled()).toBe(false)
+    // The agent's drags, and the user's lifts it.
+    one.touch('up', 10)
+    one.touch('down', 20)
+    one.touch('up', 20)
+    expect(await one.settled()).toBe(true)
+    one.touch('move', 30)
+    one.touch('up', 30)
+    expect(await one.settled()).toBe(false)
+    expect(one.did()).toEqual(['begin 10,0', 'end 10,0', 'begin 20,0', 'end 20,0'])
+  })
+
+  test('a drop is said by what comes after it, not by what was asked before', async () => {
+    const one = phone({ keyMs: 20 })
+    await one.up()
+    one.type('abc')
+    const before = one.settled()
+    one.touch('up', 1)
+    expect(await before).toBe(true)
+    expect(await one.settled()).toBe(false)
+  })
+
+  test('a touch that never answers fails the phone, and what’s after it isn’t held up', async () => {
+    const one = phone({ answerMs: 30 })
+    await one.up()
+    one.hangs.add('begin')
+    one.touch('down', 10)
+    one.type('a')
+    expect(await one.settled()).toBe(false)
+    expect(one.is('failed')).toEqual([{ is: 'failed', stage: 'input', detail: 'No answer' }])
+    expect(one.did()).toEqual(['begin 10,0', 'down a', 'up a'])
+  })
+
+  test('Home drops the keys still queued, and what’s typed next is typed', async () => {
+    const one = phone({ keyMs: 20 })
+    await one.up()
+    one.type('a'.repeat(400))
+    await wait(50)
+    one.on.dropKeys()
+    const began = Date.now()
+    one.touch('down', 90)
+    one.touch('up', 90)
+    expect(await one.settled()).toBe(false)
+    expect(Date.now() - began).toBeLessThan(2000)
+    const did = one.did()
+    expect(did.length).toBeLessThan(20)
+    expect(did.slice(-2)).toEqual(['begin 90,0', 'end 90,0'])
+    one.type('b')
+    expect(await one.settled()).toBe(true)
+    expect(one.did()).toEqual(['down b', 'up b'])
+  })
+
+  test('a key waiting for the keyboard isn’t typed on the Home Screen', async () => {
+    const one = phone()
+    await one.up()
+    one.touch('down', 10)
+    one.touch('up', 10)
+    one.type('a')
+    await wait(50)
+    one.on.dropKeys()
+    expect(await one.settled()).toBe(false)
+    expect(one.did()).toEqual(['begin 10,0', 'end 10,0'])
   })
 
   test('characters with no key are left out', async () => {

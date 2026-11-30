@@ -196,6 +196,7 @@ export class IPhone implements DeviceDriver {
       const args = ['simctl', 'launch', this.claim.udid, 'com.apple.springboard']
       const { signal } = this.ended
       this.home = this.tools.run(XCRUN, args, { signal, timeout: 30_000 }).then(
+      this.helper?.send({ do: 'dropKeys' })
         () => true,
         (error: unknown) => {
           console.error('[gui] iPhone didn’t go home', error)
@@ -298,7 +299,8 @@ export class IPhone implements DeviceDriver {
     else {
       console.error(`[gui] iPhone helper failed (${message.stage})`, message.detail)
       if (message.stage === 'load') this.loaded(false)
-      this.fail('stream_failed', UNSUPPORTED)
+      const stuck = message.stage === 'input' && this.running
+      this.fail('stream_failed', stuck ? UNTOUCHABLE : UNSUPPORTED)
     }
   }
 

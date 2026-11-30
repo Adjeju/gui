@@ -32,6 +32,7 @@ port.on('message', ({ data }: { data: ToHelper }) => {
     phone = new Phone(native, data.udid, send)
     void phone.start()
   } else if (data.do === 'input') phone?.input(data.input)
+  else if (data.do === 'dropKeys') phone?.dropKeys()
   else if (data.do === 'settle') phone?.settle(data.id)
   else if (data.do === 'refresh') phone?.refresh()
   else if (data.do === 'screenshot') void phone?.screenshot(data.id)
