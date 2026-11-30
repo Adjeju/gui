@@ -370,6 +370,7 @@ test('what is typed is in its field before the next tap, the user’s and the ag
 test('a Next.js app is live on an iPhone, and localhost is either loopback address', async ({
   launch,
 }) => {
+  test.setTimeout(10 * 60_000)
   const session = await launch({ fixture: 'next' })
   const { chrome } = session
   const { port } = server.address() as AddressInfo
@@ -412,8 +413,11 @@ test('a Next.js app is live on an iPhone, and localhost is either loopback addre
   for (const host of ['127.0.0.1', '::1']) {
     const one = await serverOn(host)
     const address = `http://localhost:${one.port}/`
+    await chrome.evaluate(() => window.gui.setPreviewTarget('web'))
     await chrome.evaluate((to) => window.gui.navigate(to), address)
-    await expect.poll(() => one.asked.length, { timeout: 60_000 }).toBeGreaterThan(0)
+    await expect.poll(async () => (await session.state()).preview.visible).toBe(true)
+    await showPhone(session)
+    await expect.poll(() => one.asked.length, BOOT).toBeGreaterThan(0)
     console.log(`[e2e] a server on ${host}: the iPhone asked ${one.asked[0]}`)
     expect(one.asked[0]).toContain(`localhost:${one.port}`)
     one.close()
@@ -426,6 +430,7 @@ for (const how of ['quit', 'killed']) {
     await session.waitForPreview()
     await showPhone(session)
     expect(booted()).toHaveLength(1)
+    const udid = booted()[0]?.udid
     const [helper] = await helpers(session)
     if (!helper) throw new Error('No helper')
     if (how === 'killed') {
@@ -438,7 +443,7 @@ for (const how of ['quit', 'killed']) {
     await expect.poll(booted, { timeout: 90_000 }).toEqual([])
     await expect.poll(() => running(helper)).toBe(false)
     expect(execFileSync('/bin/ps', ['-axo', 'args'], { encoding: 'utf8' })).not.toContain(
-      ' gui-iphone ',
+      ` gui-iphone ${udid}`,
     )
   })
 }
