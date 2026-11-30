@@ -250,8 +250,19 @@ function registered() {
     },
   } as unknown as ConstructorParameters<typeof PreviewTools>[0])
   const calls = new Map<string, Call>()
+  const configs = new Map<
+    string,
+    { inputSchema?: Record<string, { safeParse(v: unknown): { success: boolean } }> }
+  >()
   const server = {
-    registerTool: (name: string, _config: unknown, call: Call) => void calls.set(name, call),
+    registerTool: (
+      name: string,
+      config: { inputSchema?: Record<string, { safeParse(v: unknown): { success: boolean } }> },
+      call: Call,
+    ) => {
+      calls.set(name, call)
+      configs.set(name, config)
+    },
   }
   registerPreviewTools(server as never, tools, {} as never)
   const call = async (name: string, args: Record<string, unknown> = {}) => {
@@ -259,7 +270,7 @@ function registered() {
     const said = result?.content.map((item) => item.text ?? '').join('\n') ?? ''
     return { error: result?.isError === true, said }
   }
-  return { on, call, deviceCalls }
+  return { on, call, deviceCalls, configs }
 }
 
 describe('the tools on a phone', () => {
@@ -323,7 +334,13 @@ describe('the tools on a phone', () => {
   })
 
   test('preview_device works on both the phone and the web page', async () => {
-    const { on, call, deviceCalls } = registered()
+    const { on, call, deviceCalls, configs } = registered()
+    const targetSchema = configs.get('preview_device')?.inputSchema?.target
+    expect(targetSchema?.safeParse(undefined).success).toBe(true)
+    expect(targetSchema?.safeParse('web').success).toBe(true)
+    expect(targetSchema?.safeParse('iphone').success).toBe(true)
+    expect(targetSchema?.safeParse('android').success).toBe(false)
+
     expect(await call('preview_device', {})).toEqual({ error: false, said: 'Current device' })
     expect(await call('preview_device', { target: 'web' })).toEqual({
       error: false,

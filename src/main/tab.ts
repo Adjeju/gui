@@ -44,10 +44,8 @@ import {
   DEVICE_KINDS,
   DEVICE_NAMES,
   type DeviceInput,
-  type DeviceKind,
   type DeviceState,
   type PreviewTarget,
-  type RunningDevice,
 } from '../shared/device'
 import type { FindResult } from '../shared/find'
 import {
@@ -153,6 +151,7 @@ import { prefersReducedMotion } from './panel-flight'
 import type { ShownPhone } from './phone-tools'
 import { type Outlined, Picker } from './picker'
 import { getPrefs, recordRecentModel, saveAgentSetting, savePreviewTarget, setPrefs } from './prefs'
+import { switchPreviewDevice } from './preview-device'
 import type { AgentPointer } from './preview-interactions'
 import { PreviewMorph } from './preview-morph'
 import { PreviewTools, SETTLE_MS } from './preview-tools'
@@ -2519,94 +2518,38 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /** Agent-callable preview device switch/query, respecting project lifetime and simulator boot. */
-  async switchPreviewDevice(target?: PreviewTarget): Promise<string> {
+  private switchPreviewDevice(target?: PreviewTarget): Promise<string> {
     const { resources } = this
-    const { generation } = resources
-    if (!resources.stillCurrent(generation)) throw new Error('The project was closed.')
-    if (!this.state.project || !resources.devServer) {
-      throw new Error('A phone preview is only available in a project.')
-    }
-    if (target === undefined) {
-      const currentTarget = this.state.preview.target
-      if (currentTarget === 'web') return 'The preview is on the web page.'
-      const { device } = resources
-      if (device && !device.over && device.state.status === 'running') {
-        return this.describeRunningPhone(currentTarget, device.state, device.identity, false)
-      }
-      if (device && (device.state.status === 'checking' || device.state.status === 'starting')) {
-        return `The preview is on ${DEVICE_NAMES[currentTarget]} (${device.state.status}).`
-      }
-      if (device && (device.state.status === 'failed' || device.state.status === 'needs_setup')) {
-        return `The preview is on ${DEVICE_NAMES[currentTarget]} (${device.state.status}): ${device.state.message}`
-      }
-      return `The preview is set to ${DEVICE_NAMES[currentTarget]}, which isn't running yet.`
-    }
-    if (target === 'web') {
-      if (this.state.preview.target === 'web') return 'The preview is already on the web page.'
-      this.setPreviewTarget('web')
-      return 'Switched the preview back to the web page.'
-    }
-    if (!this.state.preview.devices.includes(target)) {
-      throw new Error(deviceUnavailable(target) ?? 'That device is not available here.')
-    }
-    this.closeWebsite()
-    const existing = resources.device
-    if (
-      this.state.preview.target === target &&
-      existing?.kind === target &&
-      !existing.over &&
-      existing.state.status === 'running'
-    ) {
-      return this.describeRunningPhone(target, existing.state, existing.identity, false)
-    }
-    this.setPreviewTarget(target)
-    const { device } = this.resources
-    if (!device) {
-      return `Preview target set to ${DEVICE_NAMES[target]}. It will boot once the app's dev server is running.`
-    }
-    const state = await device.whenReady(resources.signal)
-    if (!resources.stillCurrent(generation)) {
-      throw new Error('The project was closed while switching the preview device.')
-    }
-    if (this.resources.device !== device) {
-      throw new Error('The preview switched away while the device was starting.')
-    }
-    if (state.status === 'failed' || state.status === 'needs_setup') {
-      throw new Error(state.message)
-    }
-    if (state.status === 'running') {
-      return this.describeRunningPhone(target, state, device.identity, true)
-    }
-    throw new Error('The device did not finish starting.')
-  }
-
-  private describeRunningPhone(
-    kind: DeviceKind,
-    state: RunningDevice,
-    identity: { name: string; udid: string } | null,
-    switched: boolean,
-  ) {
-    const { width, height } = pointsFromDevice(
-      deviceRect(0, 0, state.screen.width, state.screen.height),
-      state.scale,
+    return switchPreviewDevice(
+      {
+        resources,
+        hasProject: () => Boolean(this.state.project && resources.devServer),
+        currentTarget: () => this.state.preview.target,
+        availableDevices: () => this.state.preview.devices,
+        unavailableReason: (kind) => deviceUnavailable(kind),
+        openWebsiteUrl: () => (this.website && !this.website.closed ? this.website.url : null),
+        closeWebsite: () => {
+          this.closeWebsite()
+          this.websiteClosedNote = null
+        },
+        phoneShown: () => this.phoneShown,
+        hasPhoneUrl: () => this.phoneUrl() !== null,
+        setTarget: (next, remember) => this.setPreviewTarget(next, remember),
+      },
+      target,
+      AGENT_START_WAIT_MS,
     )
-    const size = `${Math.round(width)}×${Math.round(height)} points`
-    const lead = switched
-      ? `Switched the preview to ${DEVICE_NAMES[kind]} (${state.name}, ${size}).`
-      : `The preview is on ${DEVICE_NAMES[kind]} (${state.name}, ${size}).`
-    if (!identity) return lead
-    return `${lead} Simulator: "${identity.name}" (UDID: ${identity.udid}). You can install and launch a native iOS app on this simulator with xcrun simctl and Gui will stream its screen.`
   }
 
   /** The user's choice of the web page or a phone, kept for the project; a failed phone tries again. */
-  setPreviewTarget(target: PreviewTarget) {
+  setPreviewTarget(target: PreviewTarget, remember = true) {
     const { project, preview } = this.state
     // A canvas has no app to show on a phone.
     if (!project || !this.resources.devServer) return shell.beep()
     if (target !== 'web' && !preview.devices.includes(target)) return
     // The page goes out of sight: the keyboard mustn't stay in it.
     if (target !== 'web' && this.preview.webContents.isFocused()) this.host.win.webContents.focus()
-    savePreviewTarget(project.root, target)
+    if (remember) savePreviewTarget(project.root, target)
     this.showTarget(target)
     this.layout()
   }

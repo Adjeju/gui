@@ -7,7 +7,7 @@ import type {
   RunningDevice,
 } from '../../shared/device'
 
-/** The simulator or emulator backing a running driver, when one exists. */
+/** The simulator or emulator backing a driver once claimed, when one exists. */
 export interface DeviceIdentity {
   name: string
   udid: string

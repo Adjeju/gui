@@ -397,6 +397,57 @@ describe('device session', () => {
       message: 'The phone was closed.',
     })
   })
+
+  test('whenReady waits for the first openPage() and surfaces open_failed', async () => {
+    // URL set before boot: whenReady waits until driver.open resolves.
+    const driver = fake()
+    let finishOpen!: () => void
+    driver.open = (url) =>
+      new Promise<void>((resolve) => {
+        finishOpen = () => {
+          driver.opened.push(url)
+          resolve()
+        }
+      })
+    const { session } = show(opening(), driver)
+    session.setUrl('http://localhost:5173/')
+    let resolved = false
+    const ready = session.whenReady().then((state) => {
+      resolved = true
+      return state
+    })
+    await running(session)
+    await until(() => finishOpen !== undefined)
+    // Still opening Safari: not ready yet.
+    expect(session.openingPage).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(resolved).toBe(false)
+
+    // Abort while waiting on openPage() resolves cleanly without failing the session.
+    const ac = new AbortController()
+    const abortedDuringOpen = session.whenReady(ac.signal)
+    ac.abort()
+    expect(await abortedDuringOpen).toEqual({
+      status: 'failed',
+      reason: 'other',
+      message: 'The phone was closed.',
+    })
+    expect(session.over).toBe(false)
+
+    // Finishing open resolves the original waiter with running.
+    finishOpen()
+    expect((await ready).status).toBe('running')
+    expect(session.openingPage).toBe(false)
+    expect(driver.opened).toEqual(['http://localhost:5173/'])
+
+    // Failing during open resolves whenReady with open_failed instead of running.
+    const failing = show(opening(), fake('open')).session
+    failing.setUrl('http://localhost:5173/')
+    expect(await failing.whenReady()).toMatchObject({
+      status: 'failed',
+      reason: 'open_failed',
+    })
+  })
 })
 
 describe('frames to a renderer', () => {

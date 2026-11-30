@@ -56,12 +56,20 @@ export class DeviceSession {
     return this.going ? (this.driver.identity?.() ?? null) : null
   }
 
-  /** Waits until the phone is running, fails, needs setup, is disposed, or `signal` aborts. */
+  /** True while the phone is opening (or about to open) its current URL. */
+  get openingPage() {
+    return this.opening || (this.url !== null && this.opened !== this.url)
+  }
+
+  /**
+   * Waits until the phone is running (and its page opened, if a URL is set), fails, needs setup,
+   * is disposed, or `signal` aborts.
+   */
   whenReady(signal?: AbortSignal): Promise<DeviceState> {
     const { status } = this.current
     if (status === 'failed' || status === 'needs_setup') return Promise.resolve(this.current)
-    if (this.over || !this.going) return Promise.resolve(CLOSED_STATE)
-    if (status === 'running') return Promise.resolve(this.current)
+    if (!this.going) return Promise.resolve(CLOSED_STATE)
+    if (status === 'running' && !this.openingPage) return Promise.resolve(this.current)
     if (signal?.aborted) return Promise.resolve(CLOSED_STATE)
     return new Promise<DeviceState>((resolve) => {
       const finish = (state: DeviceState) => {
@@ -191,9 +199,11 @@ export class DeviceSession {
       if (!this.going) return
       if (state.status === 'failed' || state.status === 'needs_setup') return this.fail(state)
       this.set(state)
-      if (state.status !== 'running') return
+      if (!this.going || state.status !== 'running') return
       // Whoever was watching it start has drawn nothing yet.
       if (this.pipe) this.driver.refresh()
+      // Runs synchronously up to its first await (or resolves waiters right away when no URL is
+      // set), so whenReady never races ahead of the first openPage().
       void this.openPage()
     },
   }
@@ -215,6 +225,9 @@ export class DeviceSession {
       }
     } finally {
       this.opening = false
+      if (this.current.status === 'running') {
+        this.resolveWaiters(this.going ? this.current : CLOSED_STATE)
+      }
     }
   }
 
@@ -229,7 +242,7 @@ export class DeviceSession {
     this.count(state)
     this.current = state
     this.changed(state)
-    if (state.status === 'running' || state.status === 'failed' || state.status === 'needs_setup') {
+    if (state.status === 'failed' || state.status === 'needs_setup') {
       this.resolveWaiters(state)
     }
   }

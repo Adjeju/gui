@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import { MAX_NARRATED_RECORDING_MS, MAX_RECORDING_FRAMES } from '../shared/bounded'
 import { shotPoint } from '../shared/coords'
-import { DEVICE_KINDS } from '../shared/device'
 import { failure, type ToolServer, text, untrusted } from './mcp-results'
 import { PREVIEW_KEYS } from './preview-interactions'
 import { motionTool } from './preview-motion-format'
@@ -732,10 +731,10 @@ export function registerPreviewTools(
       {
         title: T.preview_device,
         description:
-          "Switch the preview between the web page (`web`) and an iPhone simulator (`iphone`), waiting for the simulator to boot, or call with no `target` to check the current preview device and read the active simulator's name and UDID. When the iPhone simulator is running, you can install and launch a native iOS app on its UDID with `xcrun simctl` and Gui will stream its screen.",
+          "Switch the preview between the web page (`web`) and an iPhone simulator (`iphone`), waiting for the simulator to boot, or call with no `target` to check the current preview device and read the active simulator's name and UDID. When the iPhone simulator is running and shown, you can install and launch a native iOS app on its UDID with `xcrun simctl` and Gui will stream its screen; a dev-server restart or `preview_reload` reopens the web app in Safari over it. The UDID belongs to the running phone session only — read it again after a restart, use only this UDID, and never erase, delete, or shut it down.",
         inputSchema: {
           target: z
-            .enum(['web', ...DEVICE_KINDS] as const)
+            .enum(['web', 'iphone'])
             .optional()
             .describe(
               "Device to switch to ('web' or 'iphone'); omit to report the current preview device and simulator UDID",
