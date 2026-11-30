@@ -188,7 +188,7 @@ const starts = (runs: Call[][]) =>
 const send = (chat: Page, text: string) =>
   chat.evaluate((message) => window.gui.send(message), text)
 
-const autoChip = (chat: Page) => chat.getByRole('button', { name: 'Auto mode', exact: true })
+const autoChip = (chat: Page) => chat.getByRole('button', { name: /^(Auto|Ask)$/ })
 
 async function autoModeIs(session: GuiSession, on: boolean) {
   const autoApprove = async () => (await session.chatSnapshot()).meta.autoApprove

@@ -22,7 +22,6 @@ export function AutoToggle({ meta }: { meta: ChatMeta }) {
     <>
       <button
         type="button"
-        aria-label="Auto mode"
         aria-pressed={on}
         aria-describedby={helpId}
         aria-keyshortcuts={ariaShortcut('autoMode')}

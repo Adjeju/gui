@@ -61,7 +61,9 @@ for (const id of ['amp', 'devin', 'cursor', 'fx'] as const) {
       expect((await session.chatSnapshot()).meta.ownPermissions).toBe(own)
       const name = id === 'amp' ? 'Amp' : 'fx'
       if (own) await expect(session.chat.getByText(`${name}'s own setting`)).toBeVisible()
-      await expect(session.chat.getByRole('button', { name: 'Auto mode' })).toHaveCount(own ? 0 : 1)
+      await expect(session.chat.getByRole('button', { name: /^(Auto|Ask)$/ })).toHaveCount(
+        own ? 0 : 1,
+      )
       const calls = readFileSync(log, 'utf8')
         .trim()
         .split('\n')

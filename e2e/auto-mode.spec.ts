@@ -318,8 +318,8 @@ function autoModeItem(session: GuiSession) {
   })
 }
 
-/** The chat's Ask/Auto chip, by its fixed accessible name. */
-const autoChip = (chat: Page) => chat.getByRole('button', { name: 'Auto mode', exact: true })
+/** The chat's Ask/Auto pill, named by its visible label. */
+const autoChip = (chat: Page) => chat.getByRole('button', { name: /^(Auto|Ask)$/ })
 
 /**
  * Opens a second, empty project through Open Recent, which puts it in a new tab, and returns
@@ -377,8 +377,8 @@ test('Auto mode is on per project; off, it asks; on, it answers even outside edi
   await expect(autoChip(chat)).toHaveText('Ask')
   await expect(autoChip(chat).locator('[data-auto-dot]')).toHaveCount(0)
   await expect(autoChip(chat).locator('svg, .sf-symbol')).toHaveCount(0)
-  // One fixed name: only the pressed state and visible Auto/Ask pill change.
-  await expect(autoChip(chat)).toHaveAccessibleName('Auto mode')
+  // Accessible name matches the visible Ask/Auto label (WCAG Label in Name).
+  await expect(autoChip(chat)).toHaveAccessibleName('Ask')
   expect(await autoModeItem(session)).toEqual({ label: 'Auto Mode', checked: false })
 
   // Off, the command waits for the user, and so does the edit.
