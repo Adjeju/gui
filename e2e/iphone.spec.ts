@@ -524,6 +524,8 @@ test('erased as Settings does, the next iPhone has forgotten the page, and types
   }
   await showPhone(session)
   await expect.poll(loads, BOOT).toEqual(['new'])
+  // Safari writes what a page keeps half a second later; a phone closed before that forgets it.
+  await new Promise((resolve) => setTimeout(resolve, 2000))
   await off()
   heard = []
   await showPhone(session)
