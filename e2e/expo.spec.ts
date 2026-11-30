@@ -586,7 +586,7 @@ fetch('http://127.0.0.1:${reports}/', { method: 'POST', body: JSON.stringify({ r
   if (!box) throw new Error('No phone on screen')
   const perPoint = (box.width * scale) / screen.width
   const meta = async () => (await session.chatSnapshot()).meta
-  const times: string[] = []
+  const times: number[] = []
   const pick = async (x: number, y: number) => {
     const before = runs()
     const from = Date.now()
@@ -608,10 +608,8 @@ fetch('http://127.0.0.1:${reports}/', { method: 'POST', body: JSON.stringify({ r
     const reloaded = runs() !== before
     const element = picked && picked.kind !== 'region' ? picked : null
     const at = element && `${element.source?.file}:${element.source?.line}`
-    times.push(`${at ?? (picked ? 'area' : 'none')} ${took} ms${reloaded ? ', reloaded' : ''}`)
-    console.log(
-      `[e2e] ${x},${y}: ${element?.tag} “${element?.text}” ${times.at(-1)} ${element?.componentStack}`,
-    )
+    times.push(took)
+    if (reloaded) console.log(`[e2e] ${at} after a reload, ${took} ms`)
     return { reloaded, at, tag: element?.tag, text: element?.text, stack: element?.componentStack }
   }
   await chrome.evaluate(() => window.gui.toggleSelect())
@@ -661,12 +659,14 @@ fetch('http://127.0.0.1:${reports}/', { method: 'POST', body: JSON.stringify({ r
   expect(await pick(70, above)).toMatchObject({ tag: 'SafeAreaView', at: screens() })
   expect(runs()).toBe(1)
 
+  const edited = times.length
   // A hot edit that moves lines, in a component and in the route.
   for (const name of ['components/hint-row.tsx', 'app/index.tsx'])
     writeFileSync(path(name), `// One\n// two\n// three\n${read(name)}`)
   expect(await row()).toMatchObject({ at: rows(), reloaded: false })
   expect(await hint()).toMatchObject({ at: texts(), reloaded: false })
   expect(await title()).toMatchObject({ at: texts(), reloaded: false, stack: started })
+  // A library's view, whose name is its own, is taken for it only in code the app started with.
   expect(await pick(70, above)).toMatchObject({ tag: 'SafeAreaView', at: screens() })
   const { size } = new Set(heard.map(({ run }) => run))
   // With nothing written since, nothing starts it afresh.
@@ -674,7 +674,12 @@ fetch('http://127.0.0.1:${reports}/', { method: 'POST', body: JSON.stringify({ r
   expect(await pick(70, above)).toMatchObject({ at: screens(), reloaded: false })
   expect(await pick(70, 40)).toMatchObject({ reloaded: false })
   expect(runs()).toBe(size)
-  console.log(`[e2e] ${times.length} picks, ${size} runs: ${times.join('; ')}`)
+  const [quickest, median, slowest] = [0, 0.5, 1].map(
+    (part) => [...times].sort((a, b) => a - b)[Math.round((times.length - 1) * part)],
+  )
+  console.log(
+    `[e2e] ${times.length} picks, ${size} runs: the first ${times[0]} ms, then ${quickest}–${slowest}, half within ${median}; since the edit ${times.slice(edited).join(' ')} ms`,
+  )
   const log = existsSync(opens) ? readFileSync(opens, 'utf8') : ''
   expect(log).not.toMatch(/^open /m)
 })
