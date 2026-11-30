@@ -13,8 +13,11 @@ const LIST_MS = 3000
 const MAX_LIST = 256 * 1024
 const CONNECT_MS = 3000
 const ANSWER_MS = 5000
+/** A server says within it that an app's page is another since a reload. */
+const RELOADED_MS = 3000
+const LOOK_MS = 300
 /** Ends of the app's doing, or the server's: connecting again takes nothing from anyone. */
-const ENDED = /CONNECTION_LOST|RECREATING_DEVICE|PAGE_NOT_FOUND/
+const ENDED = /CONNECTION_LOST|RECREATING_DEVICE|PAGE_NOT_FOUND|UNREGISTERED_DEVICE/
 /** A connection that just broke off */
 const BROKEN = 1006
 
@@ -50,6 +53,8 @@ export class ExpoDebugger {
   private closed = false
   private asked = 0
   private readonly answers = new Map<number, (answer: unknown) => void>()
+  /** What it was connected to when that ended without a reason */
+  private ended = ''
   /** Another debugger is connected to the app. */
   taken = false
 
@@ -57,6 +62,12 @@ export class ExpoDebugger {
     readonly port: number,
     readonly device: string,
   ) {}
+
+  /** The app was started afresh, which ended any debugger's connection. */
+  started() {
+    this.taken = false
+    this.ended = ''
+  }
 
   /** Whether the app is connected, once that has been tried. */
   connected(): Promise<boolean> {
@@ -76,12 +87,12 @@ export class ExpoDebugger {
     if (url && url !== this.url) this.drop()
   }
 
-  /** What `script`, one of Gui's own, answers; null when it doesn't. */
-  async evaluate(script: string): Promise<unknown> {
-    const answer = (await this.ask('Runtime.evaluate', {
-      expression: script,
-      returnByValue: true,
-    })) as { result?: { result?: { value?: unknown } } } | null
+  /** What `script`, one of Gui's own, answers; null when it doesn't, or `signal` ends it. */
+  async evaluate(script: string, signal?: AbortSignal): Promise<unknown> {
+    const params = { expression: script, returnByValue: true }
+    const answer = (await this.ask('Runtime.evaluate', params, signal)) as {
+      result?: { result?: { value?: unknown } }
+    } | null
     const value = answer?.result?.result?.value
     if (typeof value !== 'string') return null
     try {
@@ -110,7 +121,18 @@ export class ExpoDebugger {
   }
 
   private async open(): Promise<boolean> {
-    const url = await this.find()
+    let url = await this.find()
+    // The app reloaded, and its page is another; or else another debugger took its place.
+    const until = Date.now() + RELOADED_MS
+    while (url && url === this.ended && !this.closed) {
+      if (Date.now() > until) {
+        this.taken = true
+        return false
+      }
+      await new Promise((resolve) => setTimeout(resolve, LOOK_MS))
+      url = await this.find()
+    }
+    this.ended = ''
     if (!url || this.closed) return false
     // Without its own origin the server refuses, and says so in the user's terminal.
     const socket = connect(url, this.origin)
@@ -132,7 +154,10 @@ export class ExpoDebugger {
     socket.onerror = null
     socket.onclose = ({ code, reason }) => {
       if (this.socket !== socket) return
-      this.taken = code !== BROKEN && !ENDED.test(reason)
+      if (code !== BROKEN && !ENDED.test(reason)) {
+        if (reason) this.taken = true
+        else this.ended = url
+      }
       this.drop()
     }
     this.socket = socket
@@ -140,17 +165,21 @@ export class ExpoDebugger {
     return true
   }
 
-  private ask(method: string, params: object): Promise<unknown> {
+  private ask(method: string, params: object, signal?: AbortSignal): Promise<unknown> {
     const { socket } = this
-    if (!socket || socket.readyState !== WebSocket.OPEN) return Promise.resolve(null)
+    if (signal?.aborted || !socket || socket.readyState !== WebSocket.OPEN)
+      return Promise.resolve(null)
     const id = ++this.asked
     return new Promise((resolve) => {
       const timer = setTimeout(() => done(null), ANSWER_MS)
       const done = (answer: unknown) => {
         clearTimeout(timer)
+        signal?.removeEventListener('abort', stop)
         this.answers.delete(id)
         resolve(answer)
       }
+      const stop = () => done(null)
+      signal?.addEventListener('abort', stop, { once: true })
       this.answers.set(id, done)
       socket.send(JSON.stringify({ id, method, params }))
     })

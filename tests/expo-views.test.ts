@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
+import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -9,7 +10,7 @@ import { ExpoViews, mapUrl, ownPath } from '../src/main/device/expo-views'
 import { enclosingTag, mayBeSame, offsetOf, sameComponent, tagAt } from '../src/main/jsx-source'
 import { describeElement } from '../src/main/prompt'
 import { pickLabel, pickName } from '../src/renderer/src/chat/picks'
-import { MAX_EXPO_ANSWER } from '../src/shared/bounded'
+import { MAX_EXPO_ANSWER, MAX_EXPO_SOURCES } from '../src/shared/bounded'
 import { viewPoint } from '../src/shared/coords'
 import type { ElementContext } from '../src/shared/types'
 import { type FakeMetro, fakeMetro, framesOf as frames, EXPO_GO as GO } from './fixtures/fake-metro'
@@ -153,7 +154,11 @@ describe('what the app and its server say', () => {
     })
     const [first, second] = read?.found[0] ?? []
     expect(first).toMatchObject({ name: null, owner: null, current: false, box: null, child: null })
-    expect(first?.frames).toEqual({ at: [{ url: 'f', line: 1, column: 2 }], whole: false })
+    // What can't be told of keeps its place, so nothing after it is taken for it.
+    expect(first?.frames).toEqual({
+      at: [{ url: 'f', line: 1, column: 2 }, ...Array(5).fill({ url: '', line: 0, column: 0 })],
+      whole: false,
+    })
     expect(first?.text).toStartWith('a bx')
     expect(first?.text).toHaveLength(300)
     expect(second?.frames.at).toEqual([])
@@ -201,6 +206,8 @@ describe('the view at a point', () => {
       5: [APP_FILE(), 7, 7],
       6: [join(root, 'node_modules/some-icons/index.js'), 1, 1],
     }
+    // Expo Router's list of routes, and a file deleted since: neither is one to read.
+    metro.sources = [join(root, 'app?ctx=1f2e3d'), join(root, 'deleted.js')]
     views = new ExpoViews(root, reopen, FAST)
   })
   afterEach(async () => {
@@ -250,7 +257,7 @@ describe('the view at a point', () => {
     await new Promise((resolve) => setTimeout(resolve, 5))
     views.open(metro.port, DEVICE)
   }
-  const look = (x = 15, y = 25) => views.viewAt(viewPoint(x, y))
+  const look = (x = 15, y = 25, signal?: AbortSignal) => views.viewAt(viewPoint(x, y), signal)
 
   test('is the first around it that the project wrote, with its components', async () => {
     metro.found = [[HOST, TEXT, VIEW, CARD_FIBER]]
@@ -367,6 +374,114 @@ describe('the view at a point', () => {
     expect(metro.reloads).toBe(1)
   })
 
+  test('that only a file from the future says anything of is looked for afresh once', async () => {
+    metro.found = [[TEXT]]
+    const later = new Date(Date.now() + 3_600_000)
+    await write('Card.js', CARD, later)
+    await open()
+    for (let i = 0; i < 2; i++) expect(await look()).toMatchObject({ kind: 'area' })
+    expect(metro.reloads).toBe(1)
+    await write('Card.js', `// More\n${CARD}`)
+    metro.onReload = () => {
+      metro.places[2] = [CARD_FILE(), 7, 7]
+    }
+    expect(await look()).toMatchObject({ view: { source: { line: 7 } } })
+    expect(metro.reloads).toBe(2)
+  })
+
+  test('of a very large project is checked in its own file', async () => {
+    metro.sources = Array.from({ length: MAX_EXPO_SOURCES + 1 }, (_, i) => join(root, `${i}.js`))
+    metro.found = [[TEXT]]
+    await open()
+    expect(await look()).toMatchObject({ view: { source: { line: 6 } } })
+    expect(metro.reloads).toBe(0)
+    await write('Card.js', `// One more\n${CARD}`)
+    metro.onReload = () => {
+      metro.places[2] = [CARD_FILE(), 7, 7]
+    }
+    expect(await look()).toMatchObject({ view: { source: { line: 7 } } })
+    expect(metro.reloads).toBe(1)
+  })
+
+  test('that Metro doesn’t place is only an area, never what’s around it', async () => {
+    metro.found = [[TEXT, CARD_FIBER]]
+    await open()
+    expect(await look()).toMatchObject({ view: { tag: 'Text' } })
+    await write('Card.js', `// One\n${CARD}`)
+    const hot = {
+      at: [
+        [0, 1, 10],
+        [1, 2, 10],
+      ],
+      whole: true,
+    }
+    metro.found = [[{ ...TEXT, frames: hot }, CARD_FIBER]]
+    metro.symbolicates = 500
+    const area = { kind: 'area', box: { x: 10, y: 20, width: 100, height: 30 } } as const
+    expect(await look()).toEqual(area)
+    // Given back as it was, or not at all.
+    metro.symbolicates = 200
+    metro.symbolicated = { 2: [`http://127.0.0.1:${metro.port}/Card.bundle`, 8, 7] }
+    expect(await look()).toEqual(area)
+    metro.symbolicated = {}
+    expect(await look()).toEqual(area)
+    // Nor is one whose only place is of a file that can't be told.
+    metro.found = [
+      [
+        {
+          ...TEXT,
+          frames: {
+            at: [
+              [9, 1, 1],
+              [0, 4, 10],
+            ],
+            whole: true,
+          },
+        },
+        CARD_FIBER,
+      ],
+    ]
+    expect(await look()).toEqual(area)
+    metro.found = [[{ ...VIEW, child: hot }, CARD_FIBER]]
+    expect(await look(200, 90)).toMatchObject({ kind: 'area' })
+    expect(metro.reloads).toBe(0)
+  })
+
+  test('whose file is no file is only an area', async () => {
+    metro.found = [[TEXT]]
+    const pipe = join(root, 'pipe.js')
+    execFileSync('/usr/bin/mkfifo', [pipe])
+    metro.places[2] = [pipe, 6, 7]
+    await open()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    const began = Date.now()
+    expect(await look()).toMatchObject({ kind: 'area' })
+    expect(Date.now() - began).toBeLessThan(1000)
+  })
+
+  test('isn’t looked for any longer once nobody wants it', async () => {
+    metro.found = [[TEXT]]
+    let reopened = 0
+    views.close()
+    views = new ExpoViews(root, () => void reopened++, FAST)
+    await open()
+    await look()
+    await write('Card.js', `// One more\n${CARD}`)
+    const none = { kind: 'none', taken: false } as const
+    expect(await look(15, 25, AbortSignal.abort())).toEqual(none)
+    expect(await look(15, 25, AbortSignal.timeout(20))).toEqual(none)
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(reopened).toBe(0)
+    // While the app starts afresh.
+    const stop = new AbortController()
+    const found = look(15, 25, stop.signal)
+    while (!reopened) await new Promise((resolve) => setTimeout(resolve, 10))
+    const began = Date.now()
+    stop.abort()
+    expect(await found).toEqual(none)
+    expect(Date.now() - began).toBeLessThan(100)
+  })
+
   test('isn’t one whose line says something else', async () => {
     metro.found = [[{ ...TEXT, frames: frames(1, 3) }]]
     await open()
@@ -417,6 +532,30 @@ describe('the view at a point', () => {
     await open()
     expect(await look()).toMatchObject({ kind: 'view' })
     expect(metro.connections).toBe(2)
+  })
+
+  test('is found again when the app reloaded itself, whatever its server says of that', async () => {
+    metro.found = [[TEXT]]
+    await open()
+    await look()
+    const wait = () => new Promise((resolve) => setTimeout(resolve, 20))
+    metro.kick('[UNREGISTERED_DEVICE] Debugger connection was closed')
+    await wait()
+    expect(await look()).toMatchObject({ kind: 'view' })
+    // No reason, and the list is behind.
+    metro.kick('')
+    await wait()
+    setTimeout(() => {
+      metro.page = 2
+    }, 400)
+    expect(await look()).toMatchObject({ kind: 'view' })
+    expect(metro.connections).toBe(3)
+    metro.kick('')
+    await wait()
+    expect(await look()).toEqual({ kind: 'none', taken: true })
+    expect(metro.connections).toBe(3)
+    await open()
+    expect(await look()).toMatchObject({ kind: 'view' })
   })
 
   test('is found again once the app is back; closed, nothing asks it', async () => {

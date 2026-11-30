@@ -191,7 +191,7 @@ export const MAX_EXPO_GO_KEPT = 2
  * libraries several times that), the project's files named in it, and a source file.
  */
 export const MAX_EXPO_ANSWER = 4 * 1024 * 1024
-export const MAX_EXPO_MAP = 128 * 1024 * 1024
+export const MAX_EXPO_MAP = 48 * 1024 * 1024
 export const MAX_EXPO_SOURCES = 10_000
 export const MAX_EXPO_SOURCE = 2 * 1024 * 1024
 

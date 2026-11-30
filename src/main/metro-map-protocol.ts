@@ -7,7 +7,10 @@ export interface Place {
 /** Keeps the map at `load`, instead of the one before it; `find` is asked of the one kept. */
 export type MetroMapRequest = { load: string } | { find: Place[] }
 
-/** What was loaded names these files of the project's own; or where each place was written. */
+/**
+ * What was loaded names these files, none of a library's (null: more than Gui keeps track of); or
+ * where each place was written.
+ */
 export type MetroMapAnswer =
-  | { sources: string[] }
+  | { sources: string[] | null }
   | { found: ((Place & { source: string }) | null)[] }

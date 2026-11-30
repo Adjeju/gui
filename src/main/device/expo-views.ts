@@ -1,4 +1,5 @@
-import { readFile, realpath, stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { open, realpath, stat } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 import { MAX_EXPO_ANSWER, MAX_EXPO_SOURCE } from '../../shared/bounded'
 import type { ViewPoint } from '../../shared/coords'
@@ -22,7 +23,8 @@ import { RUN_SCRIPT, viewScript } from './expo-script'
 const TICK_MS = 2000
 const SYMBOLICATE_MS = 5000
 const MAP_MS = 90_000
-const MAP_HEAP_MB = 1024
+const MAP_HEAP_MB = 512
+const FILES_MS = 5000
 /** A file saved this lately may not be on the phone yet. */
 const SETTLE_MS = 2000
 const RELOAD_MS = 30_000
@@ -52,15 +54,11 @@ export type ViewAt =
   | { kind: 'area'; box: Rect }
   | { kind: 'none'; taken: boolean }
 
-/**
- * What one look finds. `stale`: what's known is of other code, and the app has to be loaded
- * afresh; `soon`: of a file just saved, which may not be on the phone yet.
- */
+/** What one look finds. `stale`: what's known is of other code than the file's, `file`. */
 type Look =
   | Exclude<ViewAt, { kind: 'view' }>
   | { kind: 'view'; view: FoundView; name: string | null }
-  | { kind: 'stale'; name: string | null; box: Rect }
-  | { kind: 'soon'; name: string | null; box: Rect }
+  | { kind: 'stale'; name: string | null; box: Rect; file: string }
 
 interface Site extends Place {
   /** As the map has it: an absolute path */
@@ -69,7 +67,13 @@ interface Site extends Place {
   entry: boolean
 }
 
-type Unsure = 'stale' | 'soon'
+/** The run of the app Gui knows: `sources` are the files it's of, `sound` whether the map is too. */
+interface Loaded {
+  run: Run
+  sources: string[]
+  sound: boolean
+}
+
 type Checked = { offset: number; text: string; file: string; entry: boolean }
 
 /** The source map of the code at `bundle`, if that's the server's at `port`. */
@@ -82,13 +86,51 @@ export function mapUrl(bundle: string, port: number): string | null {
   return `http://127.0.0.1:${port}${parts[2]}.map?${parts[3]}`
 }
 
-/** When the file was last written, moved or replaced. */
-async function changedAt(path: string) {
-  const { mtimeMs, ctimeMs, size } = await stat(path)
-  return { at: Math.max(mtimeMs, ctimeMs), size }
+/** When a file was last written, moved or replaced. */
+const changedAt = ({ mtimeMs, ctimeMs }: { mtimeMs: number; ctimeMs: number }) =>
+  Math.max(mtimeMs, ctimeMs)
+
+/** When the newest of `paths` was; one that's no file, or is gone, says nothing. */
+async function newestOf(paths: string[]): Promise<number> {
+  const CHUNK = 64
+  let newest = 0
+  for (let i = 0; i < paths.length; i += CHUNK) {
+    const times = paths.slice(i, i + CHUNK).map(async (path) => {
+      const info = await stat(path).catch(() => null)
+      return info?.isFile() ? changedAt(info) : 0
+    })
+    newest = Math.max(newest, ...(await Promise.all(times)))
+  }
+  return newest
+}
+
+/** A file's text and when it changed; null when it's too large, or is no file. */
+async function readSource(path: string): Promise<{ text: string; at: number } | null> {
+  // A FIFO's other end may never come.
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+  try {
+    const info = await file.stat()
+    if (!info.isFile() || info.size > MAX_EXPO_SOURCE) return null
+    const text = await file.readFile('utf8')
+    // As it's written it's a file that just changed.
+    return { text, at: changedAt(await file.stat()) }
+  } finally {
+    await file.close()
+  }
+}
+
+/** `work`, or null once it has taken that long. */
+async function within<T>(ms: number, work: Promise<T>): Promise<T | null> {
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms)
+  })
+  return Promise.race([work, late]).finally(() => clearTimeout(timer))
 }
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+const NEVER = new AbortController().signal
 
 const rectOf = ([x, y, width, height]: NonNullable<Fiber['box']>): Rect => ({
   x,
@@ -137,7 +179,9 @@ export class ExpoViews {
   private app: ExpoDebugger | null = null
   private timer: NodeJS.Timeout | null = null
   private map: ReturnType<typeof mapWorker> | null = null
-  private loaded: { run: Run; sound: boolean } | null = null
+  private loaded: Loaded | null = null
+  /** The newest file when Gui last started the app afresh to be sure */
+  private reopenedFor = 0
   /** The project's folder, as Metro names it */
   private real = ''
   private loading: { id: number; done: Promise<void> } | null = null
@@ -160,8 +204,7 @@ export class ExpoViews {
       this.app = new ExpoDebugger(port, device)
       this.map = mapWorker()
     }
-    // It was started afresh, which ended any debugger's connection.
-    this.app.taken = false
+    this.app.started()
     this.follow()
   }
 
@@ -177,26 +220,60 @@ export class ExpoViews {
     this.loading = null
   }
 
-  /** What's at `at`, in points of the screen. May start the app afresh to be sure. */
-  async viewAt(at: ViewPoint): Promise<ViewAt> {
-    const first = await this.settledLook(at)
+  /**
+   * What's at `at`, in points of the screen. May start the app afresh to be sure; `signal` ends
+   * that, and whatever else it takes.
+   */
+  async viewAt(at: ViewPoint, signal: AbortSignal = NEVER): Promise<ViewAt> {
+    if (signal.aborted) return { kind: 'none', taken: false }
+    let stop = () => {}
+    const stopped = new Promise<ViewAt>((resolve) => {
+      stop = () => resolve({ kind: 'none', taken: false })
+    })
+    signal.addEventListener('abort', stop, { once: true })
+    return Promise.race([this.find(at, signal), stopped]).finally(() =>
+      signal.removeEventListener('abort', stop),
+    )
+  }
+
+  private async find(at: ViewPoint, signal: AbortSignal): Promise<ViewAt> {
+    let first = await this.look(at, signal)
+    let newest = await this.newest(first)
+    const settling = newest + this.timing.settleMs - Date.now()
+    if (first.kind === 'stale' && settling > 0) {
+      // What was just written may not be on the phone yet.
+      await pause(Math.min(settling, this.timing.settleMs))
+      first = await this.look(at, signal)
+      newest = await this.newest(first)
+    }
     if (first.kind === 'view') return { kind: 'view', view: first.view }
-    if (first.kind !== 'stale' && first.kind !== 'soon') return first
-    if (!(await this.reload())) return { kind: 'none', taken: this.app?.taken ?? false }
+    if (first.kind !== 'stale') return first
+    const area: ViewAt = { kind: 'area', box: first.box }
+    // Started afresh with nothing written since, it would say the same.
+    if (newest < (this.loaded?.run.started ?? 0) || newest === this.reopenedFor) return area
+    this.reopenedFor = newest
+    if (!(await this.reload(signal))) return { kind: 'none', taken: this.app?.taken ?? false }
     const until = Date.now() + this.timing.againMs
     let last: Look = { kind: 'none', taken: false }
     // It may take a while to be back where it was; another view there by then isn't the one.
     do {
-      last = await this.look(at)
+      last = await this.look(at, signal)
       if (last.kind === 'view') {
         const { view, name } = last
         if (name === first.name && samePlace(view.box, first.box)) return { kind: 'view', view }
       }
       if (last.kind === 'none' && last.taken) return last
       await pause(this.timing.lookMs)
-    } while (Date.now() < until)
+    } while (Date.now() < until && this.app && !signal.aborted)
     const back = last.kind !== 'none' && last.kind !== 'view' && samePlace(last.box, first.box)
-    return back ? { kind: 'area', box: first.box } : { kind: 'none', taken: false }
+    return back ? area : { kind: 'none', taken: false }
+  }
+
+  /** When the newest of the project's files was written, of those the app has and `look`'s. */
+  private async newest(look: Look): Promise<number> {
+    if (look.kind !== 'stale') return 0
+    const paths = [...(this.loaded?.sources ?? []), look.file]
+    return (await within(FILES_MS, newestOf(paths))) ?? 0
   }
 
   /** Keeps up with the app: connected to it, with the map of what it runs. */
@@ -214,7 +291,7 @@ export class ExpoViews {
   }
 
   /** The app's run as it is now, with its map; null when there's no app to ask. */
-  private async current(): Promise<{ run: Run; sound: boolean } | null> {
+  private async current(): Promise<Loaded | null> {
     const { app } = this
     if (!app || !(await app.connected())) return null
     const run = readRun(await app.evaluate(RUN_SCRIPT))
@@ -234,44 +311,31 @@ export class ExpoViews {
   private async load(run: Run) {
     const { app, map } = this
     const url = app && mapUrl(run.bundle, app.port)
+    let sources: string[] = []
     let sound = false
     if (url && map) {
       try {
+        const root = await realpath(this.root)
         const answer = await map.run({ load: url })
-        sound = 'sources' in answer && (await this.unchanged(answer.sources, run.started))
+        const all = ('sources' in answer && answer.sources) || []
+        sources = all.filter((source) => source.startsWith(root + sep))
+        // The map is of what the app loaded: none of the project's code was written since.
+        const newest = await within(FILES_MS, newestOf(sources))
+        sound = newest !== null && newest < run.started
       } catch (error) {
         console.error('[gui] no source map of the Expo app', error)
       }
     }
-    if (this.map === map && this.loading?.id === run.id) this.loaded = { run, sound }
+    if (this.map === map && this.loading?.id === run.id) this.loaded = { run, sources, sound }
   }
 
-  /** The map is of what the app loaded: none of the project's code was written since. */
-  private async unchanged(sources: string[], since: number): Promise<boolean> {
-    const root = await realpath(this.root)
-    const own = sources.filter((source) => source.startsWith(root + sep))
-    const CHUNK = 64
-    for (let i = 0; i < own.length; i += CHUNK) {
-      const times = await Promise.all(
-        own.slice(i, i + CHUNK).map((path) =>
-          changedAt(path).then(
-            ({ at }) => at,
-            () => Number.POSITIVE_INFINITY,
-          ),
-        ),
-      )
-      if (times.some((time) => time >= since)) return false
-    }
-    return true
-  }
-
-  private async reload(): Promise<boolean> {
+  private async reload(signal: AbortSignal): Promise<boolean> {
     const { app } = this
     const before = this.loaded?.run.id
-    if (!app || before === undefined) return false
+    if (!app || before === undefined || signal.aborted) return false
     this.reopen()
     const until = Date.now() + this.timing.reloadMs
-    while (Date.now() < until && this.app === app && !app.taken) {
+    while (Date.now() < until && this.app === app && !app.taken && !signal.aborted) {
       await pause(this.timing.lookMs)
       const now = await this.current().catch(() => null)
       if (now && now.run.id !== before) return true
@@ -279,21 +343,13 @@ export class ExpoViews {
     return false
   }
 
-  /** Once the project's files have been on the phone a moment. */
-  private async settledLook(at: ViewPoint): Promise<Look> {
-    const look = await this.look(at)
-    if (look.kind !== 'soon') return look
-    await pause(this.timing.settleMs)
-    return this.look(at)
-  }
-
-  private async look(at: ViewPoint): Promise<Look> {
+  private async look(at: ViewPoint, signal: AbortSignal): Promise<Look> {
     const none = (): Look => ({ kind: 'none', taken: this.app?.taken ?? false })
     const loaded = await this.current().catch(() => null)
-    const answer = loaded && readView(await this.app?.evaluate(viewScript(at)))
-    if (!answer || answer.run !== loaded.run.id) return none()
+    const answer = loaded && readView(await this.app?.evaluate(viewScript(at), signal))
+    if (!answer || answer.run !== loaded.run.id || signal.aborted) return none()
     this.real = await realpath(this.root).catch(() => this.root)
-    const sites = await this.sites(answer.found.flat(), loaded.run)
+    const sites = await this.sites(answer.found.flat(), loaded.run, signal)
     let area: Rect | null = null
     for (const fibers of answer.found) {
       for (const [i, fiber] of fibers.entries()) {
@@ -301,9 +357,11 @@ export class ExpoViews {
         if (!box || !holds(box, at)) continue
         area ??= box
         const site = this.siteOf(fiber.frames, sites)
+        // Whatever is around a view with a place that can't be told isn't it.
+        if (site === 'lost') return { kind: 'area', box }
         if (!site || !this.mayBeOwn(site.file)) continue
         const found = await this.confirm(fiber, site, sites, loaded)
-        if (found === 'stale' || found === 'soon') return { kind: found, name: fiber.name, box }
+        if (found === 'stale') return { kind: found, name: fiber.name, box, file: site.file }
         if (!found) return { kind: 'area', box }
         const components = this.components(fibers.slice(i), sites)
         const view = { ...found, components, text: fiber.text, box }
@@ -318,8 +376,8 @@ export class ExpoViews {
     fiber: Fiber,
     site: Site,
     sites: Map<string, Site>,
-    loaded: { run: Run; sound: boolean },
-  ): Promise<Pick<FoundView, 'tag' | 'source'> | Unsure | null> {
+    loaded: Loaded,
+  ): Promise<Pick<FoundView, 'tag' | 'source'> | 'stale' | null> {
     const at = (checked: Checked) => {
       const tag = tagAt(checked.text, checked.offset)
       const { line, column } = placeOf(checked.text, checked.offset)
@@ -327,6 +385,7 @@ export class ExpoViews {
     }
     // What a component returns, React keeps no element of: it's the tag around its child.
     const inner = !fiber.current && fiber.child ? this.siteOf(fiber.child, sites) : null
+    if (inner === 'lost') return null
     if (inner && this.mayBeOwn(inner.file)) {
       const child = await this.check(inner, true, loaded)
       if (child && typeof child !== 'string' && tagAt(child.text, child.offset)) {
@@ -347,20 +406,20 @@ export class ExpoViews {
   private async check(
     site: Site,
     current: boolean,
-    { run, sound }: { run: Run; sound: boolean },
-  ): Promise<Checked | Unsure | null> {
+    { run, sound }: Loaded,
+  ): Promise<Checked | 'stale' | null> {
     try {
-      const [root, path] = await Promise.all([realpath(this.root), realpath(site.file)])
+      const places = Promise.all([realpath(this.root), realpath(site.file)])
+      const [root, path] = (await within(FILES_MS, places)) ?? []
+      if (!root || !path) return null
       const file = relative(root, path).split(sep).join('/')
       if (!ownPath(file) || path !== join(root, file)) return null
-      const before = await changedAt(path)
-      if (before.size > MAX_EXPO_SOURCE) return null
-      const since = before.at >= run.started
-      const recent = Date.now() - before.at < this.timing.settleMs
-      if (since && recent) return 'soon'
+      const source = await within(FILES_MS, readSource(path))
+      if (!source) return null
+      const { text, at } = source
+      const since = at >= run.started
+      if (since && Date.now() - at < this.timing.settleMs) return 'stale'
       if (site.entry ? since || !sound : since && !current) return 'stale'
-      const text = await readFile(path, 'utf8')
-      if ((await changedAt(path)).at !== before.at) return 'soon'
       const offset = offsetOf(text, site.line, site.column)
       if (offset < 0) return site.entry ? null : 'stale'
       return { offset, text, file, entry: site.entry }
@@ -382,11 +441,14 @@ export class ExpoViews {
     return names
   }
 
-  /** The place an element was written: the first that isn't of what makes elements. */
-  private siteOf(frames: Frames, sites: Map<string, Site>): Site | null {
+  /**
+   * The place an element was written: the first that isn't of what makes elements. `lost`: it
+   * has one, and it can't be told.
+   */
+  private siteOf(frames: Frames, sites: Map<string, Site>): Site | 'lost' | null {
     for (const frame of frames.at) {
       const site = sites.get(keyOf(frame))
-      if (!site) return null
+      if (!site) return 'lost'
       if (!FACTORY.test(site.file)) return site
     }
     return null
@@ -398,15 +460,18 @@ export class ExpoViews {
   }
 
   /** Where in the sources each of the fibers' places is. */
-  private async sites(fibers: Fiber[], run: Run): Promise<Map<string, Site>> {
+  private async sites(fibers: Fiber[], run: Run, signal: AbortSignal): Promise<Map<string, Site>> {
     const frames = new Map<string, Frame>()
     for (const fiber of fibers)
       for (const frame of [...fiber.frames.at, ...(fiber.child?.at ?? [])])
         frames.set(keyOf(frame), frame)
     const all = [...frames.values()]
     const started = all.filter(({ url }) => url === run.bundle)
-    const since = all.filter(({ url }) => url !== run.bundle)
-    const [fromMap, fromMetro] = await Promise.all([this.mapped(started), this.symbolicated(since)])
+    const since = all.filter(({ url, line }) => url !== run.bundle && line > 0)
+    const [fromMap, fromMetro] = await Promise.all([
+      this.mapped(started),
+      this.symbolicated(since, signal),
+    ])
     const sites = new Map<string, Site>()
     for (const [places, frames, entry] of [
       [fromMap, started, true],
@@ -428,7 +493,10 @@ export class ExpoViews {
     return answer.found.map((each) => each && { file: each.source, ...each })
   }
 
-  private async symbolicated(frames: Frame[]): Promise<(Omit<Site, 'entry'> | null)[]> {
+  private async symbolicated(
+    frames: Frame[],
+    signal: AbortSignal,
+  ): Promise<(Omit<Site, 'entry'> | null)[]> {
     const port = this.app?.port
     if (!frames.length || !port) return []
     try {
@@ -443,7 +511,7 @@ export class ExpoViews {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ stack }),
-        signal: AbortSignal.timeout(SYMBOLICATE_MS),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(SYMBOLICATE_MS)]),
         redirect: 'error',
       })
       const body = response.ok && response.body
@@ -452,7 +520,13 @@ export class ExpoViews {
       if (!Array.isArray(answer.stack) || answer.stack.length !== frames.length) return []
       return answer.stack.map((each) => {
         const { file, lineNumber, column } = each ?? {}
-        if (typeof file !== 'string' || !Number.isInteger(lineNumber) || !Number.isInteger(column))
+        // What Metro can't place it gives back as it was.
+        if (
+          typeof file !== 'string' ||
+          !file.startsWith('/') ||
+          !Number.isInteger(lineNumber) ||
+          !Number.isInteger(column)
+        )
           return null
         return { file, line: lineNumber, column: column + 1 }
       })

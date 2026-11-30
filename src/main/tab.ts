@@ -544,6 +544,8 @@ export class ProjectTab implements ChatPanelOwner {
   /** Picked on the phone since selecting started, and whether one is being read */
   private readonly phonePicked = new Set<string>()
   private phonePickBusy = false
+  /** Ends what's being found on the phone, once selecting ends. */
+  private phonePicking = new AbortController()
   /**
    * Picks dropped lately, with their nodes, so a marker brought back into the message (⌘Z, or
    * pasted after a cut) brings its pick back (`arrangeSelection`). The newest are kept.
@@ -3161,7 +3163,8 @@ export class ProjectTab implements ChatPanelOwner {
   pickDeviceArea(session: string, rect: DeviceRect) {
     const { device } = this.resources
     if (!this.state.preview.selecting || !this.phoneShown || device?.id !== session) return
-    this.queuePick(() => this.readPick(null, () => this.inspectDeviceArea(device, rect)))
+    const gone = () => this.resources.device !== device
+    this.queuePick(() => this.readPick(null, () => this.inspectDeviceArea(device, rect), gone))
   }
 
   /** A click on the phone's screen while selecting: picks the view of the Expo app there. */
@@ -3169,7 +3172,12 @@ export class ProjectTab implements ChatPanelOwner {
     const { device } = this.resources
     if (!this.state.preview.selecting || !this.phoneShown || device?.id !== session) return
     if (!this.inExpoGo) return
-    this.queuePick(() => this.readPick(null, () => this.inspectDeviceView(device, at)))
+    const { signal } = this.phonePicking
+    const gone = () => signal.aborted || this.resources.device !== device
+    this.queuePick(async () => {
+      if (gone()) return
+      await this.readPick(null, () => this.inspectDeviceView(device, at, signal), gone)
+    })
   }
 
   pickHover(at: Point | null) {
@@ -3581,7 +3589,7 @@ export class ProjectTab implements ChatPanelOwner {
   private async readPick(
     pending: Outlined | null,
     read: (project: ProjectInfo) => Promise<Picked | null>,
-    /** The pick was dropped while it was read (a double-click's first click) */
+    /** The pick was dropped while it was read (a double-click's first click, or no phone left) */
     dropped: () => boolean = () => false,
   ) {
     const project = this.state.project
@@ -3649,13 +3657,19 @@ export class ProjectTab implements ChatPanelOwner {
 
   /**
    * The Expo app's view at `at`, as it's written in the project; as an area of the screen if
-   * that can't be told. Null when it was picked already: then it's dropped.
+   * that can't be told. Null when it was picked already: then it's dropped; or when `signal`
+   * ended it.
    */
-  private async inspectDeviceView(device: DeviceSession, at: DevicePoint): Promise<Picked | null> {
+  private async inspectDeviceView(
+    device: DeviceSession,
+    at: DevicePoint,
+    signal: AbortSignal,
+  ): Promise<Picked | null> {
     const { state } = device
     if (state.status !== 'running') throw new Error('the phone isn’t running')
     const { scale } = state
-    const found = await this.resources.expoViews?.viewAt(pointFromDevice(at, scale))
+    const found = await this.resources.expoViews?.viewAt(pointFromDevice(at, scale), signal)
+    if (signal.aborted || this.resources.device !== device) return null
     if (!found || found.kind === 'none') {
       throw new NotPicked(
         found?.taken
@@ -5530,7 +5544,9 @@ export class ProjectTab implements ChatPanelOwner {
       this.syncHighlight()
     }
     this.resources.chat?.setSelecting(preview.selecting)
-    if (!preview.selecting) {
+    if (preview.selecting) this.phonePicking = new AbortController()
+    else {
+      this.phonePicking.abort()
       // Where they were outlined, the app may show something else by the next time.
       this.phonePicked.clear()
       this.syncPhonePicks()

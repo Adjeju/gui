@@ -28,9 +28,10 @@ async function load(url: string): Promise<MetroMapAnswer> {
   const sources = new Set<string>()
   for (const source of maps.flatMap((map) => map?.sources ?? [])) {
     if (typeof source !== 'string' || !source.startsWith('/') || source.length > MAX_PATH) continue
-    if (source.split('/').includes('node_modules')) continue
+    // With a query it's code Metro made: Expo Router's list of routes, say.
+    if (source.includes('?') || source.split('/').includes('node_modules')) continue
     sources.add(source)
-    if (sources.size > MAX_EXPO_SOURCES) throw new Error('Too many files')
+    if (sources.size > MAX_EXPO_SOURCES) return { sources: null }
   }
   return { sources: [...sources] }
 }

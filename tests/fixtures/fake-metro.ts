@@ -26,6 +26,12 @@ export interface FakeMetro {
   run: number
   places: Places
   symbolicated: Places
+  /** Other files its map names */
+  sources: string[]
+  /** What /symbolicate answers with */
+  symbolicates: number
+  /** The app's page, as the debugger lists it */
+  page: number
   /** What's at any point: the fibers of each root */
   found: unknown[][]
   /** Said instead of all that */
@@ -42,7 +48,7 @@ export interface FakeMetro {
 }
 
 /** Sections, one for each module, are how Expo's server has it. */
-function mapOf(places: Places) {
+function mapOf(places: Places, sources: string[]) {
   const map = new SourceMapGenerator()
   for (const [line, [source, originalLine, column]] of Object.entries(places))
     map.addMapping({
@@ -50,7 +56,9 @@ function mapOf(places: Places) {
       generated: { line: Number(line), column: 9 },
       original: { line: originalLine, column: column - 1 },
     })
-  return { version: 3, sections: [{ offset: { line: 0, column: 0 }, map: map.toJSON() }] }
+  const { sources: own, ...rest } = map.toJSON()
+  const whole = { ...rest, sources: [...own, ...sources] }
+  return { version: 3, sections: [{ offset: { line: 0, column: 0 }, map: whole }] }
 }
 
 /** A frame of a WebSocket from a server, which masks nothing. */
@@ -111,16 +119,17 @@ export async function fakeMetro(device: string, appPort?: () => number): Promise
         {
           appId: EXPO_GO,
           deviceName: device,
-          webSocketDebuggerUrl: `${origin().replace('http', 'ws')}/inspector/debug?page=1`,
+          webSocketDebuggerUrl: `${origin().replace('http', 'ws')}/inspector/debug?page=${fake.page}`,
         },
       ])
     if (pathname === '/index.map') {
       fake.maps++
-      return json(mapOf(fake.places))
+      return json(mapOf(fake.places, fake.sources))
     }
     if (pathname === '/symbolicate') {
       let body = ''
       for await (const chunk of request) body += chunk
+      response.statusCode = fake.symbolicates
       const { stack } = JSON.parse(body) as { stack: { lineNumber: number }[] }
       return json({
         stack: stack.map(({ lineNumber }) => {
@@ -158,6 +167,9 @@ export async function fakeMetro(device: string, appPort?: () => number): Promise
     run: 1,
     places: {},
     symbolicated: {},
+    sources: [],
+    symbolicates: 200,
+    page: 1,
     found: [],
     answer: null,
     connections: 0,

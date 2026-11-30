@@ -15,6 +15,8 @@ export interface Frame {
   column: number
 }
 
+const UNKNOWN: Frame = { url: '', line: 0, column: 0 }
+
 export interface Frames {
   at: Frame[]
   /** They go all the way down to React's own. */
@@ -67,14 +69,15 @@ export function readView(value: unknown): { run: number; found: Fiber[][] } | nu
   const frames = (value: unknown): Frames | null => {
     if (!value) return null
     const { at, whole } = raw(value)
-    const places = list(at, MAX_FRAMES).flatMap((place): Frame[] => {
+    const places = list(at, MAX_FRAMES).map((place): Frame => {
       const [file, line, column] = list(place, 3)
       const url = urls[file as number]
       const fits = [line, column].every(
         (n) => Number.isInteger(n) && (n as number) > 0 && (n as number) < MAX_PLACE,
       )
-      if (typeof url !== 'string' || !fits) return []
-      return [{ url, line: line as number, column: column as number }]
+      // What can't be told of is kept, so that what's after it isn't taken for it.
+      if (typeof url !== 'string' || !fits) return UNKNOWN
+      return { url, line: line as number, column: column as number }
     })
     return { at: places, whole: whole === true }
   }
