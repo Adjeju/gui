@@ -1,25 +1,40 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  link,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  truncate,
+  writeFile,
+} from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import type { DeviceDriver, PhoneApp } from '../src/main/device/driver'
 import {
   buildFor,
   ExpoGo,
   type ExpoGoTools,
   expoGoArgs,
-  expoGoHost,
   expoSdk,
   expoUrl,
+  mayFetchExpoGo,
   openExpoApp,
   safeArchive,
+  unzip,
 } from '../src/main/device/expo'
 import { RunError, run } from '../src/main/device/simulators'
 import { download } from '../src/main/download'
 import { EXPO_ENV, expoServerAt, takeExpoPort } from '../src/main/expo-server'
-import { MAX_EXPO_GO_ARCHIVE, MAX_EXPO_GO_UNPACKED } from '../src/shared/bounded'
+import { MAX_EXPO_GO_ARCHIVE, MAX_EXPO_GO_UNPACKED, MAX_EXPO_VERSIONS } from '../src/shared/bounded'
 import type { ProjectInfo } from '../src/shared/types'
 
 let home = ''
@@ -120,23 +135,53 @@ describe('opening an Expo app', () => {
     expect(await expoSdk(home, app)).toBe(58)
   })
 
-  test('Expo Go comes only from Expo’s hosts, over https', () => {
-    const may = (url: string) => expoGoHost(new URL(url))
-    expect(
-      may('https://github.com/expo/expo-go-releases/releases/download/Expo-Go-58.0.7/a.tar.gz'),
-    ).toBe(true)
-    expect(may('https://release-assets.githubusercontent.com/github-production/x?y=z')).toBe(true)
-    expect(may('https://dpq5q02fu5f55.cloudfront.net/Exponent-2.31.6.tar.gz')).toBe(true)
-    for (const url of [
-      'http://github.com/expo/expo-go-releases/a.tar.gz',
-      'https://github.com/else/expo-go-releases/a.tar.gz',
-      'https://github.com/expo/expo-go-releases/../../else/a.tar.gz',
-      'https://github.com:8443/expo/expo-go-releases/a.tar.gz',
-      'https://github.com.evil.dev/expo/expo-go-releases/a.tar.gz',
+  test('Expo Go comes only from Expo’s releases, over https', () => {
+    const may = (url: string, from: string | null = null) =>
+      mayFetchExpoGo(new URL(url), from === null ? null : new URL(from))
+    const release =
+      'https://github.com/expo/expo-go-releases/releases/download/Expo-Go-58.0.7/Expo-Go-58.0.7.tar.gz'
+    const asset = 'https://release-assets.githubusercontent.com/github-production/x?y=z'
+    const old = 'https://dpq5q02fu5f55.cloudfront.net/Exponent-2.31.6.tar.gz'
+    expect(may(release)).toBe(true)
+    expect(may(old)).toBe(true)
+    expect(may(asset, release)).toBe(true)
+    const path = 'expo/expo-go-releases/releases/download'
+    const refused = [
+      asset,
+      release.replace('https:', 'http:'),
+      'https://github.com/expo/expo-go-releases/archive/refs/heads/main.tar.gz',
+      'https://github.com/expo/expo-go-releases/a.tar.gz',
+      'https://github.com/else/expo-go-releases/releases/download/1/a.tar.gz',
+      `https://github.com/${path}/../../../../else/a.tar.gz`,
+      `https://github.com/${path}/%2e%2e/%2E./../../else/a.tar.gz`,
+      `https://github.com/${path}/..%2f..%2f..%2fa.tar.gz`,
+      `https://github.com/${path}/a%2Fb.tar.gz`,
+      `https://github.com/${path}/a%5cb.tar.gz`,
+      `https://github.com/${path}/a%5Cb.tar.gz`,
+      `https://github.com/${path}/a..b.tar.gz`,
+      `https://github.com:8443/${path}/a.tar.gz`,
+      `https://:p@github.com/${path}/a.tar.gz`,
+      `https://u@github.com/${path}/a.tar.gz`,
+      `https://u:p@github.com/${path}/a.tar.gz`,
+      `https://github.com.evil.dev/${path}/a.tar.gz`,
+      `https://github.com./${path}/a.tar.gz`,
       'https://other.cloudfront.net/Exponent-2.31.6.tar.gz',
+      'https://objects.githubusercontent.com/github-production/x',
       'file:///etc/passwd',
+    ]
+    for (const url of refused) expect([url, may(url)]).toEqual([url, false])
+    // No redirect leads anywhere else, nor anywhere from another address.
+    for (const url of [release, old, ...refused.slice(1)])
+      expect([url, may(url, release)]).toEqual([url, false])
+    for (const from of [asset, old, ...refused])
+      expect([from, may(asset, from)]).toEqual([from, false])
+    for (const url of [
+      asset.replace('https:', 'http:'),
+      asset.replace('.com/', '.com:8443/'),
+      asset.replace('//', '//:p@'),
+      asset.replace('//', '//u@'),
     ])
-      expect([url, may(url)]).toEqual([url, false])
+      expect([url, may(url, release)]).toEqual([url, false])
   })
 
   test('the build for an SDK, as Expo’s API has it', () => {
@@ -147,11 +192,18 @@ describe('opening an Expo app', () => {
       url: new URL(iosClientUrl),
       version: '58.0.7',
     })
-    expect(build({ iosClientUrl, iosClientVersion: '58.0.7' }, 59)).toBeNull()
-    expect(build({ iosClientUrl, iosClientVersion: '../../58' })).toBeNull()
-    expect(build({ iosClientUrl: 'nowhere', iosClientVersion: '58.0.7' })).toBeNull()
-    expect(build({})).toBeNull()
-    expect(buildFor(58, null)).toBeNull()
+    const none = 'Expo Go has no version for Expo SDK'
+    expect(() => build({ iosClientUrl, iosClientVersion: '58.0.7' }, 59)).toThrow(`${none} 59`)
+    expect(() => build({ iosClientUrl: null })).toThrow(`${none} 58`)
+    for (const entry of [
+      { iosClientUrl, iosClientVersion: '../../58' },
+      { iosClientUrl, iosClientVersion: 58 },
+      { iosClientUrl: 'nowhere', iosClientVersion: '58.0.7' },
+      { iosClientUrl: {}, iosClientVersion: '58.0.7' },
+    ])
+      expect(() => build(entry)).toThrow('wasn’t what Gui expected')
+    for (const answer of [null, {}, { data: [] }, 'x'])
+      expect(() => buildFor(58, answer)).toThrow('wasn’t what Gui expected')
   })
 
   test('only an archive of files and folders inside its own is unpacked', () => {
@@ -160,7 +212,6 @@ describe('opening an Expo app', () => {
     expect(
       safeArchive([bsd('drwxr-xr-x', './'), bsd('-rw-r--r--', './A b..c/Expo Go'), ''].join('\n')),
     ).toBe(true)
-    expect(safeArchive('-rw-r--r-- 501/20    10 2026-05-12 10:00 Info.plist\n')).toBe(true)
     for (const line of [
       bsd('-rw-r--r--', '../evil'),
       bsd('-rw-r--r--', './a/../../evil'),
@@ -188,10 +239,13 @@ class Expo {
   offline = false
   asked: string[] = []
   id = 'host.exp.Exponent'
-  /** What's in the archive besides the app */
-  more: string[] = []
+  /** What's downloaded in the archive's place */
+  archive: Buffer | null = null
+  /** The answer that isn't the archive, if any */
+  status = 200
+  /** What Expo's API says, if not what it has */
+  says: string | null = null
   folder = join(home, 'expo-go')
-  theirs = join(home, 'theirs')
   said: (string | undefined)[] = []
   signal = new AbortController()
 
@@ -205,7 +259,8 @@ class Expo {
     const port = await serve(async (request, response) => {
       this.asked.push(request.url ?? '')
       if (request.url === '/versions') {
-        if (this.offline) return void response.writeHead(503).end()
+        if (this.offline) return void response.destroy()
+        if (this.says !== null) return void response.end(this.says)
         const sdkVersions = Object.fromEntries(
           Object.entries(this.builds).map(([sdk, version]) => [
             `${sdk}.0.0`,
@@ -222,8 +277,9 @@ class Expo {
       await rm(app, { recursive: true, force: true })
       await this.app(app, version)
       const archive = join(home, 'served.tar.gz')
-      await run('/usr/bin/tar', ['-czPf', archive, '-C', app, '.', ...this.more])
-      const bytes = await readFile(archive)
+      await run('/usr/bin/tar', ['-czf', archive, '-C', app, '.'])
+      const bytes = this.archive ?? (await readFile(archive))
+      if (this.status !== 200) return void response.writeHead(this.status).end()
       response.setHeader('content-length', bytes.length)
       response.end(bytes)
     })
@@ -237,7 +293,6 @@ class Expo {
         return `${info[key]}\n`
       },
       folder: this.folder,
-      theirs: this.theirs,
       versions: `http://127.0.0.1:${port}/versions`,
       mayFetch: ({ port: at }) => at === String(port),
       download,
@@ -285,20 +340,6 @@ describe('Expo Go’s copies', () => {
     expect(app.version).toBe('58.0.7')
   })
 
-  test('the Expo CLI’s own is used when it’s the right one, and never written', async () => {
-    const expo = new Expo()
-    const right = join(expo.theirs, 'Expo-Go-58.0.7.tar.app')
-    await expo.app(right, '58.0.7')
-    const { app } = await new ExpoGo(await expo.open()).get(58, expo.asker)
-    expect(app.path).toBe(right)
-    expect(expo.downloads()).toEqual([])
-    // Not the version it says, or part of one.
-    await expo.app(right, '58.0.1')
-    const other = await new ExpoGo(await expo.open()).get(58, expo.asker)
-    expect(other.app.path).toStartWith(expo.folder)
-    expect(await readdir(expo.theirs)).toEqual(['Expo-Go-58.0.7.tar.app'])
-  })
-
   test('without a connection, one that’s kept will do; with none, it says so', async () => {
     const expo = new Expo()
     expo.offline = true
@@ -318,32 +359,171 @@ describe('Expo Go’s copies', () => {
     )
   })
 
-  test('what isn’t Expo Go, leaves its folder or comes from elsewhere isn’t kept', async () => {
+  test('when a newer one can’t be had, the newest that’s kept will do', async () => {
     const expo = new Expo()
-    expo.id = 'com.example.other'
-    const tools = await expo.open()
-    await expect(new ExpoGo(tools).get(58, expo.asker)).rejects.toThrow('unpack')
-    expo.id = 'host.exp.Exponent'
-    await writeFile(join(home, 'outside'), 'evil')
-    expo.more = ['../outside']
-    await expect(new ExpoGo(tools).get(58, expo.asker)).rejects.toThrow('unpack')
-    expo.more = []
-    const elsewhere = { ...tools, mayFetch: () => false }
-    await expect(new ExpoGo(elsewhere).get(58, expo.asker)).rejects.toThrow('connection')
-    expect(await expo.kept()).toEqual([])
+    for (const version of ['58.0.10', '58.0.9'])
+      await expo.app(join(expo.folder, `58-${version}.app`), version)
+    const keeps = async (change: () => void) => {
+      const one = new ExpoGo(await expo.open())
+      change()
+      expect((await one.get(58, expo.asker)).app.version).toBe('58.0.10')
+    }
+    expo.builds = { 58: '58.0.11' }
+    await keeps(() => {
+      expo.status = 404
+    })
+    expect(expo.said).toEqual(['Getting Expo Go…', 'Opening your app…'])
+    await keeps(() => {
+      expo.status = 200
+      expo.archive = Buffer.from('not an archive')
+    })
+    await keeps(() => {
+      expo.builds = { 59: '59.0.1' }
+    })
+    for (const says of ['{}', 'not JSON', '[]', ' '.repeat(MAX_EXPO_VERSIONS + 1)])
+      await keeps(() => {
+        expo.says = says
+      })
   })
 
-  test('a file larger than Expo Go can be is given up', async () => {
+  test('a download that’s no good isn’t tried again at every open', async () => {
+    const expo = new Expo()
+    await expo.app(join(expo.folder, '58-58.0.6.app'), '58.0.6')
+    expo.status = 404
+    const go = new ExpoGo(await expo.open())
+    for (let i = 0; i < 3; i++) expect((await go.get(58, expo.asker)).app.version).toBe('58.0.6')
+    expect(expo.downloads()).toHaveLength(1)
+    expect(expo.said).toHaveLength(2)
+  })
+
+  test('what’s wrong is said as it is, and nothing is kept', async () => {
     const expo = new Expo()
     const tools = await expo.open()
+    const get = (more: Partial<ExpoGoTools> = {}) =>
+      new ExpoGo({ ...tools, ...more }).get(58, expo.asker)
+    const room = 'Gui couldn’t get Expo Go: free some disk space and try again.'
+    const offline = 'Gui couldn’t get Expo Go: check your internet connection and try again.'
+    const unexpected = 'Expo’s download of Expo Go wasn’t what Gui expected. Try again later.'
+
+    const full = Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' })
+    await expect(get({ download: () => Promise.reject(full) })).rejects.toThrow(room)
+    const tarFull = new RunError(1, 'tar: Write failed: No space left on device')
+    const run: ExpoGoTools['run'] = (file, args, options) =>
+      args[0] === '-xf' ? Promise.reject(tarFull) : tools.run(file, args, options)
+    await expect(get({ run })).rejects.toThrow(room)
+
+    const gone: typeof download = (_url, file, options) =>
+      download('http://127.0.0.1:1/', file, { ...options, mayFetch: () => true })
+    await expect(get({ download: gone })).rejects.toThrow(offline)
+    const cut = await serve((_request, response) => {
+      response.setHeader('content-length', 1000)
+      response.write('some', () => response.destroy())
+    })
+    const lost: typeof download = (_url, file, options) =>
+      download(`http://127.0.0.1:${cut}/`, file, { ...options, mayFetch: () => true })
+    await expect(get({ download: lost })).rejects.toThrow(offline)
+
+    await expect(get({ mayFetch: () => false })).rejects.toThrow(unexpected)
     let cap = 0
-    tools.download = (url, file, options) => {
+    const large: typeof download = (url, file, options) => {
       cap = options.maxBytes ?? 0
       return download(url, file, { ...options, maxBytes: 20 })
     }
-    await expect(new ExpoGo(tools).get(58, expo.asker)).rejects.toThrow('connection')
+    await expect(get({ download: large })).rejects.toThrow(unexpected)
     expect(cap).toBe(MAX_EXPO_GO_ARCHIVE)
+    expo.status = 404
+    await expect(get()).rejects.toThrow(unexpected)
+    expo.status = 200
+    expo.archive = Buffer.from('not an archive')
+    await expect(get()).rejects.toThrow(unexpected)
+    expo.archive = null
+    expo.id = 'com.example.other'
+    await expect(get()).rejects.toThrow(unexpected)
+    expo.says = 'not JSON'
+    await expect(get()).rejects.toThrow(unexpected)
+    expo.says = ' '.repeat(MAX_EXPO_VERSIONS + 1)
+    await expect(get()).rejects.toThrow(unexpected)
+    const elsewhere = await serve((_request, response) => {
+      response.writeHead(302, { location: tools.versions }).end()
+    })
+    await expect(get({ versions: `http://127.0.0.1:${elsewhere}/` })).rejects.toThrow(unexpected)
     expect(await expo.kept()).toEqual([])
+  })
+
+  test('one SDK’s download holds up no other’s, and shows to all who wait for it', async () => {
+    const expo = new Expo()
+    expo.builds = { 57: '57.0.1', 58: '58.0.7' }
+    const tools = await expo.open()
+    let go58!: () => void
+    const held = new Promise<void>((resolve) => {
+      go58 = resolve
+    })
+    tools.download = async (url, ...more) => {
+      if (url.includes('58.0.7')) await held
+      return download(url, ...more)
+    }
+    const go = new ExpoGo(tools)
+    const first = go.get(58, expo.asker)
+    const heard: (string | undefined)[] = []
+    const waits = (signal: AbortSignal) => ({
+      signal,
+      busy: (doing?: string) => void heard.push(doing),
+    })
+    const early = go.get(58, waits(expo.signal.signal))
+    expect((await go.get(57, { ...waits(expo.signal.signal), busy() {} })).app.version).toBe(
+      '57.0.1',
+    )
+    expect(heard).toEqual(['Getting Expo Go…'])
+    const late = go.get(58, waits(expo.signal.signal))
+    expect(heard).toEqual(['Getting Expo Go…', 'Getting Expo Go…'])
+    go58()
+    await Promise.all([first, early, late])
+    expect(heard.slice(-2)).toEqual(['Opening your app…', 'Opening your app…'])
+    expect(expo.downloads()).toEqual(['/Expo-Go-57.0.1.tar.gz', '/Expo-Go-58.0.7.tar.gz'])
+  })
+
+  test('closed while it downloads, one that waited gets it', async () => {
+    const expo = new Expo()
+    const tools = await expo.open()
+    const real = tools.download
+    let hangs = true
+    tools.download = (url, file, options) => {
+      if (!hangs) return real(url, file, options)
+      hangs = false
+      return new Promise((_resolve, reject) => {
+        options.signal.addEventListener('abort', () => reject(new Error('Aborted')))
+      })
+    }
+    const go = new ExpoGo(tools)
+    const closed = new AbortController()
+    const first = go.get(58, { signal: closed.signal, busy() {} })
+    const second = go.get(58, expo.asker)
+    while (!expo.said.length) await new Promise((resolve) => setTimeout(resolve, 5))
+    closed.abort()
+    await expect(first).rejects.toThrow()
+    expect((await second).app.version).toBe('58.0.7')
+  })
+
+  test('an old copy that can’t be deleted stops nothing', async () => {
+    const expo = new Expo()
+    expo.builds = { 55: '55.0.1', 56: '56.0.1', 57: '57.0.1' }
+    const stuck = join(expo.folder, '.part-1')
+    await mkdir(join(stuck, 'in'), { recursive: true })
+    await chmod(stuck, 0o500)
+    const old = join(expo.folder, '55-55.0.1.app')
+    const go = new ExpoGo(await expo.open())
+    const get = async (sdk: number) => (await go.get(sdk, expo.asker)).done()
+    try {
+      await get(55)
+      await chmod(old, 0o500)
+      await get(56)
+      await get(57)
+      expect(await expo.kept()).toContain('55-55.0.1.app')
+      expect(logged).toHaveBeenCalled()
+    } finally {
+      await chmod(stuck, 0o700)
+      await chmod(old, 0o700)
+    }
   })
 
   test('the two used last are kept, and one being installed', async () => {
@@ -387,32 +567,120 @@ describe('Expo Go’s copies', () => {
     expect((await stat(join(expo.folder, '58-58.0.7.app', 'Expo Go'))).isFile()).toBe(true)
   })
 
-  test('an app is launched with it; a page of the user’s own command is opened as a page', async () => {
+  test('an app is launched with it', async () => {
     const expo = new Expo()
     const copies = new ExpoGo(await expo.open())
     const folder = join(home, 'node_modules', 'expo')
     const launched: [PhoneApp, readonly string[]][] = []
-    const opened: string[] = []
     const driver = {
       launch: async (app: PhoneApp, args: readonly string[]) => void launched.push([app, args]),
-      open: async (url: string) => void opened.push(url),
     } as unknown as DeviceDriver
     const phone = { ...expo.asker, ready: async () => driver }
     const project = { root: home, appDir: null, custom: null } as ProjectInfo
-    const open = (more: Partial<ProjectInfo> = {}, url = 'http://localhost:8081/') =>
-      openExpoApp(url, phone, { ...project, ...more }, copies)
+    const open = () => openExpoApp('http://localhost:8081/', phone, project, copies)
     await expect(open()).rejects.toThrow('which Expo version')
     await mkdir(folder, { recursive: true })
     await writeFile(join(folder, 'package.json'), '{"version":"58.1.0"}')
     await open()
     expect(launched[0]?.[0].version).toBe('58.0.7')
     expect(launched[0]?.[1]).toEqual(expoGoArgs('http://localhost:8081/'))
-    const page = await serve((_request, response) => void response.end('<h1>Hello</h1>'))
-    const custom = { command: 'x', dir: null, url: null }
-    await open({ custom }, `http://localhost:${page}/`)
-    expect(opened).toEqual([`http://localhost:${page}/`])
-    const metro = await serve((_request, response) => void response.end('packager-status:running'))
-    await open({ custom }, `http://localhost:${metro}/`)
-    expect(launched).toHaveLength(2)
+  })
+})
+
+// Built with the real tools, and unpacked by the real tar: macOS's.
+const bsdtar = await run('/usr/bin/tar', ['--version']).then(
+  (said) => said.includes('bsdtar'),
+  () => false,
+)
+describe.skipIf(!bsdtar)('a hostile archive', () => {
+  const tar = (...args: string[]) => run('/usr/bin/tar', args)
+
+  async function refused(bytes: Buffer) {
+    const expo = new Expo()
+    expo.archive = bytes
+    await expect(new ExpoGo(await expo.open()).get(58, expo.asker)).rejects.toThrow(
+      'wasn’t what Gui expected',
+    )
+    expect(await expo.kept()).toEqual([])
+  }
+
+  /** A folder with Expo Go in it, and what `make` puts beside it, as its archive. */
+  async function packed(make: (folder: string) => Promise<unknown>, ...more: string[]) {
+    const folder = join(home, 'hostile')
+    const archive = join(home, 'hostile.tar.gz')
+    await new Expo().app(folder, '58.0.7')
+    await make(folder)
+    await tar('-czPf', archive, '-C', folder, ...(more.length ? more : ['.']))
+    return readFile(archive)
+  }
+
+  const writeHole = async (path: string) => {
+    await writeFile(path, '')
+    await truncate(path, 3 * 1024 ** 3)
+  }
+
+  test('one that’s as it should be isn’t refused', async () => {
+    const expo = new Expo()
+    expo.archive = await packed(async () => {})
+    expect((await new ExpoGo(await expo.open()).get(58, expo.asker)).app.version).toBe('58.0.7')
+  })
+
+  test('a zip that says its files are empty', async () => {
+    const folder = join(home, 'zipped')
+    await new Expo().app(folder, '58.0.7')
+    await writeFile(join(folder, 'large'), Buffer.alloc(3 * 1024 * 1024))
+    const zip = join(home, 'a.zip')
+    // Through a pipe, as a stream: each size comes after its file.
+    await run('/bin/sh', [
+      '-c',
+      `cd '${folder}' && /usr/bin/zip -q - Info.plist 'Expo Go' large | cat > '${zip}'`,
+    ])
+    const bytes = gzipSync(await readFile(zip))
+    await writeFile(join(home, 'zip.gz'), bytes)
+    expect(safeArchive(await tar('--numeric-owner', '-tvf', join(home, 'zip.gz')))).toBe(true)
+    await refused(bytes)
+  })
+
+  test('a tar that’s zipped twice, which its first bytes hide', async () => {
+    const inner = gzipSync(gunzipSync(await packed(async () => {})))
+    await refused(gzipSync(inner))
+    // Its zip's own header, made to read as a tar's: the magic in it is no proof.
+    const extra = Buffer.alloc(600)
+    const header = Buffer.concat([
+      Buffer.from([0x1f, 0x8b, 8, 4]),
+      inner.subarray(4, 10),
+      Buffer.from([extra.length & 255, extra.length >> 8]),
+      extra,
+    ])
+    header.write('ustar\x0000', 257)
+    const twice = Buffer.concat([header, inner.subarray(10)])
+    await writeFile(join(home, 'twice'), twice)
+    expect(await tar('-tf', join(home, 'twice'))).toContain('Info.plist')
+    await refused(gzipSync(twice))
+  })
+
+  test('one that unpacks to more than Expo Go is', async () => {
+    const archive = join(home, 'large.gz')
+    const out = join(home, 'large.tar')
+    await writeFile(archive, gzipSync(Buffer.alloc(1024 * 1024)))
+    const { signal } = new AbortController()
+    await expect(unzip(archive, out, signal, 100_000)).rejects.toThrow('Larger than Expo Go')
+    expect((await stat(out)).size).toBeLessThan(200_000)
+    // A file with holes is as large as it says.
+    const hole = await packed((folder) => writeHole(join(folder, 'hole')))
+    expect(hole.length).toBeLessThan(10_000_000)
+    await refused(hole)
+  }, 30_000)
+
+  test('a path that leaves its folder, or is whole', async () => {
+    await writeFile(join(home, 'outside'), 'evil')
+    await refused(await packed(async () => {}, '.', '../outside'))
+    await refused(await packed(async () => {}, '.', join(home, 'outside')))
+  })
+
+  test('a symlink, or a hard link', async () => {
+    await refused(await packed((folder) => symlink('/etc', join(folder, 'link'))))
+    await rm(join(home, 'hostile'), { recursive: true })
+    await refused(await packed((folder) => link(join(folder, 'Expo Go'), join(folder, 'again'))))
   })
 })

@@ -179,7 +179,8 @@ export const MAX_DEVICE_FRAMES_IN_FLIGHT = 4
  */
 export const MAX_DEVICE_TEXT = 1000
 
-/** Expo Go (main/device/expo.ts): its archive, what that unpacks to, and how many are kept. */
+/** Expo Go (main/device/expo.ts): what Expo says there is, an archive, what that unpacks to, and how many are kept. */
+export const MAX_EXPO_VERSIONS = 4 * 1024 * 1024
 export const MAX_EXPO_GO_ARCHIVE = 512 * 1024 * 1024
 export const MAX_EXPO_GO_UNPACKED = 2 * 1024 * 1024 * 1024
 export const MAX_EXPO_GO_KEPT = 2
