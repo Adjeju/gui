@@ -12,9 +12,11 @@ export interface Release {
 export const releases: Release[] = [
   {
     version: '0.1.0-alpha.33',
-    date: '2026-11-28',
+    date: '2026-11-30',
     changes: [
       'On a Mac with Xcode, the size menu has iPhone. Gui starts an iPhone simulator with no window of its own and shows your app in its Safari, in place of the web page. Click to tap, drag to swipe, and type with your keyboard. Your agent can switch the preview to the iPhone, see it and use it too, and in design mode you drag over part of the screen to send that area to the chat. It needs macOS 14 or later.',
+      'Drag the collapsed chat bubble to move it to another side or corner without opening the chat.',
+      'Auto mode in the message box now shows as a plain Auto or Ask pill instead of a shield icon, and the top bar leaves open room beside the address field to drag the window.',
       'Clearing preview data in Settings also erases what the iPhone’s Safari keeps.',
       'Usage data says when a phone preview starts and, when one can’t, why, as one name from a fixed list. The Privacy page lists every reason.',
       'When an update’s download fails, Gui tries again after a minute, then after 5 and 15, instead of waiting four hours. It also checks for updates when your computer wakes.',
