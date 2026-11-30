@@ -404,6 +404,8 @@ export function startFramework(project: ProjectInfo, choosing: boolean): Framewo
   if (choosing) return 'unknown'
   if (!project.devScript) return 'none'
   for (const words of commands(project.devScript)) {
+    // Not one of FRAMEWORK_BINS: those also say a workspace package is a web app.
+    if (expoCommand(words)) return 'expo'
     for (const word of words) {
       const framework = FRAMEWORK_BINS.get(binName(word))
       if (framework) return framework

@@ -456,6 +456,9 @@ describe('the framework usage data names', () => {
     expect(startFramework(project('nuxi dev'), false)).toBe('nuxt')
     expect(startFramework(project('ng serve'), false)).toBe('angular')
     expect(startFramework(project('webpack-dev-server --mode development'), false)).toBe('webpack')
+    expect(startFramework(project('expo start'), false)).toBe('expo')
+    expect(startFramework(project('npx expo start --localhost'), false)).toBe('expo')
+    expect(startFramework(project('APP_VARIANT=dev expo start --clear'), false)).toBe('expo')
     expect(
       startFramework(project('bun run build:css && ./node_modules/.bin/next dev'), false),
     ).toBe('next')
@@ -464,6 +467,7 @@ describe('the framework usage data names', () => {
   test('other for a command it does not know, none with nothing to start, unknown while choosing', () => {
     expect(startFramework(project('python manage.py runserver'), false)).toBe('other')
     expect(startFramework(project('node server.js'), false)).toBe('other')
+    expect(startFramework(project('expo export'), false)).toBe('other')
     expect(startFramework(project(null), false)).toBe('none')
     expect(startFramework(project(null), true)).toBe('unknown')
   })

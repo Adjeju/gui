@@ -87,6 +87,7 @@ export const FRAMEWORKS = [
   'parcel',
   'webpack',
   'vinxi',
+  'expo',
 ] as const
 export type Framework = (typeof FRAMEWORKS)[number] | 'other' | 'none' | 'unknown'
 

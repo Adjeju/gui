@@ -460,6 +460,7 @@ const FRAMEWORKS = [
   'parcel',
   'webpack',
   'vinxi',
+  'expo',
   'other',
   'none',
   'unknown',
