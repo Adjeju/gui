@@ -211,7 +211,7 @@ function AreaPick({
       aria-label="Design mode"
       tabIndex={-1}
       data-device-pick=""
-      className="absolute cursor-crosshair touch-none overflow-hidden outline-none"
+      className="absolute cursor-crosshair touch-none outline-none"
       style={{
         left: bounds.x,
         top: bounds.y,
@@ -252,7 +252,7 @@ function AreaPick({
         else gui.stopSelecting()
       }}
     >
-      {area && <DraggedArea area={area} scale={scale} room={bounds} />}
+      {area && <DraggedArea area={area} scale={scale} room={bounds} radius={radius} />}
       <PickHint shown={hint} inset={radius}>
         <DragHint />
       </PickHint>

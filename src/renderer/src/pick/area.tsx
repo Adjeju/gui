@@ -25,15 +25,38 @@ const LABEL_ROOM = 180
 export const isArea = ({ width, height }: Rect) => width >= MIN_AREA && height >= MIN_AREA
 
 /** The area, with its size at `scale`. */
-export function DraggedArea({ area, scale, room }: { area: Rect; scale: number; room: Room }) {
+export function DraggedArea({
+  area,
+  scale,
+  room,
+  radius,
+}: {
+  area: Rect
+  scale: number
+  room: Room
+  /** Clips the dimmed scrim to a phone's rounded screen while leaving the size label unclipped. */
+  radius?: number
+}) {
+  const box = (
+    <div
+      data-dragged-area=""
+      className="pointer-events-none absolute rounded-sm border border-accent bg-accent-soft"
+      // What's outside the area dims, the way a screenshot tool shows what it takes.
+      style={{ ...place(area), boxShadow: '0 0 0 100vmax var(--scrim)' }}
+    />
+  )
   return (
     <>
-      <div
-        data-dragged-area=""
-        className="pointer-events-none absolute rounded-sm border border-accent bg-accent-soft"
-        // What's outside the area dims, the way a screenshot tool shows what it takes.
-        style={{ ...place(area), boxShadow: '0 0 0 100vmax var(--scrim)' }}
-      />
+      {radius ? (
+        <div
+          className="pointer-events-none absolute inset-0 overflow-hidden"
+          style={{ borderRadius: radius }}
+        >
+          {box}
+        </div>
+      ) : (
+        box
+      )}
       <AreaLabel rect={area} room={room} below>
         <span className="tabular-nums">
           {Math.round(area.width / scale)} × {Math.round(area.height / scale)}

@@ -610,6 +610,21 @@ test('an area dragged in design mode goes to the chat, and the phone gets none o
   await chrome.mouse.down()
   await chrome.mouse.move(box.x + 160, box.y + 200)
   await expect(chrome.locator('[data-dragged-area]')).toBeVisible()
+  // The dimmed scrim clips to the phone's rounded corners, while the size label stays unclipped.
+  expect(
+    await chrome.locator('[data-dragged-area]').evaluate((el) => {
+      const clip = el.parentElement
+      if (!clip) return null
+      const style = getComputedStyle(clip)
+      return { overflow: style.overflow, radius: parseFloat(style.borderTopLeftRadius) }
+    }),
+  ).toMatchObject({ overflow: 'hidden' })
+  expect(
+    await chrome.locator('[data-device-pick] [data-label]').evaluate((el) => {
+      const parent = el.parentElement
+      return parent ? getComputedStyle(parent).overflow : null
+    }),
+  ).toBe('visible')
   await session.shot('phone-area')
   await chrome.keyboard.press('Escape')
   await expect(chrome.locator('[data-dragged-area]')).toHaveCount(0)
