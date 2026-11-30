@@ -18,12 +18,10 @@ import { ask, installToolAgent } from './helpers/tool-agent'
 
 // A real Expo project on a real simulator, in an Expo Go really downloaded from Expo: only on
 // request. GUI_E2E_EXPO is a folder with a blank project, its dependencies installed
-// (create-expo-app -t expo-template-blank); the test works on a copy. Nothing shows.
+// (create-expo-app -t expo-template-blank); the test works on a copy. The starter's test makes
+// its own project, and installs it from npm. Nothing shows.
 const PROJECT = process.env.GUI_E2E_EXPO ?? ''
-test.skip(
-  process.env.GUI_E2E_REAL_IPHONE !== '1' || !PROJECT,
-  'GUI_E2E_REAL_IPHONE=1 boots a simulator, and GUI_E2E_EXPO is an Expo project to show on it',
-)
+test.skip(process.env.GUI_E2E_REAL_IPHONE !== '1', 'GUI_E2E_REAL_IPHONE=1 boots a simulator')
 test.setTimeout(10 * 60_000)
 
 const SLOW = { timeout: 4 * 60_000 }
@@ -91,10 +89,11 @@ export default function App() {
 }
 `
 
+const PREFIX = process.env.GUI_E2E_IPHONES ?? 'Gui Dev iPhone'
 const booted = () =>
   execFileSync('/usr/bin/xcrun', ['simctl', 'list', 'devices', 'booted'], { encoding: 'utf8' })
     .split('\n')
-    .filter((line) => line.includes('Gui Dev iPhone'))
+    .filter((line) => line.includes(PREFIX))
 
 const device = async (session: GuiSession) => (await session.state()).preview.device
 
@@ -122,6 +121,7 @@ async function onPhone(session: GuiSession, began: number) {
 test('an Expo project runs on the iPhone, hot reloads and is reloaded', async ({
   launch,
 }, testInfo) => {
+  test.skip(!PROJECT, 'GUI_E2E_EXPO is an Expo project to show on the iPhone')
   const { version } = JSON.parse(
     readFileSync(join(PROJECT, 'node_modules', 'expo', 'package.json'), 'utf8'),
   ) as { version: string }
@@ -293,4 +293,55 @@ test('an Expo project runs on the iPhone, hot reloads and is reloaded', async ({
   console.log(`[e2e] opened: ${JSON.stringify(log.split('\n').filter(Boolean))}`)
   expect(log).not.toMatch(/^open /m)
   expect(log).not.toMatch(/activate|launch/)
+})
+
+test('a new Mobile app project runs on the iPhone, in light and dark', async ({
+  launch,
+}, testInfo) => {
+  const scratch = testInfo.outputPath('scratch')
+  mkdirSync(scratch, { recursive: true })
+  const session = await launch({
+    fixture: 'vite',
+    open: 'recent',
+    env: { __UNSAFE_EXPO_HOME_DIRECTORY: join(scratch, 'expo'), DOTSLASH_CACHE: scratch },
+  })
+  const { app, chrome, fixture } = session
+  await app.evaluate(({ dialog }, parent) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [parent] })
+  }, fixture.base)
+  await chrome.getByRole('button', { name: 'New project…' }).click()
+  await chrome.getByText('Mobile app', { exact: true }).click()
+  await chrome.getByLabel('Project name').fill('Pocket Notes')
+  await session.shot('new-mobile-app')
+  const began = Date.now()
+  await chrome.getByRole('button', { name: 'Create…' }).click()
+  await onPhone(session, began)
+  const root = join(fixture.base, 'Pocket Notes')
+  expect(readdirSync(root)).toContain('node_modules')
+
+  await installToolAgent(session)
+  const picture = async (name: string) => {
+    const save = testInfo.outputPath(name)
+    const [result] = await ask(session, [{ name: 'preview_screenshot', save }])
+    expect(result?.isError ?? false).toBe(false)
+    console.log(`[e2e] ${save}`)
+    return readFileSync(save)
+  }
+  // The one thing that changes: the button's count, under a finger two thirds down.
+  const screen = chrome.locator('[data-device-screen]')
+  const box = await screen.boundingBox()
+  if (!box) throw new Error('No phone on screen')
+  await new Promise((resolve) => setTimeout(resolve, 30_000))
+  const light = await picture('light.png')
+  await chrome.mouse.click(box.x + box.width * 0.2, box.y + box.height * 0.69, { delay: 60 })
+  await new Promise((resolve) => setTimeout(resolve, 1500))
+  expect((await picture('tapped.png')).equals(light)).toBe(false)
+
+  const udid = /\(([0-9A-F-]{36})\)/.exec(booted()[0] ?? '')?.[1] ?? ''
+  const appearance = (value: string) =>
+    execFileSync('/usr/bin/xcrun', ['simctl', 'ui', udid, 'appearance', value])
+  appearance('dark')
+  await new Promise((resolve) => setTimeout(resolve, 3000))
+  await picture('dark.png')
+  appearance('light')
 })
