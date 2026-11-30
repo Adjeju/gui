@@ -4,10 +4,10 @@ import type { StartForm } from '../../../shared/ipc'
 import { IS_MAC, YOUR_COMPUTER } from '../../../shared/platform'
 import {
   frameLabel,
-  PROJECT_TEMPLATES,
   type ProjectInfo,
   type ProjectSetup,
   type ProjectTemplate,
+  projectTemplates,
   type SetupConsent,
   type ViewportFrame,
   type WindowState,
@@ -970,11 +970,11 @@ const TEMPLATE_HINTS: Record<ProjectTemplate, string> = {
   website:
     'Starts as a simple landing page, ready to make your own. You choose where to save it next.',
   dashboard: 'Starts as an app dashboard with sample data. You choose where to save it next.',
+  mobile:
+    'Starts as an Expo app with one screen, shown on an iPhone. You choose where to save it next.',
   blank:
     'An empty folder: ask your agent to build your app from scratch. You choose where to save it next.',
 }
-
-const TEMPLATE_SEGMENTS = PROJECT_TEMPLATES.map(({ id, name }) => ({ value: id, label: name }))
 
 /**
  * ⇧⌘N, ⇧⌘O and the menus' New Project… and Clone…: main shows a start screen and
@@ -994,7 +994,7 @@ gui.onCommand((command) => {
  * the user's GitHub repositories above it, or offers to connect GitHub); main asks where to
  * put the folder, then opens it like any project.
  */
-function OpenActions({ connect }: { connect: boolean }) {
+function OpenActions({ connect, devices }: { connect: boolean; devices: DeviceKind[] }) {
   const [form, setForm] = useState<StartForm | null>(null)
   const github = useGitHub(form === 'cloneRepo')
   const [template, setTemplate] = useState<ProjectTemplate>('website')
@@ -1119,7 +1119,7 @@ function OpenActions({ connect }: { connect: boolean }) {
             Start from
           </p>
           <SegmentedControl
-            segments={TEMPLATE_SEGMENTS}
+            segments={projectTemplates(devices).map(({ id, name }) => ({ value: id, label: name }))}
             value={template}
             onChange={setTemplate}
             aria-labelledby="start-template-label"
@@ -1265,7 +1265,7 @@ function StartScreen({ state }: { state: WindowState }) {
             onOtherAgents={() => setOtherAgents(true)}
           />
         )}
-        <OpenActions connect={connect} />
+        <OpenActions connect={connect} devices={state.preview.devices} />
       </div>
 
       {chats.length > 0 && (

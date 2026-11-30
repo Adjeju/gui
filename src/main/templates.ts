@@ -3,9 +3,9 @@ import { dirname, join } from 'node:path'
 import type { ProjectTemplate } from '../shared/types'
 
 /**
- * The files a new project starts with: a small Vite, React and Tailwind app that runs as
- * soon as its packages are installed, so the preview shows something to point at and the
- * agent has a known setup to build on. Blank has none: the agent picks the stack.
+ * The files a new project starts with: a small Vite, React and Tailwind app (or an Expo one)
+ * that runs as soon as its packages are installed, so the preview shows something to point at
+ * and the agent has a known setup to build on. Blank has none: the agent picks the stack.
  */
 type Files = Record<string, string>
 
@@ -302,8 +302,151 @@ export default function App() {
 }
 `
 
+/** Expo's blank template, with the versions its SDK says belong together. */
+const MOBILE_PACKAGE_JSON = `${JSON.stringify(
+  {
+    private: true,
+    version: '1.0.0',
+    main: 'index.js',
+    scripts: { start: 'expo start' },
+    // Expo's and React Native's own, as the other starters' is Vite's.
+    engines: { node: '^22.13.0 || ^24.3.0 || >=26.0.0' },
+    dependencies: {
+      expo: '~58.1.0',
+      'expo-status-bar': '~58.0.5',
+      react: '19.3.0',
+      'react-native': '0.88.1',
+      'react-native-safe-area-context': '~5.11.1',
+    },
+  },
+  null,
+  2,
+)}\n`
+
+const mobileAppJson = (name: string) =>
+  `${JSON.stringify(
+    {
+      expo: {
+        name,
+        // Letters, digits and dashes only, and never none.
+        slug:
+          name
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-|-$/g, '') || 'app',
+        version: '1.0.0',
+        orientation: 'portrait',
+        userInterfaceStyle: 'automatic',
+      },
+    },
+    null,
+    2,
+  )}\n`
+
+const MOBILE_INDEX = `import { registerRootComponent } from 'expo'
+import App from './App'
+
+registerRootComponent(App)
+`
+
+const MOBILE_GITIGNORE = `node_modules
+.expo
+dist
+/ios
+/android
+.DS_Store
+`
+
+/** The Website starter's colours, weights and rules, at a phone's sizes. */
+const mobileApp = (name: string) => `import { StatusBar } from 'expo-status-bar'
+import { useState } from 'react'
+import { Pressable, ScrollView, StyleSheet, Text, useColorScheme, View } from 'react-native'
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
+
+const name = ${JSON.stringify(name)}
+
+const notes = [
+  'What this is, in a few words.',
+  'Who it is for.',
+  'How to start.',
+]
+
+const light = { background: '#fafafa', foreground: '#111', muted: '#6b6b6b', rule: '#e1e1e1' }
+const dark = { background: '#161616', foreground: '#f2f2f2', muted: '#b3b3b3', rule: '#323232' }
+
+export default function App() {
+  const colors = useColorScheme() === 'dark' ? dark : light
+  const [count, setCount] = useState(0)
+  const text = [styles.text, { color: colors.foreground }]
+  const muted = [styles.text, { color: colors.muted }]
+  const rule = { borderColor: colors.rule }
+
+  return (
+    <SafeAreaProvider>
+      <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}>
+        <StatusBar style="auto" />
+        <ScrollView contentContainerStyle={styles.content}>
+          <Text style={[text, styles.name]}>{name}</Text>
+
+          <Text accessibilityRole="header" style={[text, styles.title]}>
+            A short line that says what this is.
+          </Text>
+          <Text style={[muted, styles.lead]}>
+            This screen is a placeholder. Select any part of it in Gui and say what it should be.
+          </Text>
+
+          <View style={[styles.notes, rule]}>
+            {notes.map((note) => (
+              <View key={note} style={[styles.note, rule]}>
+                <Text style={text}>{note}</Text>
+              </View>
+            ))}
+          </View>
+
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setCount(count + 1)}
+            style={({ pressed }) => [styles.button, rule, pressed && styles.pressed]}
+          >
+            <Text style={text}>{count === 0 ? 'Tap to count' : \`Count: \${count}\`}</Text>
+          </Pressable>
+        </ScrollView>
+      </SafeAreaView>
+    </SafeAreaProvider>
+  )
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1 },
+  content: { paddingHorizontal: 24, paddingVertical: 48 },
+  text: { fontSize: 18, lineHeight: 26, fontWeight: '300' },
+  name: { fontWeight: '400' },
+  title: { marginTop: 48, fontSize: 34, lineHeight: 38, letterSpacing: -0.8, fontWeight: '200' },
+  lead: { marginTop: 16 },
+  notes: { marginTop: 64, borderBottomWidth: StyleSheet.hairlineWidth },
+  note: { paddingVertical: 12, borderTopWidth: StyleSheet.hairlineWidth },
+  button: {
+    alignSelf: 'flex-start',
+    marginTop: 32,
+    paddingHorizontal: 20,
+    paddingVertical: 11,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 8,
+  },
+  pressed: { opacity: 0.5 },
+})
+`
+
 function templateFiles(template: ProjectTemplate, name: string): Files {
   if (template === 'blank') return {}
+  if (template === 'mobile')
+    return {
+      '.gitignore': MOBILE_GITIGNORE,
+      'package.json': MOBILE_PACKAGE_JSON,
+      'app.json': mobileAppJson(name),
+      'index.js': MOBILE_INDEX,
+      'App.js': mobileApp(name),
+    }
   return {
     '.gitignore': GITIGNORE,
     'package.json': PACKAGE_JSON,

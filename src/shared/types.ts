@@ -137,15 +137,21 @@ export function needsSetup(health: AgentHealth | null) {
 
 /**
  * What a new project starts from: an empty folder, or a small app that already runs (Vite,
- * React and Tailwind) so the preview shows something to point at right away.
+ * React and Tailwind, or Expo) so the preview shows something to point at right away.
  */
-export type ProjectTemplate = 'blank' | 'website' | 'dashboard'
+export type ProjectTemplate = 'blank' | 'website' | 'dashboard' | 'mobile'
 
 export const PROJECT_TEMPLATES: readonly { id: ProjectTemplate; name: string }[] = [
   { id: 'website', name: 'Website' },
   { id: 'dashboard', name: 'Dashboard' },
+  { id: 'mobile', name: 'Mobile app' },
   { id: 'blank', name: 'Blank' },
 ]
+
+/** The ones to offer on a machine that can show these phones: a mobile app needs an iPhone. */
+export function projectTemplates(devices: readonly DeviceKind[]) {
+  return PROJECT_TEMPLATES.filter(({ id }) => id !== 'mobile' || devices.includes('iphone'))
+}
 
 export function isProjectTemplate(value: unknown): value is ProjectTemplate {
   return PROJECT_TEMPLATES.some((template) => template.id === value)
