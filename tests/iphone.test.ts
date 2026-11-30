@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
-import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { annexB, readAvcC } from '../src/main/device/h264'
@@ -315,7 +315,7 @@ describe('Gui’s simulators', () => {
 
   test('erasing says why it can’t, unless no phone can be there', async () => {
     const erase = (machine = MAC) =>
-      eraseIPhones({ run: xcode.run, simulators: simulators() }, machine)
+      eraseIPhones({ run: xcode.run, simulators: simulators() }, machine, home)
     const erased = () => xcode.ran.splice(0).filter((each) => / (erase|delete) /.test(each))
     await xcode.add(PREFIX)
     await erase({ ...MAC, platform: 'linux' })
@@ -326,7 +326,14 @@ describe('Gui’s simulators', () => {
     await erase()
     expect(erased()).toEqual([])
 
+    // Xcode isn't ready: said only to someone who has a phone of Gui's on this Mac.
     xcode.installed = true
+    await erase()
+    await mkdir(join(home, 'ABCD'))
+    await writeFile(join(home, 'ABCD', 'device.plist'), `<string>${PREFIX} Mine</string>`)
+    await erase()
+    expect(erased()).toEqual([])
+    await writeFile(join(home, 'ABCD', 'device.plist'), `<key>name</key><string>${PREFIX}</string>`)
     await expect(erase()).rejects.toThrow('xcode-select')
     xcode.folder = '/Applications/Xcode.app/Contents/Developer'
     xcode.fail = { '-license': new RunError(69, '') }

@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { execFile } from '../process'
 import { DeviceError } from './driver'
@@ -175,6 +176,19 @@ export class Simulators {
     private readonly releaseMs = RELEASE_MS,
   ) {
     this.named = new RegExp(`^${prefix}(?: (\\d+))?$`)
+  }
+
+  /**
+   * Whether one of Gui's simulators is on this Mac, read from CoreSimulator's own folder: an
+   * Xcode that isn't ready can't be asked.
+   */
+  async onDisk(folder = join(homedir(), 'Library/Developer/CoreSimulator/Devices')) {
+    const devices = await readdir(folder).catch(() => [])
+    for (const device of devices) {
+      const about = await readFile(join(folder, device, 'device.plist'), 'latin1').catch(() => '')
+      if (new RegExp(`>${this.prefix}(?: \\d+)?<`).test(about)) return true
+    }
+    return false
   }
 
   async list(signal?: AbortSignal): Promise<Listing> {

@@ -72,12 +72,17 @@ function realTools(): IPhoneTools {
 export async function eraseIPhones(
   { run, simulators }: Pick<IPhoneTools, 'run' | 'simulators'> = realTools(),
   machine?: Machine,
+  folder?: string,
 ) {
   const { signal } = new AbortController()
   const problem = await iPhoneProblem(run, simulators, async () => true, signal, machine)
   if (problem && neverHadIPhones(problem)) return
   // With no iOS to run, what's left of one that had it can still go.
-  if (problem && problem.reason !== 'no_runtime') throw new Error(problem.message)
+  if (problem && problem.reason !== 'no_runtime') {
+    // An Xcode that isn't ready is nothing to someone who never had a phone here.
+    if (!(await simulators.onDisk(folder))) return
+    throw new Error(problem.message)
+  }
   await simulators.erase()
 }
 
