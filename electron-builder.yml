@@ -48,11 +48,11 @@ files:
   # serve-sim, for the iPhone preview: only its native code and the framework that links are
   # used (src/main/device/iphone-process.ts, which finds them by middleware.cjs). The rest is its
   # own app and sources, code for the simulator that notarization may reject, and what only
-  # they depend on.
+  # they depend on. `ws` stays: it's small, and another package may come to need it.
   - "!**/node_modules/@expo/serve-sim/{Sources,src}"
   - "!**/node_modules/@expo/serve-sim/dist/{capability-loader,capture,simax,simcam,simnet,simpb}"
   - "!**/node_modules/@expo/serve-sim/dist/{middleware,serve-sim,state}.js"
-  - "!**/node_modules/{inspect-webkit,multitars,sonner,ws}/**"
+  - "!**/node_modules/{inspect-webkit,multitars,sonner}/**"
 
 # The `gui` command (bin/gui), linked into /usr/local/bin by Gui → Install 'gui' Command.
 extraResources:
