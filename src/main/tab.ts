@@ -351,7 +351,7 @@ const boardProject = (root: string, name: string): ProjectInfo => ({
   appDir: null,
   custom: null,
   productionScript: null,
-  expo: false,
+  expo: null,
 })
 
 /**
@@ -2638,7 +2638,7 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** The app is an Expo one, and on a phone. */
   private get inExpoGo() {
-    return this.showsPhone && this.state.project?.expo === true
+    return this.showsPhone && !!this.state.project?.expo
   }
 
   /** The app is in sight, or (in Expo Go) the phone it would be on says why not. */
@@ -3953,8 +3953,7 @@ export class ProjectTab implements ChatPanelOwner {
         this.countStartFailure('command_missing')
         return devServer.fail(missing)
       }
-      const expo = project.expo ? (project.custom ? 'own' : 'gui') : null
-      await devServer.start(project.devCommand, project.custom?.url ?? null, expo)
+      await devServer.start(project.devCommand, project.custom?.url ?? null, project.expo)
     } finally {
       if (this.settingUp === devServer) this.settingUp = null
     }

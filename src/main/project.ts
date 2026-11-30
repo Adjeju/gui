@@ -63,8 +63,7 @@ const FRAMEWORK_BINS = new Map<string, Exclude<Framework, 'other' | 'none' | 'un
   ['docusaurus', 'docusaurus'],
   ['vinxi', 'vinxi'],
 ])
-/** Commands of an Expo app's own scripts, and the entry the app's templates give it */
-const EXPO_BINS = new Set(['expo', 'react-native'])
+/** The entry an Expo app's templates give it */
 const EXPO_ENTRY = /(?:^|\/)expo(?:-router\/entry|\/AppEntry)/
 /** Build tools whose watch mode is a library's `dev` script, not a server. */
 const BUILD_TOOLS = new Set([
@@ -214,27 +213,127 @@ export function chooseDevScript(pkg: PackageJson | null): ScriptChoice {
   return { script: null, production }
 }
 
+/** What a command that runs Expo's server says. */
+interface ExpoCommand {
+  /** `expo start`, rather than one that builds an app first (`expo run:ios`) */
+  start: boolean
+  /** It only starts the server, opening nothing, and takes more arguments at its end. */
+  plain: boolean
+  /** It opens the web page (`--web`). */
+  web: boolean
+  /** It says what the server listens for: `--lan`, say. */
+  host: boolean
+  port: number | null
+}
+
+const hasFlag = (words: string[], names: RegExp, letters: RegExp) =>
+  words.some((word) => names.test(word) || letters.test(word))
+
+function expoCommand(words: string[]): ExpoCommand | null {
+  const [bin = '', sub = '', ...more] = unwrapped(words)
+  const name = binName(bin)
+  if (name !== 'expo' && !name.startsWith('expo@')) return null
+  if (/^run:(?:ios|android)$/.test(sub))
+    return { start: false, plain: false, web: false, host: false, port: null }
+  // `expo` by itself starts the server too.
+  if (sub !== 'start' && sub !== '' && !sub.startsWith('-')) return null
+  const args = sub === 'start' ? more : [sub, ...more].filter(Boolean)
+  const opens = hasFlag(args, /^--(?:ios|android|web)(?:=|$)/, /^-[a-z]*[aiw]/)
+  const port = /(?:^| )(?:--port[ =]|-p )([1-9]\d{0,4})(?: |$)/.exec(args.join(' '))
+  return {
+    start: true,
+    // Only words a shell leaves as they are: one could become a flag, or end the command.
+    plain: !opens && args.every((word) => word !== '--' && /^[\w@%+=:,./-]+$/.test(word)),
+    web: hasFlag(args, /^--web(?:=|$)/, /^-[a-z]*w/),
+    host: hasFlag(args, /^--(?:localhost|lan|tunnel|offline|host)(?:=|$)/, /^-[a-z]*m/),
+    port: port && Number(port[1]) < 65_536 ? Number(port[1]) : null,
+  }
+}
+
+/** A script's commands: null for each that doesn't run Expo's server. */
+function expoCommands(script: string): (ExpoCommand | null)[] {
+  // What's in quotes is one word, or part of one.
+  const whole = script.replace(/"[^"]*"|'[^']*'/g, (quoted) => quoted.replace(/[\s&|;]+/g, '_'))
+  return commands(whole).map(expoCommand)
+}
+
+/** Whether a start command set in Gui starts an Expo server, and not for its web page. */
+export const startsExpo = (command: string) =>
+  expoCommands(command).some((each) => each?.start && !each.web)
+
+/** Enough for `cross-env A=1 npx dotenv -- npx expo start`; a crafted script can't go on for long. */
+const MAX_WRAPPERS = 10
+
+/** `npx dotenv -- expo start` → `expo start`: the command that what's before it runs. */
+function unwrapped(words: string[]): string[] {
+  let found = words
+  for (let i = 0; i < MAX_WRAPPERS; i++) {
+    const inner = wrappedBy(found)
+    if (!inner) break
+    found = inner
+  }
+  return found
+}
+
+/** What a command runs that only runs another; null for one that doesn't. */
+function wrappedBy([bin = '', ...rest]: string[]): string[] | null {
+  const name = binName(bin)
+  const from = (at: number) => (at < 0 ? null : rest.slice(at))
+  if (name === 'env' || name === 'cross-env')
+    return from(rest.findIndex((word) => !/^\w+=/.test(word)))
+  if (name === 'dotenv' || name === 'dotenvx' || name === 'doppler')
+    return from(rest.indexOf('--') + 1 || -1)
+  if (name === 'npx' || name === 'bunx' || name === 'pnpx' || name === 'node')
+    return from(rest.findIndex((word) => !word.startsWith('-')))
+  if (PACKAGE_MANAGERS.has(name))
+    return from(rest.findIndex((word) => !/^(?:-.*|exec|x|dlx|run)$/.test(word)))
+  return null
+}
+
 /**
- * An Expo app: `expo` is a dependency, and something of the package's runs it (a library that
- * only uses it doesn't), and its `dev` isn't a web framework's or a whole monorepo's.
+ * An Expo app: `expo` is a dependency, and the script that would start the package runs it.
+ * With no such script, the package's entry says.
  */
 export function isExpoApp(pkg: PackageJson | null): boolean {
   if (!pkg || !dependencyNames(pkg.dependencies).includes('expo')) return false
   const { script } = chooseDevScript(pkg)
-  if (script && isWorkspaceRunner(script.body)) return false
-  const dev = DEV_SCRIPTS.some((name) => name === script?.name) ? script : null
-  if (dev && commands(dev.body).some((words) => words.some((word) => FRAMEWORK_BINS.has(word))))
-    return false
-  const runs = (body: unknown) =>
-    typeof body === 'string' &&
-    commands(body).some((words) => words.some((word) => EXPO_BINS.has(word)))
-  return Object.values(pkg.scripts ?? {}).some(runs) || EXPO_ENTRY.test(String(pkg.main ?? ''))
+  if (!script) return EXPO_ENTRY.test(String(pkg.main ?? ''))
+  return !isWorkspaceRunner(script.body) && expoCommands(script.body).some(Boolean)
 }
 
-/** The script that starts a package; whatever an Expo app's own does, Gui runs `expo start`. */
-function startScript(pkg: PackageJson | null): ScriptChoice & { expo: boolean } {
-  if (!isExpoApp(pkg)) return { ...chooseDevScript(pkg), expo: false }
-  return { script: { name: 'start', body: 'expo start' }, production: null, expo: true }
+/** How a package manager passes arguments on to a script. */
+const SCRIPT_ARGS: Record<PackageManager, string> = { npm: ' --', bun: '', pnpm: '', yarn: '' }
+
+/**
+ * An Expo app's start: its own script, told what Gui needs of the server, or Gui's own command
+ * when that script does more than start the server.
+ */
+function expoStart(
+  script: DevScript | null,
+  packageManager: PackageManager,
+): Pick<ProjectInfo, 'devCommand' | 'devScript' | 'expo'> {
+  const found = script ? expoCommands(script.body) : []
+  const last = found.at(-1)
+  // What's put after the script has to reach that last command.
+  if (
+    !script ||
+    !last?.plain ||
+    !found.every((each) => each?.plain !== false) ||
+    /[;&|]$/.test(script.body.trimEnd())
+  ) {
+    const command = `${RUN_BIN[packageManager]} expo start --localhost`
+    return { devCommand: command, devScript: command, expo: { port: null, portArg: ' --port' } }
+  }
+  const command = `${packageManager} run ${script.name}`
+  const args = SCRIPT_ARGS[packageManager]
+  return {
+    devCommand: last.host ? command : `${command}${args} --localhost`,
+    devScript: script.body,
+    expo: {
+      port: last.port,
+      portArg: last.port ? null : `${last.host ? args : ''} --port`,
+    },
+  }
 }
 
 /**
@@ -276,6 +375,9 @@ export function dependencyNames(value: unknown): string[] {
   return value && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : []
 }
 
+/** `./node_modules/.bin/next` → `next` */
+const binName = (word: string) => word.slice(word.lastIndexOf('/') + 1)
+
 /** A script's commands, split into words with quotes and leading `VAR=value`s dropped. */
 function commands(script: string): string[][] {
   return script
@@ -303,8 +405,7 @@ export function startFramework(project: ProjectInfo, choosing: boolean): Framewo
   if (!project.devScript) return 'none'
   for (const words of commands(project.devScript)) {
     for (const word of words) {
-      // `./node_modules/.bin/next` is `next`.
-      const framework = FRAMEWORK_BINS.get(word.slice(word.lastIndexOf('/') + 1))
+      const framework = FRAMEWORK_BINS.get(binName(word))
       if (framework) return framework
     }
   }
@@ -482,7 +583,6 @@ async function matchSegments(root: string, base: string, segments: string[]): Pr
  * rebuilds it on change (`tsup --watch`).
  */
 function appScore(pkg: PackageJson, script: DevScript): number {
-  if (isExpoApp(pkg)) return 2
   const words = commands(script.body).flat()
   const watches = words.some((word) => word === '--watch' || word === '-w' || word === 'watch')
   const builds = words.some((word) => word === 'build' || BUILD_TOOLS.has(word))
@@ -496,31 +596,39 @@ function appScore(pkg: PackageJson, script: DevScript): number {
 }
 
 interface Workspace extends WorkspaceApp {
-  script: DevScript
+  script: DevScript | null
   /** Its package.json name, for `turbo --filter` */
   packageName: string | null
   expo: boolean
+  /** An Expo app beside what there is to run without it: offered, but no reason to ask. */
+  beside: boolean
 }
 
 /** The repo root's own app, when it's offered next to workspace apps. */
 export const ROOT_APP_DIR = '.'
 
-/** Workspace packages with a dev script, keeping only the most app-like ones. */
+/** Workspace packages with a dev script, keeping only the most app-like ones and Expo apps. */
 async function findApps(root: string, pkg: PackageJson | null): Promise<Workspace[]> {
   const dirs = await expandPatterns(root, await workspacePatterns(root, pkg))
   const found = await Promise.all(
     dirs.map(async (dir) => {
       const child = await readPackageJson(join(root, dir))
-      const { script, expo } = startScript(child)
-      if (!child || !script) return null
+      const { script } = chooseDevScript(child)
+      const expo = isExpoApp(child)
+      if (!child || (!script && !expo)) return null
       const packageName = typeof child.name === 'string' && child.name ? child.name : null
-      const app: Workspace = { dir, name: packageName || basename(dir), script, packageName, expo }
-      return { app, score: appScore(child, script) }
+      const name = packageName || basename(dir)
+      return { dir, name, script, packageName, expo, score: script ? appScore(child, script) : -1 }
     }),
   )
   const scored = found.filter((entry) => entry !== null)
   const best = Math.max(...scored.map((entry) => entry.score))
-  return scored.filter((entry) => entry.score === best).map((entry) => entry.app)
+  // A library's watcher is nothing to run where there's an Expo app.
+  const apps = best > 0 || !scored.some((entry) => entry.expo)
+  return scored.flatMap(({ score, ...app }) => {
+    if (!app.expo && (!apps || score < best)) return []
+    return [{ ...app, beside: score < (apps ? best : 0) }]
+  })
 }
 
 export interface DetectedProject {
@@ -547,46 +655,46 @@ export async function detectProject(
   const pkg = await readPackageJson(root)
   const packageManager = await detectPackageManager(root, pkg)
   const base = { root, name: pkg?.name || basename(root), packageManager }
-  const rootChoice = startScript(pkg)
+  const rootChoice = chooseDevScript(pkg)
   const run = (
     script: DevScript | null,
     appDir: string | null,
     expo = false,
     command: string | null = null,
-  ): ProjectInfo => {
-    const own = expo ? `${RUN_BIN[packageManager]} expo start --localhost` : command
-    return {
-      ...base,
-      devCommand: own ?? (script ? `${packageManager} run ${script.name}` : null),
-      devScript: expo ? own : (script?.body ?? null),
-      appDir,
-      custom: null,
-      productionScript: script ? null : rootChoice.production,
-      expo,
-    }
-  }
+  ): ProjectInfo => ({
+    ...base,
+    devCommand: command ?? (script ? `${packageManager} run ${script.name}` : null),
+    devScript: script?.body ?? null,
+    appDir,
+    custom: null,
+    productionScript: script || expo ? null : rootChoice.production,
+    expo: null,
+    ...(expo && expoStart(script, packageManager)),
+  })
 
   const rootScript = rootChoice.script
+  const rootExpo = isExpoApp(pkg)
   const rootApp: Workspace | null =
-    rootScript && !isWorkspaceRunner(rootScript.body)
+    rootExpo || (rootScript && !isWorkspaceRunner(rootScript.body))
       ? {
           dir: ROOT_APP_DIR,
           name: base.name,
           script: rootScript,
           packageName: null,
-          expo: rootChoice.expo,
+          expo: rootExpo,
+          beside: !rootScript,
         }
       : null
   const candidates = [...(rootApp ? [rootApp] : []), ...(await findApps(root, pkg))]
   // Nothing to choose between: the root's script, runner or not.
   if (candidates.length <= 1 && (rootApp || candidates.length === 0)) {
-    return { project: run(rootScript, null, rootChoice.expo), apps: [], choosing: false }
+    return { project: run(rootScript, null, rootExpo), apps: [], choosing: false }
   }
 
   const apps = candidates.map(({ dir, name }) => ({ dir, name }))
-  const chosen =
-    candidates.find((app) => app.dir === preferredApp) ??
-    (candidates.length === 1 ? candidates[0] : undefined)
+  const own = candidates.filter((app) => !app.beside)
+  const [first, second] = own.length ? own : candidates
+  const chosen = candidates.find((app) => app.dir === preferredApp) ?? (second ? undefined : first)
   if (!chosen) return { project: run(null, null), apps, choosing: true }
   if (chosen.dir === ROOT_APP_DIR)
     return { project: run(chosen.script, null, chosen.expo), apps, choosing: false }
@@ -620,7 +728,8 @@ async function turboCommand(
   packageManager: PackageManager,
   app: Workspace,
 ): Promise<string | null> {
-  if (!pkg?.packageManager || !app.packageName || !FILTER_NAME.test(app.packageName)) return null
+  if (!pkg?.packageManager || !app.packageName || !app.script || !FILTER_NAME.test(app.packageName))
+    return null
   const deps = [...dependencyNames(pkg.dependencies), ...dependencyNames(pkg.devDependencies)]
   if (!deps.includes('turbo')) return null
   const tasks = await turboTasks(root)

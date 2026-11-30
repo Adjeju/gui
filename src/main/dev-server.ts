@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import type { IPty } from 'node-pty'
 import type { OutputChunk } from '../shared/ipc'
-import type { DevServerState } from '../shared/types'
+import type { DevServerState, ExpoStart } from '../shared/types'
 import {
   type AddressCandidate,
   findInterval,
@@ -156,19 +156,20 @@ export class DevServer extends EventEmitter<DevServerEvents> {
 
   /**
    * `url` is where the app will answer, for a server that doesn't print its address. `expo` is
-   * an Expo app's server: `gui` when Gui chose the command, which then gets a free port too.
+   * an Expo app's server.
    */
-  async start(command: string, url: string | null = null, expo: 'gui' | 'own' | null = null) {
+  async start(command: string, url: string | null = null, expo: ExpoStart | null = null) {
     // A restart or app switch can still be waiting on the old server when its tab closes.
     if (this.proc || this.disposed) return
     this.fixedUrl = url
     const run = ++this.run
     const env = await getShellEnv()
-    const taken = expo === 'gui' ? await takeExpoPort().catch(() => null) : null
+    const taken = expo?.portArg ? await takeExpoPort().catch(() => null) : null
     if (run !== this.run) return taken?.release()
-    if (taken) {
-      command = `${command} --port ${taken.port}`
-      url = `http://localhost:${taken.port}/`
+    const expoPort = taken?.port ?? expo?.port ?? null
+    if (taken) command = `${command}${expo?.portArg} ${taken.port}`
+    if (expoPort) {
+      url = `http://localhost:${expoPort}/`
       this.fixedUrl = url
     }
 
@@ -211,7 +212,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       return
     }
     if (taken) proc.onExit(() => taken.release())
-    if (taken && url) void this.waitForExpo(url, taken.port, run)
+    if (expoPort && url) void this.waitForExpo(url, expoPort, run)
     else if (url) {
       this.update({ url })
       void this.waitUntilReachable(url, run)
@@ -550,14 +551,15 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     }, 100)
   }
 
-  /** For an Expo server Gui gave its port: running once it says so, and for this project. */
+  /** For an Expo server whose port is known: running once it says so, and for this project. */
   private async waitForExpo(url: string, port: number, run: number) {
     const started = Date.now()
     const live = () => run === this.run && this.state.status === 'starting'
     while (live()) {
-      // The port was free: a server there that names the project some other way is ours too.
-      const root = Date.now() - started > OWNERSHIP_GRACE_MS ? undefined : this.cwd
-      if (await expoServerAt(port, root)) {
+      // One of ours there that names the project some other way is this project's too.
+      const late = Date.now() - started > OWNERSHIP_GRACE_MS
+      const ours = late && (await this.ownListenerUrl(new URL(url), port)) !== null
+      if (await expoServerAt(port, ours ? undefined : this.cwd)) {
         if (live()) this.update({ status: 'running', url })
         return
       }

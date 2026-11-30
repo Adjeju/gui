@@ -169,8 +169,15 @@ export interface ProjectInfo {
    * production build (`next start`), to say why nothing starts. Null otherwise.
    */
   productionScript: string | null
-  /** An Expo app: Gui runs its server itself, and a phone shows the app in Expo Go */
-  expo: boolean
+  /** An Expo app, which a phone shows in Expo Go: how its server is started. Null for any other. */
+  expo: ExpoStart | null
+}
+
+export interface ExpoStart {
+  /** The port its own script names */
+  port: number | null
+  /** What goes between the command and a free port Gui gives it; null when Gui gives it none */
+  portArg: string | null
 }
 
 /**

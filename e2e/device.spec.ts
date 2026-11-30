@@ -728,6 +728,14 @@ test('the agent can switch the preview between web and iPhone with preview_devic
   })
 })
 
+async function freePort() {
+  const probe = createServer()
+  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve))
+  const { port } = probe.address() as AddressInfo
+  await new Promise((resolve) => probe.close(resolve))
+  return port
+}
+
 /** Expo's API, with an Expo Go for SDK 58 that stops half way until `finish`. */
 async function fakeExpoGo(folder: string) {
   const bundle = join(folder, 'bundle')
@@ -750,7 +758,7 @@ async function fakeExpoGo(folder: string) {
   const api = { up: true, asked, finish, versions: '', close: () => {} }
   const server = createServer(async ({ url = '' }, response) => {
     asked.push(url)
-    if (!api.up) return void response.writeHead(503).end()
+    if (!api.up) return void response.destroy()
     if (url === '/versions') {
       const { origin } = new URL(api.versions)
       const iosClientUrl = `${origin}/Expo-Go-58.0.7.tar.gz`
@@ -851,6 +859,50 @@ test.describe('an Expo project', () => {
       .poll(async () => (await session.state()).preview, { timeout: 60_000 })
       .toMatchObject({ target: 'web', visible: true })
     expect(api.asked).toEqual(['/versions', '/Expo-Go-58.0.7.tar.gz'])
+    api.close()
+  })
+
+  test('starts with its own script, steps and environment', async ({ launch }, testInfo) => {
+    const api = await fakeExpoGo(testInfo.outputPath('expo-go'))
+    api.finish()
+    const env = { GUI_E2E_DEVICE: '1', GUI_E2E_EXPO_VERSIONS: api.versions }
+    const session = await launch({ fixture: 'vite', open: 'recent', env })
+    const { chrome, fixture } = session
+    const script = 'APP_VARIANT=development expo start --clear'
+    writeFakeExpo(fixture, script)
+    await chrome.evaluate((path) => window.gui.openRecent(path), fixture.root)
+    await expect(phoneScreen(chrome)).toBeVisible({ timeout: 60_000 })
+    const { project, devServer } = await session.state()
+    const { port } = new URL(devServer.url ?? '')
+    expect(project).toMatchObject({
+      devCommand: 'npm run start -- --localhost',
+      devScript: script,
+    })
+    expect(devServer.command).toBe(`npm run start -- --localhost --port ${port}`)
+    expect(await (await fetch(`http://127.0.0.1:${port}/started`)).json()).toMatchObject({
+      args: ['start', '--clear', '--localhost', '--port', port],
+      env: { APP_VARIANT: 'development', BROWSER: 'none', EXPO_UNSTABLE_HEADLESS: '1' },
+    })
+    expect(existsSync(join(fixture.root, 'pre-ran'))).toBe(true)
+    api.close()
+  })
+
+  test('starts where its own script says', async ({ launch }, testInfo) => {
+    const api = await fakeExpoGo(testInfo.outputPath('expo-go'))
+    api.finish()
+    const env = { GUI_E2E_DEVICE: '1', GUI_E2E_EXPO_VERSIONS: api.versions }
+    const session = await launch({ fixture: 'vite', open: 'recent', env })
+    const { app, chrome, fixture } = session
+    const port = await freePort()
+    writeFakeExpo(fixture, `expo start --lan --port ${port}`)
+    await chrome.evaluate((path) => window.gui.openRecent(path), fixture.root)
+    await expect(phoneScreen(chrome)).toBeVisible({ timeout: 60_000 })
+    const { devServer } = await session.state()
+    expect(devServer.command).toBe('npm run start')
+    expect(new URL(devServer.url ?? '').port).toBe(String(port))
+    expect((await app.evaluate(phone))?.launched).toMatchObject([
+      { args: expect.arrayContaining([`exp://127.0.0.1:${port}`]) },
+    ])
     api.close()
   })
 
