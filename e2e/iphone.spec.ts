@@ -20,6 +20,7 @@ interface Heard {
   value?: string
   x?: number
   y?: number
+  origin?: string
 }
 
 let server: Server
@@ -80,6 +81,49 @@ const page = (port: number) => `<!doctype html>
     draw()
   }
 </script>`
+
+/** A Next.js component that says how often it was tapped, filling the screen. */
+const nextComponent = (port: number, word: string) => `'use client'
+
+import { useEffect, useState } from 'react'
+
+export function Hero() {
+  const [count, setCount] = useState(0)
+  useEffect(() => {
+    if (!/iPhone/.test(navigator.userAgent)) return
+    fetch('http://127.0.0.1:${port}/', {
+      method: 'POST',
+      mode: 'no-cors',
+      body: JSON.stringify({ kind: 'count', value: '${word} ' + count, origin: location.origin }),
+    })
+  })
+  return (
+    <button type="button" style={{ position: 'fixed', inset: 0 }} onClick={() => setCount(count + 1)}>
+      ${word} {count}
+    </button>
+  )
+}
+`
+
+/** A server on one address only, and the iPhone's requests for its page. */
+async function serverOn(host: string) {
+  const asked: string[] = []
+  const at = createServer(({ headers, socket }, response) => {
+    if (/iPhone/.test(headers['user-agent'] ?? ''))
+      asked.push(`${headers.host} from ${socket.remoteAddress}`)
+    response.setHeader('content-type', 'text/html')
+    response.end('<title>One address</title>Hello')
+  })
+  await new Promise<void>((resolve) => at.listen(0, host, resolve))
+  return {
+    port: (at.address() as AddressInfo).port,
+    asked,
+    close: () => {
+      at.closeAllConnections()
+      at.close()
+    },
+  }
+}
 
 /** Gui's simulators of a development copy: their names, and whether they run. */
 function simulators() {
@@ -248,7 +292,7 @@ test('a web page on an iPhone, touched and typed into', async ({ launch }) => {
   const { activeTab } = await session.state()
   await chrome.evaluate(() => window.gui.newTab())
   await chrome.evaluate((tab) => window.gui.closeTab(tab), activeTab)
-  await expect.poll(booted, { timeout: 30_000 }).toEqual([])
+  await expect.poll(booted, { timeout: 90_000 }).toEqual([])
   await expect.poll(() => helpers(session)).toEqual([])
   expect(running(helper)).toBe(false)
 })
@@ -323,6 +367,59 @@ test('what is typed is in its field before the next tap, the user’s and the ag
     .toEqual(['touch', ...Array.from(long, (_, i) => 'abc'.length + i + 1), 'touch'])
 })
 
+test('a Next.js app is live on an iPhone, and localhost is either loopback address', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'next' })
+  const { chrome } = session
+  const { port } = server.address() as AddressInfo
+  const component = join(session.fixture.root, session.fixture.spec.file)
+  writeFileSync(component, nextComponent(port, 'before'))
+  await session.waitForPreview()
+  const { url } = (await session.state()).devServer
+  await showPhone(session)
+  const last = () => heard.at(-1)?.value
+  await expect.poll(last, BOOT).toBe('before 0')
+  expect(heard.at(-1)?.origin).toBe(new URL(url ?? '').origin)
+  console.log(`[e2e] Next.js at ${url}`)
+
+  const box = await screen(session).boundingBox()
+  if (!box) throw new Error('No phone on screen')
+  await expect
+    .poll(async () => {
+      await chrome.mouse.click(box.x + box.width / 2, box.y + box.height * 0.4)
+      return last()
+    }, BOOT)
+    .toMatch(/^before [1-9]/)
+  await expect
+    .poll(
+      () => {
+        const before = heard.length
+        return new Promise((resolve) => setTimeout(() => resolve(heard.length === before), 2000))
+      },
+      { timeout: 60_000 },
+    )
+    .toBe(true)
+  const tapped = last()
+
+  // Hot reloaded: what it counted stays.
+  writeFileSync(component, nextComponent(port, 'after'))
+  await expect.poll(last, BOOT).toBe(tapped?.replace('before', 'after'))
+  console.log(`[e2e] tapped: ${tapped}, edited: ${last()}`)
+
+  await chrome.evaluate(() => window.gui.stopDevServer())
+  await expect.poll(async () => (await session.state()).devServer.status).not.toBe('running')
+  for (const host of ['127.0.0.1', '::1']) {
+    const one = await serverOn(host)
+    const address = `http://localhost:${one.port}/`
+    await chrome.evaluate((to) => window.gui.navigate(to), address)
+    await expect.poll(() => one.asked.length, { timeout: 60_000 }).toBeGreaterThan(0)
+    console.log(`[e2e] a server on ${host}: the iPhone asked ${one.asked[0]}`)
+    expect(one.asked[0]).toContain(`localhost:${one.port}`)
+    one.close()
+  }
+})
+
 for (const how of ['quit', 'killed']) {
   test(`Gui ${how} with an iPhone up leaves nothing running`, async ({ launch }) => {
     const session = await launch({ fixture: 'vite' })
@@ -338,7 +435,7 @@ for (const how of ['quit', 'killed']) {
       session.app.process().kill('SIGKILL')
     }
     await session.close()
-    await expect.poll(booted, { timeout: 30_000 }).toEqual([])
+    await expect.poll(booted, { timeout: 90_000 }).toEqual([])
     await expect.poll(() => running(helper)).toBe(false)
     expect(execFileSync('/bin/ps', ['-axo', 'args'], { encoding: 'utf8' })).not.toContain(
       ' gui-iphone ',

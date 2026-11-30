@@ -59,10 +59,7 @@ test('a phone in place of the web preview', async ({ launch }) => {
   await expect.poll(async () => (await state()).preview.device.status).toBe('running')
   expect(await shown()).toBe(false)
   const { url } = (await state()).devServer
-  await expect
-    .poll(async () => (await app.evaluate(phone))?.opened)
-    .toEqual([expect.stringMatching(/^http:\/\/(127\.0\.0\.1|\[::1\]):/)])
-  expect(url).not.toBeNull()
+  await expect.poll(async () => (await app.evaluate(phone))?.opened).toEqual([url])
 
   // More than main sends unanswered, so the answers are heard.
   expect(await chrome.evaluate(frames, 8)).toEqual({ width: 390, height: 844, bytes: true })
@@ -386,6 +383,33 @@ test('without its server, the server’s card has the canvas; the phone is back 
   await chrome.getByRole('button', { name: 'Start dev server' }).click()
   await expect(phoneScreen(chrome)).toBeVisible({ timeout: 60_000 })
   await expect.poll(async () => (await app.evaluate(phone))?.opened).toHaveLength(2)
+})
+
+test('a phone isn’t started before the app is, chosen or remembered', async ({ launch }) => {
+  const env = { GUI_E2E_DEVICE: '1' }
+  const session = await launch({ fixture: 'vite', trusted: false, open: 'recent', env })
+  await session.declineConsentDialogs()
+  const { app, chrome } = session
+  const { root } = session.fixture
+  await chrome.evaluate((path) => window.gui.openRecent(path), root)
+  await session.consentCard()
+  const preview = async () => (await session.state()).preview
+  const waiting = { target: 'iphone', device: { status: 'off' }, deviceSession: null }
+  await chrome.evaluate(() => window.gui.setPreviewTarget('iphone'))
+  await expect.poll(preview).toMatchObject(waiting)
+
+  const { activeTab } = await session.state()
+  await chrome.evaluate((path) => window.gui.openRecent(path), root)
+  await expect.poll(async () => (await session.state()).activeTab).not.toBe(activeTab)
+  const { id } = await session.consentCard()
+  await expect.poll(preview).toMatchObject(waiting)
+  expect(await app.evaluate(phone)).toBeNull()
+
+  await chrome.evaluate((card) => window.gui.agreeToStart(card), id)
+  await expect.poll(() => status(session), { timeout: 60_000 }).toBe('running')
+  await expect(phoneScreen(chrome)).toBeVisible()
+  const { url } = (await session.state()).devServer
+  await expect.poll(async () => (await app.evaluate(phone))?.opened).toEqual([url])
 })
 
 test('an H.264 screen is drawn', async ({ launch }) => {
