@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
+import { waitFor } from './helpers/env'
 import type { GuiSession } from './helpers/session'
 import { expect, test } from './helpers/test'
 import { ask, installToolAgent, type ToolResult } from './helpers/tool-agent'
@@ -11,6 +12,10 @@ import { ask, installToolAgent, type ToolResult } from './helpers/tool-agent'
 // request. Nothing shows: the simulator has no window, and Gui's is hidden with GUI_E2E_HIDDEN=1.
 test.skip(process.env.GUI_E2E_REAL_IPHONE !== '1', 'GUI_E2E_REAL_IPHONE=1 boots a simulator')
 test.setTimeout(6 * 60_000)
+
+/** The simulators are called this, and the erased one `ERASED`: no one else's are. */
+const PREFIX = process.env.GUI_E2E_IPHONES ?? 'Gui Dev iPhone'
+const ERASED = `Gui Erase ${process.pid} iPhone`
 
 const BOOT = { timeout: 3 * 60_000 }
 
@@ -43,6 +48,13 @@ test.afterEach(() => {
   server.closeAllConnections()
   server.close()
 })
+test.afterAll(async () => {
+  const left = () => simulators(ERASED)
+  await expect
+    .poll(() => left().every(({ state }) => state === 'Shutdown'), { timeout: 90_000 })
+    .toBe(true)
+  for (const { udid } of left()) execFileSync('/usr/bin/xcrun', ['simctl', 'delete', udid])
+})
 
 /** A page that says what it's touched by and what is typed: the top half, then a field. */
 const page = (port: number) => `<!doctype html>
@@ -70,7 +82,8 @@ const page = (port: number) => `<!doctype html>
     field.addEventListener('focus', () => say({ kind: 'focus' }))
     field.addEventListener('input', () => say({ kind: 'typed', value: field.value }))
     field.addEventListener('keydown', (event) => say({ kind: 'key', value: event.key }))
-    say({ kind: 'load', x: innerWidth, y: innerHeight })
+    say({ kind: 'load', x: innerWidth, y: innerHeight, value: localStorage.kept ?? 'new' })
+    localStorage.kept = 'kept'
     const context = document.querySelector('canvas').getContext('2d')
     let hue = 0
     const draw = () => {
@@ -125,17 +138,17 @@ async function serverOn(host: string) {
   }
 }
 
-/** Gui's simulators of a development copy: their names, and whether they run. */
-function simulators() {
+/** Gui's simulators called `prefix`: their names, and whether they run. */
+function simulators(prefix = PREFIX) {
   const listed = execFileSync('/usr/bin/xcrun', ['simctl', 'list', '-j', 'devices'], {
     encoding: 'utf8',
   })
   const { devices } = JSON.parse(listed) as {
-    devices: Record<string, { name: string; state: string; udid: string }[]>
+    devices: Record<string, { name: string; state: string; udid: string; dataPath: string }[]>
   }
   return Object.values(devices)
     .flat()
-    .filter(({ name }) => name.startsWith('Gui Dev iPhone'))
+    .filter(({ name }) => name.startsWith(prefix))
 }
 const booted = () => simulators().filter(({ state }) => state !== 'Shutdown')
 
@@ -461,10 +474,10 @@ test('two tabs have a phone each; one shut down elsewhere fails, and can be trie
   await chrome.evaluate((root) => window.gui.openRecent(root), project?.root ?? '')
   await expect.poll(async () => (await session.state()).activeTab).not.toBe(activeTab)
   await expect.poll(async () => (await device(session)).status, BOOT).toBe('running')
-  expect(booted().map(({ name }) => name)).toEqual(['Gui Dev iPhone', 'Gui Dev iPhone 2'])
+  expect(booted().map(({ name }) => name)).toEqual([PREFIX, `${PREFIX} 2`])
   expect(await helpers(session)).toHaveLength(2)
   await chrome.evaluate((tab) => window.gui.closeTab(tab), activeTab)
-  await expect.poll(() => booted().map(({ name }) => name)).toEqual(['Gui Dev iPhone 2'])
+  await expect.poll(() => booted().map(({ name }) => name)).toEqual([`${PREFIX} 2`])
 
   // Nothing moving on its screen isn't a screen that stopped.
   await chrome.getByRole('button', { name: 'Home', exact: true }).click()
@@ -487,5 +500,86 @@ test('two tabs have a phone each; one shut down elsewhere fails, and can be trie
   await chrome.getByRole('button', { name: 'Try again' }).click()
   await expect.poll(async () => (await device(session)).status, BOOT).toBe('running')
   // The first is free again.
-  expect(booted().map(({ name }) => name)).toEqual(['Gui Dev iPhone'])
+  expect(booted().map(({ name }) => name)).toEqual([PREFIX])
+})
+
+test('erased as Settings does, the next iPhone has forgotten the page, and types what it’s told', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', env: { GUI_E2E_IPHONES: ERASED } })
+  const { chrome } = session
+  const { port } = server.address() as AddressInfo
+  await session.waitForPreview()
+  writeFileSync(join(session.fixture.root, 'index.html'), page(port))
+  const loads = () =>
+    heard
+      .filter(({ kind }) => kind === 'load')
+      .map(({ value }) => value)
+      .slice(0, 1)
+  const off = async () => {
+    await chrome.evaluate(() => window.gui.setPreviewTarget('web'))
+    await expect
+      .poll(() => simulators(ERASED).map(({ state }) => state), { timeout: 90_000 })
+      .toEqual(['Shutdown'])
+  }
+  await showPhone(session)
+  await expect.poll(loads, BOOT).toEqual(['new'])
+  await off()
+  heard = []
+  await showPhone(session)
+  await expect.poll(loads, BOOT).toEqual(['kept'])
+  await off()
+
+  const [phone] = simulators(ERASED)
+  if (!phone) throw new Error('No simulator')
+  const opened = join(phone.dataPath, 'gui-opened')
+  expect(existsSync(opened)).toBe(true)
+  await session.acceptConsentDialogs()
+  await chrome.evaluate(() => window.gui.openSettings('storage'))
+  const settings = await waitFor(
+    () =>
+      session.app
+        .context()
+        .pages()
+        .find((each) => each.url().endsWith('/settings.html')),
+    'the Settings window',
+  )
+  await settings.waitForFunction(() => 'gui' in window)
+  expect(await settings.evaluate(() => window.gui.clearStorage('previewData'))).toBe(true)
+  expect(existsSync(opened)).toBe(false)
+  await settings.close()
+
+  heard = []
+  await showPhone(session)
+  expect(simulators(ERASED).map(({ udid }) => udid)).toEqual([phone.udid])
+  await expect.poll(loads, BOOT).toEqual(['new'])
+  const state = await device(session)
+  if (state.status !== 'running') throw new Error('Not running')
+  const { width, height } = state.screen
+  const id = (await session.state()).preview.deviceSession ?? ''
+  const at = { x: width / 2, y: height * 0.6 }
+  await expect
+    .poll(
+      async () => {
+        await chrome.evaluate(
+          async ({ id, at }) => {
+            const touch = { kind: 'touch', pointer: 0, at } as const
+            window.gui.deviceInput(id, { ...touch, phase: 'down' } as never)
+            await new Promise((resolve) => setTimeout(resolve, 60))
+            window.gui.deviceInput(id, { ...touch, phase: 'up' } as never)
+          },
+          { id, at },
+        )
+        return heard.some(({ kind }) => kind === 'focus')
+      },
+      { ...BOOT, intervals: [3000] },
+    )
+    .toBe(true)
+  const text = `teh "Gui" it's  1--2`
+  await chrome.evaluate(({ id, text }) => window.gui.deviceInput(id, { kind: 'text', text }), {
+    id,
+    text,
+  })
+  const typed = () => heard.filter(({ kind }) => kind === 'typed').at(-1)?.value
+  await expect.poll(typed, { timeout: 60_000 }).toBe(text)
 })

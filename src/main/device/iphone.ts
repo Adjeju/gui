@@ -50,8 +50,11 @@ let real: IPhoneTools | null = null
 function realTools(): IPhoneTools {
   real ??= {
     run,
-    // Tests and development copies never touch the installed app's.
-    simulators: new Simulators(app.isPackaged ? 'Gui iPhone' : 'Gui Dev iPhone', run),
+    // Tests and development copies never touch the installed app's, nor one test's the others'.
+    simulators: new Simulators(
+      app.isPackaged ? 'Gui iPhone' : (process.env.GUI_E2E_IPHONES ?? 'Gui Dev iPhone'),
+      run,
+    ),
     keep: keepBooted,
     helper: startHelper,
     rootPid: async (udid) => {
@@ -59,10 +62,10 @@ function realTools(): IPhoneTools {
       return Number.parseInt(found, 10) || null
     },
     firstMs: FIRST_MS,
+    screenMs: SCREEN_MS,
     tickMs: 1000,
   }
   return real
-    screenMs: SCREEN_MS,
 }
 
 /** Erases Gui's iPhones, which every project's phones share; one in use keeps what it has. */
@@ -193,10 +196,10 @@ export class IPhone implements DeviceDriver {
     if (event.kind === 'touch' || event.kind === 'text') {
       this.helper?.send({ do: 'input', input: event })
     } else if (event.kind === 'key' && event.key === 'home' && this.claim) {
+      this.helper?.send({ do: 'dropKeys' })
       const args = ['simctl', 'launch', this.claim.udid, 'com.apple.springboard']
       const { signal } = this.ended
       this.home = this.tools.run(XCRUN, args, { signal, timeout: 30_000 }).then(
-      this.helper?.send({ do: 'dropKeys' })
         () => true,
         (error: unknown) => {
           console.error('[gui] iPhone didn’t go home', error)
