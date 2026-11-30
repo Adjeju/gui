@@ -71,6 +71,8 @@ const FPS = 60
 const BITRATE = 6_000_000
 /** The encoder's own key frames come every 5 to 6 seconds; a decoder in trouble waits for one. */
 const KEY_EVERY_MS = 2000
+/** Keys sent before the keyboard of a field just tapped is up may be lost. */
+const KEYBOARD_UP_MS = 1000
 const RETRY_MS = 250
 /** Enough for a phone's first boot on a slow Mac. */
 const READY_MS = 60_000
@@ -114,6 +116,7 @@ class Phone {
   /** Touches and keys are each sent in order; typing a long text doesn't hold up a tap. */
   private touching: Promise<unknown> = Promise.resolve()
   private typing: Promise<unknown> = Promise.resolve()
+  private touched = 0
 
   constructor(
     private readonly native: Native,
@@ -165,6 +168,7 @@ class Phone {
     }
     const call = this.fingers.touch(input)
     if (!call) return
+    if (call.phase === 'end') this.touched = Date.now()
     const [a, b] = call.points.map(({ x, y }) => ({ x: x / screen.width, y: y / screen.height }))
     const { width, height } = screen
     this.touching = this.touching
@@ -179,6 +183,8 @@ class Phone {
   private async type(char: string) {
     const key = keyFor(char)
     if (!key || !this.hid) return
+    const early = this.touched + KEYBOARD_UP_MS - Date.now()
+    if (early > 0) await wait(early)
     if (key.shift) await this.hid.key('down', SHIFT)
     await this.hid.key('down', key.usage)
     await this.hid.key('up', key.usage)

@@ -232,10 +232,12 @@ test('a web page on an iPhone, touched and typed into', async ({ launch }) => {
 
   await chrome.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.6)
   await expect.poll(() => heard.some(({ kind }) => kind === 'focus')).toBe(true)
-  const text = `teh "Gui" it's (A+b)  1--2`
-  await chrome.keyboard.type(text)
   const typed = () => heard.filter(({ kind }) => kind === 'typed').at(-1)?.value
-  await expect.poll(typed).toBe(text)
+  const text = `teh "Gui" it's (A+b)  1--2`
+  const typing = Date.now()
+  await chrome.keyboard.type(text)
+  await expect.poll(typed, { timeout: 30_000 }).toBe(text)
+  console.log(`[e2e] ${text.length} keys typed in ${Date.now() - typing} ms`)
   await chrome.keyboard.press('Backspace')
   await expect.poll(typed).toBe(text.slice(0, -1))
   await chrome.keyboard.press('Enter')
