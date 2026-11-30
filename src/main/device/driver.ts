@@ -29,7 +29,7 @@ export interface DeviceDriver {
    * a DeviceError when it can't. `dispose` while it's under way ends it.
    */
   start(on: DeviceEvents): Promise<void>
-  /** Opens a page in the phone's browser: an address on this machine, 127.0.0.1 or [::1]. */
+  /** Opens a page in the phone's browser: an address on this machine. */
   open(url: string): Promise<void>
   /** Never throws: input a phone can't take is dropped. */
   input(event: DeviceInput): void
