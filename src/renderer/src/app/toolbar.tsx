@@ -219,8 +219,8 @@ export function Toolbar({ state }: { state: WindowState }) {
       ref={header}
       data-agent-active={agentEdge ? '' : undefined}
       className={cn(
-        'drag flex shrink-0 items-center gap-2 border-b-hairline bg-surface transition-colors duration-(--motion-pop)',
-        agentEdge ? 'border-accent' : 'border-line',
+        'drag flex shrink-0 items-center gap-2 border-b-hairline border-line bg-surface transition-colors duration-(--motion-pop)',
+        agentEdge && 'preview-agent-bar',
       )}
       style={{ height: TOOLBAR_HEIGHT }}
     >
@@ -634,8 +634,8 @@ function BoardToolbar({
       ref={header}
       data-agent-active={agentEdge ? '' : undefined}
       className={cn(
-        'drag flex shrink-0 items-center gap-2 border-b-hairline bg-surface transition-colors duration-(--motion-pop)',
-        agentEdge ? 'border-accent' : 'border-line',
+        'drag flex shrink-0 items-center gap-2 border-b-hairline border-line bg-surface transition-colors duration-(--motion-pop)',
+        agentEdge && 'preview-agent-bar',
       )}
       style={{ height: TOOLBAR_HEIGHT }}
     >

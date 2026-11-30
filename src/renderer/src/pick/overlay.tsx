@@ -308,6 +308,12 @@ function Guide({ guide }: { guide: GuideOverlay }) {
         guide.leaving ? 'opacity-0' : 'opacity-100',
       )}
     >
+      {/* Soft diffused gradient around the preview's four inner edges while the agent acts. */}
+      <div
+        aria-hidden="true"
+        data-guide-edge=""
+        className="pointer-events-none fixed inset-0 preview-agent-edge motion-safe:animate-fade-in motion-reduce:animate-row-fade"
+      />
       {guide.rect && (
         <div
           // Its own key: one shared with the caption makes React lose the old outline on the

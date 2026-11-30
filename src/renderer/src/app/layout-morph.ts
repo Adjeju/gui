@@ -146,8 +146,8 @@ class MorphFrame {
   }
 
   private applyBorder() {
-    this.edge.className = `absolute top-0 left-0 border shadow-raised ${
-      this.style.agentActive ? 'border-accent' : 'border-line-strong'
+    this.edge.className = `absolute top-0 left-0 border ${
+      this.style.agentActive ? 'preview-agent-aura' : 'border-line-strong shadow-raised'
     }`
   }
 

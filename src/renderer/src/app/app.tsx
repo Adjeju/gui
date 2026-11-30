@@ -153,8 +153,8 @@ function FocusBar({ state }: { state: WindowState }) {
     <header
       data-agent-active={agentEdge ? '' : undefined}
       className={cn(
-        'drag relative z-chrome flex shrink-0 items-center gap-2 border-b-hairline bg-surface pr-2 transition-colors duration-(--motion-pop)',
-        agentEdge ? 'border-accent' : 'border-line',
+        'drag relative z-chrome flex shrink-0 items-center gap-2 border-b-hairline border-line bg-surface pr-2 transition-colors duration-(--motion-pop)',
+        agentEdge && 'preview-agent-bar',
         state.trafficLights ? 'pl-20' : 'pl-3',
       )}
       style={{ height: FOCUS_BAR_HEIGHT }}

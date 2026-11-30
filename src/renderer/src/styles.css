@@ -365,6 +365,54 @@
   background-image: linear-gradient(var(--hover), var(--hover));
 }
 
+/* Soft ambient presence around the preview while an agent uses it: calm diffused accent wash,
+   never pulsing. Only opacity animates when showing or clearing. */
+@utility preview-agent-aura {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent),
+    0 0 20px 4px color-mix(in srgb, var(--accent) 20%, transparent),
+    0 0 48px 12px color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+@utility preview-agent-edge {
+  background-image:
+    linear-gradient(
+      to bottom,
+      color-mix(in srgb, var(--accent) 18%, transparent),
+      color-mix(in srgb, var(--accent) 5%, transparent) 16px,
+      transparent 38px
+    ),
+    linear-gradient(
+      to top,
+      color-mix(in srgb, var(--accent) 16%, transparent),
+      color-mix(in srgb, var(--accent) 4%, transparent) 16px,
+      transparent 38px
+    ),
+    linear-gradient(
+      to right,
+      color-mix(in srgb, var(--accent) 16%, transparent),
+      color-mix(in srgb, var(--accent) 4%, transparent) 16px,
+      transparent 38px
+    ),
+    linear-gradient(
+      to left,
+      color-mix(in srgb, var(--accent) 16%, transparent),
+      color-mix(in srgb, var(--accent) 4%, transparent) 16px,
+      transparent 38px
+    );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+@utility preview-agent-bar {
+  background-image: linear-gradient(
+    to top,
+    color-mix(in srgb, var(--accent) 12%, transparent),
+    transparent 16px
+  );
+  border-bottom-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
 /* Layers (see the top of this file) */
 @utility z-sticky {
   z-index: 10;
