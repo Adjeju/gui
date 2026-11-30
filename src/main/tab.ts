@@ -2529,27 +2529,37 @@ export class ProjectTab implements ChatPanelOwner {
     const { resources } = this
     const { device } = resources
     if (target === 'web' || !this.state.preview.devices.includes(target)) {
-      void resources.closeDevice()
+      resources.closeDevice()
       if (this.state.preview.target !== 'web') this.patchPreview(WEB_TARGET)
       return
     }
     if (device?.kind === target && !device.over) return
+    resources.closeDevice()
     // The picture of a stopped app's page would cover the phone.
+    this.patchPreview({ ...WEB_TARGET, target, still: null })
+    this.sendPhoneUrl()
+  }
+
+  /** Boots the phone the preview is on: once there's an app to show, and not again if it fails. */
+  private startPhone() {
+    const { resources } = this
+    const { target } = this.state.preview
+    if (target === 'web' || resources.device || !resources.active) return
     const changed = (state: DeviceState, { id }: DeviceSession) => {
-      if (!this.disposed)
-        this.patchPreview({ target, device: state, deviceSession: id, still: null })
+      if (!this.disposed) this.patchPreview({ device: state, deviceSession: id, still: null })
     }
     showDevice(resources, target, createDriver(target), changed, track)
-    this.sendPhoneUrl()
   }
 
   /**
    * The app's address to the phone, when it changed: the agent may have opened another of its
-   * pages there meanwhile.
+   * pages there meanwhile. The phone starts with the first.
    */
   private sendPhoneUrl(devServer = this.state.devServer) {
-    const { device } = this.resources
     const url = this.phoneUrl(devServer)
+    // A page elsewhere, typed, isn't opened on a phone, which shows in its place all the same.
+    if (url || this.state.preview.visible) this.startPhone()
+    const { device } = this.resources
     if (!device || (this.phoneSent?.device === device && this.phoneSent.url === url)) return
     this.phoneSent = { device, url }
     device.setUrl(url)
