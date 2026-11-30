@@ -455,6 +455,15 @@ function phone(more: Partial<IPhoneTools> = {}) {
       state: (state) => states.push(state),
     })
   const frame = () =>
+  test('let go while it boots and it never does, it’s ended and shut down', async () => {
+    const { file, asked } = await standIn('exec sleep 60')
+    const keeper = keepBooted('phone', file, 5000, 1000)
+    keeper.release()
+    await keeper.over
+    expect(await asked()).toEqual(['begins phone', 'shutdown phone'])
+    await expect(keeper.booted).rejects.toMatchObject({ reason: 'boot_failed' })
+  }, 30_000)
+
     hear({
       is: 'frame',
       frame: {

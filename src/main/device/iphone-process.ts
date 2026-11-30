@@ -32,9 +32,16 @@ exit 0`
 
 /** A wedged CoreSimulator: Gui stops waiting. Counted once it has booted, which may take minutes. */
 const SHUTDOWN_MS = 20_000
+/** How long one let go while it boots has to boot: some never do. */
+const BOOT_MS = 5 * 60_000
 
-/** The tests give their own `xcrun` and a shorter limit. */
-export function keepBooted(udid: string, xcrun = XCRUN, limit = SHUTDOWN_MS): Keeper {
+/** The tests give their own `xcrun` and shorter limits. */
+export function keepBooted(
+  udid: string,
+  xcrun = XCRUN,
+  limit = SHUTDOWN_MS,
+  bootLimit = BOOT_MS,
+): Keeper {
   // Its own group: what ends Gui (Ctrl-C in a terminal) mustn't end it.
   const child = spawnProcess('/bin/sh', ['-c', KEEP, 'gui-iphone', udid, xcrun], {
     cwd: '/',
@@ -64,18 +71,19 @@ export function keepBooted(udid: string, xcrun = XCRUN, limit = SHUTDOWN_MS): Ke
       shutdown.once('exit', () => resolve())
     })
   })
-  const limitShutdown = () => {
+  const endWithin = (ms: number) => {
+    clearTimeout(timer)
     const { pid } = child
     if (!pid || child.exitCode !== null || child.signalCode !== null) return
     timer = setTimeout(() => {
-      console.error('[gui] simulator not shut down in time', udid)
+      console.error('[gui] simulator not let go in time', udid)
       killProcessGroup(pid, 'SIGKILL', true)
-    }, limit)
+    }, ms)
   }
   const booted = new Promise<void>((resolve, reject) => {
     child.stdout?.once('data', () => {
       up = true
-      if (released) limitShutdown()
+      if (released) endWithin(limit)
       resolve()
     })
     void over.then(() => {
@@ -92,7 +100,7 @@ export function keepBooted(udid: string, xcrun = XCRUN, limit = SHUTDOWN_MS): Ke
       if (released) return
       released = true
       child.stdin?.end()
-      if (up) limitShutdown()
+      endWithin(up ? limit : bootLimit)
     },
   }
 }
