@@ -62,6 +62,7 @@ describe('the source', () => {
     expect(sameComponent('Text', null, '')).toBe(false)
     // A library's own name for what it's imported as may differ; React Native's never does.
     expect(mayBeSame('Ionicons', 'Icon')).toBe(true)
+    expect(mayBeSame('SafeAreaView', null)).toBe(true)
     expect(mayBeSame('View', 'Text')).toBe(false)
     expect(mayBeSame('Row', 'View')).toBe(false)
   })
@@ -162,6 +163,10 @@ describe('what the app and its server say', () => {
     expect(first?.text).toStartWith('a bx')
     expect(first?.text).toHaveLength(300)
     expect(second?.frames.at).toEqual([])
+    const screen = { name: 'HomeScreen(./(tabs)/index.tsx)', owner: 'Animated(View)' }
+    expect(readView({ run: 1, found: [[screen]] })?.found[0]).toMatchObject([
+      { name: 'HomeScreen', owner: 'Animated(View)' },
+    ])
     const many = readView({ run: 1, found: Array(50).fill(Array(500).fill({})) })
     expect(many?.found).toHaveLength(8)
     expect(many?.found[0]).toHaveLength(60)

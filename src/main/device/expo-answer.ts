@@ -53,7 +53,11 @@ const list = (value: unknown, max: number): unknown[] =>
   Array.isArray(value) ? value.slice(0, max) : []
 const finite = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value)
-const name = (value: unknown) => (typeof value === 'string' && NAME.test(value) ? value : null)
+/** Expo Router puts its file after a screen's name: `HomeScreen(./index.tsx)`. */
+const name = (value: unknown) => {
+  if (typeof value !== 'string') return null
+  return [value, value.split('(')[0] ?? ''].find((each) => NAME.test(each)) ?? null
+}
 
 export function readRun(value: unknown): Run | null {
   const { run, started, bundle } = raw(value)

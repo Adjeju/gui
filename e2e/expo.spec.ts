@@ -19,9 +19,11 @@ import { ask, installToolAgent } from './helpers/tool-agent'
 
 // A real Expo project on a real simulator, in an Expo Go really downloaded from Expo: only on
 // request. GUI_E2E_EXPO is a folder with a blank project, its dependencies installed
-// (create-expo-app -t expo-template-blank); the test works on a copy. The starter's test makes
-// its own project, and installs it from npm. Nothing shows.
+// (create-expo-app -t expo-template-blank), GUI_E2E_EXPO_ROUTER one of Expo's default
+// (create-expo-app); the tests work on copies. The starter's test makes its own project, and
+// installs it from npm. Nothing shows.
 const PROJECT = process.env.GUI_E2E_EXPO ?? ''
+const ROUTER = process.env.GUI_E2E_EXPO_ROUTER ?? ''
 test.skip(process.env.GUI_E2E_REAL_IPHONE !== '1', 'GUI_E2E_REAL_IPHONE=1 boots a simulator')
 test.setTimeout(10 * 60_000)
 
@@ -119,11 +121,12 @@ async function onPhone(session: GuiSession, began: number) {
   console.log(`[e2e] ${lines.join('; ')}`)
 }
 
-/** A copy of the project, with `text` for its app, not opened yet. */
+/** A copy of the project, with `text` for its app if it's one to change, not opened yet. */
 async function withProject(
   launch: (options: LaunchOptions) => Promise<GuiSession>,
   testInfo: TestInfo,
-  text: string,
+  text: string | null,
+  project = PROJECT,
 ) {
   const scratch = testInfo.outputPath('scratch')
   const opens = join(scratch, 'opened.log')
@@ -136,9 +139,9 @@ async function withProject(
   })
   const { fixture } = session
   emptyProject(fixture)
-  execFileSync('cp', ['-cR', `${PROJECT}/.`, fixture.root])
+  execFileSync('cp', ['-cR', `${project}/.`, fixture.root])
   const source = join(fixture.root, 'App.js')
-  writeFileSync(source, text)
+  if (text !== null) writeFileSync(source, text)
   // First on the server's PATH: anything it opens is written down instead.
   for (const name of ['open', 'osascript']) {
     const file = join(fixture.root, 'node_modules', '.bin', name)
@@ -549,6 +552,129 @@ test('a click in design mode picks the view there, where it’s written', async 
   console.log(`[e2e] SDK ${version}, ${perPoint.toFixed(2)} px a point: ${times.join('; ')}`)
   // No click was the app's, and nothing opened.
   expect(heard.every(({ count }) => count === 0)).toBe(true)
+  const log = existsSync(opens) ? readFileSync(opens, 'utf8') : ''
+  expect(log).not.toMatch(/^open /m)
+})
+
+test('a click in an Expo Router app picks the view there, with no reload it doesn’t need', async ({
+  launch,
+}, testInfo) => {
+  test.skip(!ROUTER, 'GUI_E2E_EXPO_ROUTER is an Expo Router project to show on the iPhone')
+  const { session, opens } = await withProject(launch, testInfo, null, ROUTER)
+  const { chrome, fixture } = session
+  const path = (name: string) => join(fixture.root, 'src', name)
+  const read = (name: string) => readFileSync(path(name), 'utf8')
+  // It says when it starts, and nothing else of it is changed.
+  const reports = (server.address() as AddressInfo).port
+  const hello = `const run = Math.random();
+fetch('http://127.0.0.1:${reports}/', { method: 'POST', body: JSON.stringify({ run }) }).catch(() => {});
+`
+  writeFileSync(
+    path('app/_layout.tsx'),
+    read('app/_layout.tsx').replace('SplashScreen.prevent', `${hello}SplashScreen.prevent`),
+  )
+  const runs = () => new Set(heard.map(({ run }) => run)).size
+  const began = Date.now()
+  await chrome.evaluate((path) => window.gui.openRecent(path), fixture.root)
+  await onPhone(session, began)
+  await expect.poll(runs, SLOW).toBe(1)
+  console.log(`[e2e] the app’s code ran after ${Date.now() - began} ms`)
+  const state = await device(session)
+  if (state.status !== 'running') throw new Error('No phone')
+  const { screen, scale } = state
+  const box = await chrome.locator('[data-device-screen]').boundingBox()
+  if (!box) throw new Error('No phone on screen')
+  const perPoint = (box.width * scale) / screen.width
+  const meta = async () => (await session.chatSnapshot()).meta
+  const times: string[] = []
+  const pick = async (x: number, y: number) => {
+    const before = runs()
+    const from = Date.now()
+    await chrome.mouse.click(box.x + x * perPoint, box.y + y * perPoint)
+    let found = await meta()
+    await expect
+      .poll(
+        async () => {
+          found = await meta()
+          return found.selection.length > 0 || found.selectionError !== null
+        },
+        { timeout: 60_000, intervals: [10] },
+      )
+      .toBe(true)
+    const took = Date.now() - from
+    const [picked] = found.selection
+    await session.chat.evaluate(() => window.gui.clearSelection())
+    await expect.poll(async () => (await meta()).selection.length).toBe(0)
+    const reloaded = runs() !== before
+    const element = picked && picked.kind !== 'region' ? picked : null
+    const at = element && `${element.source?.file}:${element.source?.line}`
+    times.push(`${at ?? (picked ? 'area' : 'none')} ${took} ms${reloaded ? ', reloaded' : ''}`)
+    console.log(
+      `[e2e] ${x},${y}: ${element?.tag} “${element?.text}” ${times.at(-1)} ${element?.componentStack}`,
+    )
+    return { reloaded, at, tag: element?.tag, text: element?.text, stack: element?.componentStack }
+  }
+  await chrome.evaluate(() => window.gui.toggleSelect())
+  await expect(chrome.locator('[data-device-pick]')).toBeVisible()
+  const width = screen.width / scale
+  const height = screen.height / scale
+  // Straight away, whatever is there by then.
+  const first = await pick(width / 2, height * 0.55)
+  expect(first).toMatchObject({ reloaded: false, at: expect.stringMatching(/^src\//) })
+  await new Promise((resolve) => setTimeout(resolve, 3000))
+  /** Where the template has each, from the top, looked for by what's there. */
+  const places = new Map<string, number>()
+  const find = async (x: number, text: string, tag: string) => {
+    const known = places.get(`${x} ${text} ${tag}`)
+    for (let y = known ?? 60; y < height - 40; y += 12) {
+      const found = await pick(x, y)
+      expect(found.reloaded && known === undefined).toBe(false)
+      if (found.text !== text || found.tag !== tag) {
+        if (known !== undefined) throw new Error(`${text} isn’t there: ${JSON.stringify(found)}`)
+        continue
+      }
+      places.set(`${x} ${text} ${tag}`, y)
+      return found
+    }
+    throw new Error(`No ${tag} “${text}”`)
+  }
+  const lineOf = (name: string, part: string) => {
+    const text = read(name)
+    const at = text.indexOf(part)
+    expect(at).toBeGreaterThan(0)
+    return `src/${name}:${text.slice(0, at).split('\n').length}`
+  }
+  const texts = () => lineOf('components/themed-text.tsx', '<Text style')
+  const rows = () => lineOf('components/hint-row.tsx', '<View style={styles.stepRow}')
+  const screens = () => lineOf('app/index.tsx', '<SafeAreaView')
+  const title = () => find(width / 2, 'Welcome to Expo', 'Text')
+  const hint = () => find(70, 'Try editing', 'Text')
+  const row = () => find(width / 2, 'Try editing src/app/index.tsx', 'View')
+  const started = expect.arrayContaining(['HomeScreen'])
+  expect(await title()).toMatchObject({ at: texts(), stack: started })
+  expect((await title()).stack?.slice(0, 2)).toEqual(['ThemedText', 'HomeScreen'])
+  expect(await hint()).toMatchObject({ at: texts() })
+  expect((await hint()).stack?.slice(0, 2)).toEqual(['ThemedText', 'HintRow'])
+  expect(await row()).toMatchObject({ at: rows() })
+  // Between the rows and the title, in the route’s own file.
+  const above = (places.get('70 Try editing Text') ?? 0) - 60
+  expect(await pick(70, above)).toMatchObject({ tag: 'SafeAreaView', at: screens() })
+  expect(runs()).toBe(1)
+
+  // A hot edit that moves lines, in a component and in the route.
+  for (const name of ['components/hint-row.tsx', 'app/index.tsx'])
+    writeFileSync(path(name), `// One\n// two\n// three\n${read(name)}`)
+  expect(await row()).toMatchObject({ at: rows(), reloaded: false })
+  expect(await hint()).toMatchObject({ at: texts(), reloaded: false })
+  expect(await title()).toMatchObject({ at: texts(), reloaded: false, stack: started })
+  expect(await pick(70, above)).toMatchObject({ tag: 'SafeAreaView', at: screens() })
+  const { size } = new Set(heard.map(({ run }) => run))
+  // With nothing written since, nothing starts it afresh.
+  expect(await title()).toMatchObject({ at: texts(), reloaded: false })
+  expect(await pick(70, above)).toMatchObject({ at: screens(), reloaded: false })
+  expect(await pick(70, 40)).toMatchObject({ reloaded: false })
+  expect(runs()).toBe(size)
+  console.log(`[e2e] ${times.length} picks, ${size} runs: ${times.join('; ')}`)
   const log = existsSync(opens) ? readFileSync(opens, 'utf8') : ''
   expect(log).not.toMatch(/^open /m)
 })

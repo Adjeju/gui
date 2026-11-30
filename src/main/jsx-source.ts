@@ -2,9 +2,12 @@
 
 const COMMENT = /\/\*[\s\S]*?\*\/|(?<=^|[\s;{}(),])\/\/.*$/gm
 const TAG = /^<([A-Za-z_$][\w$]*(?:\.[\w$]+)*)/
-/** React Native's own: one of these never goes by another's name. */
+/**
+ * React Native's own: one of these never goes by another's name. (SafeAreaView is most often a
+ * library's, which has none.)
+ */
 const CORE = new Set(
-  'ActivityIndicator Button FlatList Image ImageBackground KeyboardAvoidingView Modal Pressable RefreshControl SafeAreaView ScrollView SectionList StatusBar Switch Text TextInput TouchableHighlight TouchableOpacity TouchableWithoutFeedback View VirtualizedList'.split(
+  'ActivityIndicator Button FlatList Image ImageBackground KeyboardAvoidingView Modal Pressable RefreshControl ScrollView SectionList StatusBar Switch Text TextInput TouchableHighlight TouchableOpacity TouchableWithoutFeedback View VirtualizedList'.split(
     ' ',
   ),
 )
