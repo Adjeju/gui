@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { DevicePoint } from '../../shared/coords'
 import {
   DEVICE_NAMES,
   type DeviceInput,
@@ -24,6 +25,8 @@ export class DeviceSession {
   private current: DeviceState = { status: 'off' }
   private ended: Promise<void> | null = null
   private pipe: FramePipe | null = null
+  /** The fingers on the screen, and where */
+  private readonly fingers = new Map<number, DevicePoint>()
   /** The app's address while its server runs, and the one last opened */
   private url: string | null = null
   private opened: string | null = null
@@ -81,7 +84,13 @@ export class DeviceSession {
   }
 
   input(event: DeviceInput) {
-    if (this.going && this.current.status === 'running') this.driver.input(event)
+    if (!this.going || this.current.status !== 'running') return
+    if (event.kind === 'touch') {
+      const { phase, pointer, at } = event
+      if (phase === 'up') this.fingers.delete(pointer)
+      else if (phase === 'down' || this.fingers.has(pointer)) this.fingers.set(pointer, at)
+    }
+    this.driver.input(event)
   }
 
   async screenshot(): Promise<Uint8Array> {
@@ -91,7 +100,10 @@ export class DeviceSession {
     return this.driver.screenshot()
   }
 
-  /** Sends the screen's frames to `port` (shared/device.ts), instead of the one before it. */
+  /**
+   * Sends the screen's frames to `port` (shared/device.ts), instead of the one before it. Once
+   * the port closes, whoever touched the screen there can't lift their fingers: they lift.
+   */
   watch(port: FramePort) {
     this.pipe?.close()
     if (!this.going) return port.close()
@@ -106,6 +118,7 @@ export class DeviceSession {
           reason: 'stream_failed',
           message: `Gui couldn’t draw the ${DEVICE_NAMES[this.kind]}’s screen. Try again.`,
         }),
+      () => this.lift(),
     )
   }
 
@@ -118,6 +131,11 @@ export class DeviceSession {
       .dispose()
       .catch((error: unknown) => console.error('[gui] device teardown failed', error))
     return this.ended
+  }
+
+  private lift() {
+    for (const [pointer, at] of this.fingers)
+      this.input({ kind: 'touch', phase: 'up', pointer, at })
   }
 
   private get going() {

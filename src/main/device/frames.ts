@@ -26,20 +26,21 @@ export class FramePipe {
   private asked = true
   private closed = false
 
-  /** `refresh` asks the phone for a whole picture; `undrawn` hears the renderer gave up. */
+  /**
+   * `refresh` asks the phone for a whole picture; `undrawn` hears the renderer gave up;
+   * `ended` is told once, when the port closes.
+   */
   constructor(
     private readonly port: FramePort,
     private readonly refresh: () => void,
     private readonly undrawn: () => void,
+    private readonly ended: () => void = () => {},
   ) {
     port.on('message', (event) => {
       if (event?.data !== DEVICE_UNDRAWN) this.drawn()
       else if (!this.closed) this.undrawn()
     })
-    port.on('close', () => {
-      this.closed = true
-      this.waiting = null
-    })
+    port.on('close', () => this.over())
     port.start()
     refresh()
   }
@@ -63,10 +64,16 @@ export class FramePipe {
   }
 
   close() {
-    if (this.closed) return
+    if (this.over()) this.port.close()
+  }
+
+  /** False when it already was. */
+  private over() {
+    if (this.closed) return false
     this.closed = true
     this.waiting = null
-    this.port.close()
+    this.ended()
+    return true
   }
 
   private post(frame: DeviceFrame) {
