@@ -78,7 +78,16 @@ export function AreaLabel({
   )
 }
 
-export function PickHint({ shown, children }: { shown: boolean; children: ReactNode }) {
+export function PickHint({
+  shown,
+  inset,
+  children,
+}: {
+  shown: boolean
+  /** Top offset in px, so the pill stays clear of a phone's rounded top corners */
+  inset?: number
+  children: ReactNode
+}) {
   return (
     <div
       aria-hidden={!shown}
@@ -90,6 +99,7 @@ export function PickHint({ shown, children }: { shown: boolean; children: ReactN
           ? 'opacity-100'
           : 'opacity-0 duration-(--motion-exit) ease-in motion-reduce:duration-(--motion-fade)',
       )}
+      style={inset ? { top: Math.max(8, inset) } : undefined}
     >
       {/* Gestures in words, keys as keycaps */}
       {children}

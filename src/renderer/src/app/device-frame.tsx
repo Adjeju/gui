@@ -11,11 +11,14 @@ export function DeviceFrame({
   name,
   detail,
   trailing,
+  radius,
 }: {
   rect: Rect
   name: string
   detail?: string
   trailing?: ReactNode
+  /** Corner radius of the screen inside this frame, in view pixels. */
+  radius?: number
 }) {
   return (
     <>
@@ -23,12 +26,14 @@ export function DeviceFrame({
           the raised shadow; its strong edge is what sets the screen apart. */}
       <div
         aria-hidden="true"
+        data-device-frame=""
         className="pointer-events-none absolute border border-line-strong shadow-raised"
         style={{
           left: rect.x - 1,
           top: rect.y - 1,
           width: rect.width + 2,
           height: rect.height + 2,
+          borderRadius: radius ? radius + 1 : undefined,
         }}
       />
       <p

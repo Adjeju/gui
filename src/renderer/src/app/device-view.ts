@@ -7,6 +7,8 @@ import {
   onScreen,
   pointsFromDevice,
   type ViewPoint,
+  viewFromViewport,
+  viewportPoint,
 } from '../../../shared/coords'
 import type { DeviceInput, RunningDevice } from '../../../shared/device'
 import { placeFrame } from '../../../shared/layout'
@@ -19,14 +21,19 @@ import type { Rect } from '../../../shared/types'
 
 type Screen = Pick<RunningDevice, 'screen' | 'scale'>
 
+/** Corner radius of a modern Face ID iPhone display, in logical iOS points. */
+export const IPHONE_CORNER_RADIUS_PT = 55
+
 /**
  * Where the screen goes in `area`: at its size in points, as a device frame (`placeFrame`).
- * `scale` is view pixels per device pixel, as the converters in shared/coords.ts take it.
+ * `scale` is view pixels per device pixel, as the converters in shared/coords.ts take it,
+ * and `radius` is the display's corner radius in view pixels.
  */
 export function placeDevice({ screen, scale }: Screen, area: Rect) {
   const points = pointsFromDevice(deviceRect(0, 0, screen.width, screen.height), scale)
   const placed = placeFrame(points, area)
-  return { bounds: placed.bounds, scale: placed.scale / scale }
+  const radius = viewFromViewport(viewportPoint(IPHONE_CORNER_RADIUS_PT, 0), placed.scale).x
+  return { bounds: placed.bounds, scale: placed.scale / scale, radius }
 }
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))

@@ -3,6 +3,7 @@ import { placePreview } from '../src/main/viewport'
 import { FramePainter } from '../src/renderer/src/app/device-frames'
 import {
   devicePixelAt,
+  IPHONE_CORNER_RADIUS_PT,
   pastedText,
   placeDevice,
   typedText,
@@ -18,17 +19,19 @@ const phone = { screen: { width: 1170, height: 2532 }, scale: 3 }
 
 describe('where the phone’s screen goes', () => {
   test('at its size in points, never larger, as the Mobile viewport’s frame', () => {
-    const { bounds, scale } = placeDevice(phone, area(2000, 2000))
+    const { bounds, scale, radius } = placeDevice(phone, area(2000, 2000))
     expect(bounds).toMatchObject({ width: 390, height: 844 })
     expect(scale).toBeCloseTo(1 / 3)
+    expect(radius).toBeCloseTo(IPHONE_CORNER_RADIUS_PT)
     expect(bounds).toEqual(placePreview('mobile', area(2000, 2000)).bounds)
   })
 
   test('smaller to fit, as a viewport’s frame would be', () => {
-    const { bounds, scale } = placeDevice(phone, area(900, 600))
+    const { bounds, scale, radius } = placeDevice(phone, area(900, 600))
     const web = placePreview('mobile', area(900, 600))
     expect(bounds).toEqual(web.bounds)
     expect(scale).toBeCloseTo((web.emulation?.scale ?? 0) / 3)
+    expect(radius).toBeCloseTo(IPHONE_CORNER_RADIUS_PT * (web.emulation?.scale ?? 0))
   })
 
   test('the pointer is at a device pixel, the nearest one outside the screen', () => {

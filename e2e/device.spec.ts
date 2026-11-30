@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
-import { WHEEL_PAUSE_MS } from '../src/renderer/src/app/device-view'
+import { IPHONE_CORNER_RADIUS_PT, WHEEL_PAUSE_MS } from '../src/renderer/src/app/device-view'
 import type { DeviceInput } from '../src/shared/device'
 import { chooseFromButtonMenu } from './helpers/menus'
 import type { GuiSession } from './helpers/session'
@@ -176,7 +176,7 @@ test('the toolbar shows the phone, drawn in the page’s place, and a viewport t
   await expect(chrome.locator('main p').first()).toContainText('Fake phone')
   await session.shot('phone')
 
-  // Within the canvas, at the screen's own shape, no larger than its points.
+  // Within the canvas, at the screen's own shape, no larger than its points, with rounded corners.
   const box = await phoneScreen(chrome).boundingBox()
   const canvas = await chrome.locator('main').boundingBox()
   if (!box || !canvas) throw new Error('No phone on screen')
@@ -184,6 +184,17 @@ test('the toolbar shows the phone, drawn in the page’s place, and a viewport t
   expect(box.width / box.height).toBeCloseTo(780 / 1688, 2)
   expect(box.y + box.height).toBeLessThanOrEqual(canvas.y + canvas.height)
   expect(Math.abs(box.x + box.width / 2 - (canvas.x + canvas.width / 2))).toBeLessThanOrEqual(1)
+  const expectedRadius = IPHONE_CORNER_RADIUS_PT * (box.width / 390)
+  const radii = await chrome.evaluate(() => {
+    const screen = document.querySelector<HTMLElement>('[data-device-screen]')
+    const frame = document.querySelector<HTMLElement>('[data-device-frame]')
+    return {
+      screen: screen ? parseFloat(getComputedStyle(screen).borderTopLeftRadius) : 0,
+      frame: frame ? parseFloat(getComputedStyle(frame).borderTopLeftRadius) : 0,
+    }
+  })
+  expect(Math.abs(radii.screen - expectedRadius)).toBeLessThanOrEqual(1)
+  expect(Math.abs(radii.frame - (radii.screen + 1))).toBeLessThanOrEqual(0.5)
 
   // The page's own tools are off; Reload opens the app on the phone again.
   for (const name of ['Rulers', 'Record preview'])
@@ -206,6 +217,15 @@ test('the toolbar shows the phone, drawn in the page’s place, and a viewport t
   await expect.poll(() => pageShown(session)).toBe(true)
   await expect(phoneScreen(chrome)).toHaveCount(0)
   await expect(viewportButton(chrome)).toHaveAccessibleName('Viewport: Mobile')
+  // Web viewport frames stay sharp.
+  await expect
+    .poll(() =>
+      chrome.evaluate(() => {
+        const frame = document.querySelector<HTMLElement>('[data-device-frame]')
+        return frame ? parseFloat(getComputedStyle(frame).borderTopLeftRadius) : null
+      }),
+    )
+    .toBe(0)
   expect((await app.evaluate(phone))?.disposed).toBe(true)
   expect((await session.state()).preview).toMatchObject({ target: 'web', viewport: 'mobile' })
 })
@@ -577,6 +597,10 @@ test('an area dragged in design mode goes to the chat, and the phone gets none o
   const box = await overlay.boundingBox()
   if (!box) throw new Error('No overlay')
   const scale = box.width / 390
+  const pickRadius = await overlay.evaluate((el) =>
+    parseFloat(getComputedStyle(el).borderTopLeftRadius),
+  )
+  expect(Math.abs(pickRadius - IPHONE_CORNER_RADIUS_PT * scale)).toBeLessThanOrEqual(1)
 
   // A click and the wheel do nothing; Esc mid-drag lets go of the area, then ends it.
   await chrome.mouse.click(box.x + 60, box.y + 100)

@@ -63,7 +63,7 @@ export function DeviceScreen({
   useEffect(() => (canvas.current ? watch(session, canvas.current) : undefined), [session])
 
   const placed = placeDevice(device, { x: 0, y: 0, ...size })
-  const { bounds } = placed
+  const { bounds, radius } = placed
   // As they are now, for the wheel's listener and a press that outlasts a render.
   const now = useRef({ placed, device, session })
   now.current = { placed, device, session }
@@ -97,6 +97,7 @@ export function DeviceScreen({
     <div ref={area} className="absolute inset-0 overflow-clip">
       <FrameEdge
         rect={bounds}
+        radius={radius}
         name={device.name}
         trailing={
           <Button
@@ -116,7 +117,13 @@ export function DeviceScreen({
         inert={selecting}
         data-device-screen=""
         className="absolute touch-none bg-surface"
-        style={{ left: bounds.x, top: bounds.y, width: bounds.width, height: bounds.height }}
+        style={{
+          left: bounds.x,
+          top: bounds.y,
+          width: bounds.width,
+          height: bounds.height,
+          borderRadius: radius,
+        }}
         onPointerDown={(event) => {
           if (event.button !== 0 || pressed.current) return
           wheel.current?.end()
@@ -151,6 +158,7 @@ export function DeviceScreen({
       {selecting && (
         <AreaPick
           bounds={bounds}
+          radius={radius}
           scale={placed.scale * scale}
           onPick={(area) =>
             gui.pickDeviceArea(session, deviceRectFromView(viewRectFrom(area), placed.scale))
@@ -167,10 +175,12 @@ export function DeviceScreen({
  */
 function AreaPick({
   bounds,
+  radius,
   scale,
   onPick,
 }: {
   bounds: Rect
+  radius: number
   scale: number
   onPick: (area: Rect) => void
 }) {
@@ -202,7 +212,13 @@ function AreaPick({
       tabIndex={-1}
       data-device-pick=""
       className="absolute cursor-crosshair touch-none overflow-hidden outline-none"
-      style={{ left: bounds.x, top: bounds.y, width: bounds.width, height: bounds.height }}
+      style={{
+        left: bounds.x,
+        top: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+        borderRadius: radius,
+      }}
       onPointerDown={(event) => {
         if (event.button !== 0) return
         event.currentTarget.setPointerCapture(event.pointerId)
@@ -237,7 +253,7 @@ function AreaPick({
       }}
     >
       {area && <DraggedArea area={area} scale={scale} room={bounds} />}
-      <PickHint shown={hint}>
+      <PickHint shown={hint} inset={radius}>
         <DragHint />
       </PickHint>
     </div>
