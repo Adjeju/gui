@@ -406,7 +406,11 @@ export default function App() {
           <Pressable
             accessibilityRole="button"
             onPress={() => setCount(count + 1)}
-            style={({ pressed }) => [styles.button, rule, pressed && styles.pressed]}
+            style={({ pressed }) => [
+              styles.button,
+              { borderColor: colors.muted },
+              pressed && styles.pressed,
+            ]}
           >
             <Text style={text}>{count === 0 ? 'Tap to count' : \`Count: \${count}\`}</Text>
           </Pressable>
@@ -421,7 +425,7 @@ const styles = StyleSheet.create({
   content: { paddingHorizontal: 24, paddingVertical: 48 },
   text: { fontSize: 18, lineHeight: 26, fontWeight: '300' },
   name: { fontWeight: '400' },
-  title: { marginTop: 48, fontSize: 34, lineHeight: 38, letterSpacing: -0.8, fontWeight: '200' },
+  title: { marginTop: 48, fontSize: 34, lineHeight: 38, letterSpacing: -0.8 },
   lead: { marginTop: 16 },
   notes: { marginTop: 64, borderBottomWidth: StyleSheet.hairlineWidth },
   note: { paddingVertical: 12, borderTopWidth: StyleSheet.hairlineWidth },
