@@ -13,6 +13,7 @@ const sections = [
   ['variations', 'Variations'],
   ['chat', 'The chat'],
   ['sizes', 'Screen sizes'],
+  ['iphone', 'iPhone'],
   ['rulers', 'Rulers and guides'],
   ['recordings', 'Screenshots and recordings'],
   ['terminal', 'Terminal and logs'],
@@ -243,6 +244,30 @@ const shortcuts = [
     out at the full size, and the agent knows which size you look at. ⌘+ and ⌘− zoom, and ⌘0
     goes back. Focus mode (⌘\) hides everything except the page, until you press ⌘\ again or
     Esc.
+  </p>
+
+  <h2 id="iphone">iPhone</h2>
+  <p>
+    On a Mac with Xcode, the size menu also lists <strong>iPhone</strong>. Choose it, and Gui
+    starts an iPhone simulator and opens your app in its Safari, in place of the web page. The
+    simulator has no window of its own. The first start takes about half a minute, and later
+    starts are faster.
+  </p>
+  <p>
+    Use the phone with the mouse and the keyboard: click to tap, drag to swipe, scroll to
+    scroll, and type when a field on the phone has the focus. <strong>Home</strong>, above the
+    screen, goes to the Home Screen, and Reload opens your app again. The phone stays in
+    portrait.
+  </p>
+  <p>
+    The agent sees the phone’s screen, and it can tap, scroll and type on it. In design mode,
+    drag over part of the screen to send that area to the chat. You cannot select one element on
+    the phone, and rulers and <strong>Record</strong> are for the web page only.
+  </p>
+  <p>
+    The iPhone needs macOS 14 or later, Xcode, and an iOS simulator from Xcode’s{' '}
+    <strong>Settings&nbsp;→ Components</strong>. Gui makes its own simulator, named “Gui iPhone”,
+    and does not use yours. The simulator shuts down when you close the project or quit Gui.
   </p>
 
   <h2 id="rulers">Rulers and guides</h2>
