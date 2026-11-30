@@ -56,7 +56,12 @@ async function clearDir(dir: string, keep: Set<string>) {
 export async function clearStorage(kind: StorageKind, openRoots: string[]) {
   if (kind === 'previewData') {
     const preview = session.fromPartition(PREVIEW_PARTITION)
-    await Promise.all([preview.clearStorageData(), preview.clearCache(), erasePhones()])
+    const cleared = await Promise.allSettled([
+      preview.clearStorageData(),
+      preview.clearCache(),
+      erasePhones(),
+    ])
+    for (const each of cleared) if (each.status === 'rejected') throw each.reason
     return
   }
   if (kind === 'chats') {

@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { annexB, readAvcC } from '../src/main/device/h264'
-import { forgetLoaded, IPhone, type IPhoneTools } from '../src/main/device/iphone'
+import { eraseIPhones, forgetLoaded, IPhone, type IPhoneTools } from '../src/main/device/iphone'
 import { Fingers, keyFor, untypeable } from '../src/main/device/iphone-input'
 import { keepBooted } from '../src/main/device/iphone-process'
 import type { FromHelper, ToHelper } from '../src/main/device/iphone-protocol'
@@ -288,6 +288,61 @@ describe('Gui’s simulators', () => {
     expect((await next).udid).toBe(first.udid)
     expect(await keyboard(`${PREFIX} 2`)).toContain('<key>KeyboardAutocorrection</key><false/>')
     expect(used.udid).toBe(xcode.named(PREFIX)?.udid ?? '')
+  })
+
+  test('one that can’t be erased doesn’t keep the rest from it, and is said once', async () => {
+    const pool = simulators()
+    const gone = await xcode.add(PREFIX, { isAvailable: false })
+    const [, stuck, last] = [2, 3, 4].map((n) => `${PREFIX} ${n}`)
+    await xcode.add(`${PREFIX} 2`)
+    const wedged = await xcode.add(stuck ?? '', { state: 'Booted' })
+    const fine = await xcode.add(last ?? '')
+    xcode.fail = {
+      [`delete ${gone.udid}`]: new RunError(1, 'no'),
+      'erase udid-2': new RunError(1, 'no'),
+      [`shutdown ${wedged.udid}`]: new RunError(1, 'no'),
+    }
+    const ended = spyOn(Date, 'now')
+    let now = 0
+    ended.mockImplementation(() => (now += 20_000))
+    await expect(pool.erase()).rejects.toThrow('couldn’t be erased')
+    ended.mockRestore()
+    expect(xcode.ran.filter((each) => each.includes(' erase '))).toEqual([
+      '/usr/bin/xcrun simctl erase udid-2',
+      `/usr/bin/xcrun simctl erase ${fine.udid}`,
+    ])
+  })
+
+  test('erasing says why it can’t, unless no phone can be there', async () => {
+    const erase = (machine = MAC) =>
+      eraseIPhones({ run: xcode.run, simulators: simulators() }, machine)
+    const erased = () => xcode.ran.splice(0).filter((each) => / (erase|delete) /.test(each))
+    await xcode.add(PREFIX)
+    await erase({ ...MAC, platform: 'linux' })
+    xcode.folder = null
+    await erase()
+    xcode.folder = '/Library/Developer/CommandLineTools'
+    xcode.installed = false
+    await erase()
+    expect(erased()).toEqual([])
+
+    xcode.installed = true
+    await expect(erase()).rejects.toThrow('xcode-select')
+    xcode.folder = '/Applications/Xcode.app/Contents/Developer'
+    xcode.fail = { '-license': new RunError(69, '') }
+    await expect(erase()).rejects.toThrow('license')
+    xcode.fail = { simctl: new RunError(null, '') }
+    await expect(erase()).rejects.toThrow('didn’t answer')
+    expect(erased()).toEqual([])
+    xcode.fail = {}
+    await erase()
+    expect(erased()).toEqual(['/usr/bin/xcrun simctl erase udid-1'])
+
+    // Its iOS gone, what it kept is still there.
+    xcode.runtimes = []
+    for (const device of xcode.devices) device.isAvailable = false
+    await erase()
+    expect(erased()).toEqual(['/usr/bin/xcrun simctl delete udid-1'])
   })
 
   test('two sessions have two, and each is used again', async () => {

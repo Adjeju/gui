@@ -4,7 +4,7 @@ import { type DeviceDriver, DeviceError, type DeviceEvents } from './driver'
 import { untypeable } from './iphone-input'
 import { type Helper, type Keeper, keepBooted, startHelper } from './iphone-process'
 import type { FromHelper, ToHelper } from './iphone-protocol'
-import { iPhoneProblem } from './iphone-setup'
+import { iPhoneProblem, type Machine, neverHadIPhones } from './iphone-setup'
 import { type Claim, type Run, run, Simulators, XCRUN } from './simulators'
 
 /** What the driver runs; the tests give their own. */
@@ -66,11 +66,15 @@ function realTools(): IPhoneTools {
 }
 
 /** Erases Gui's iPhones, which every project's phones share; one in use keeps what it has. */
-export async function eraseIPhones() {
-  const { run, simulators } = realTools()
+export async function eraseIPhones(
+  { run, simulators }: Pick<IPhoneTools, 'run' | 'simulators'> = realTools(),
+  machine?: Machine,
+) {
   const { signal } = new AbortController()
-  // Nothing to erase on a Mac that can't run one, or can't now.
-  if (await iPhoneProblem(run, simulators, async () => true, signal)) return
+  const problem = await iPhoneProblem(run, simulators, async () => true, signal, machine)
+  if (problem && neverHadIPhones(problem)) return
+  // With no iOS to run, what's left of one that had it can still go.
+  if (problem && problem.reason !== 'no_runtime') throw new Error(problem.message)
   await simulators.erase()
 }
 

@@ -191,13 +191,16 @@ export class Simulators {
   erase(): Promise<void> {
     return this.inTurn(async () => {
       await this.released(Promise.all(this.releasing.values()))
+      let kept = false
       for (const device of this.ours(await this.list())) {
         const { udid } = device
-        if (this.claimed.has(udid)) continue
-        if (!device.isAvailable) await this.simctl(['delete', udid])
-        else if ((await this.free(device)) && !(await this.simctl(['erase', udid])))
-          throw new Error('An iPhone simulator of Gui’s couldn’t be erased.')
+        if (this.claimed.has(udid) || (await this.owned(device))) continue
+        const gone = device.isAvailable
+          ? (await this.free(device).catch(() => false)) && (await this.simctl(['erase', udid]))
+          : await this.simctl(['delete', udid])
+        if (!gone) kept = true
       }
+      if (kept) throw new Error('An iPhone simulator of Gui’s couldn’t be erased.')
     })
   }
 

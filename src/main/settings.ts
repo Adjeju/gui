@@ -305,7 +305,11 @@ export async function confirmAndClear(kind: StorageKind) {
     : await dialog.showMessageBox(options)
   if (response !== 0) return false
   // Projects opened while the dialog was up keep theirs too.
-  await clearStorageData(kind, openRoots())
-  await remeasure()
+  try {
+    await clearStorageData(kind, openRoots())
+  } finally {
+    // What failed may have cleared some of it.
+    await remeasure()
+  }
   return true
 }

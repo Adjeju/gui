@@ -22,7 +22,7 @@ const problem = (reason: DeviceReason, message: string): DeviceProblem => ({
   message,
 })
 
-interface Machine {
+export interface Machine {
   platform: string
   arch: string
   kernel: string
@@ -97,6 +97,10 @@ export async function iPhoneProblem(
   if (!(await helperLoads())) return problem('helper_missing', NO_HELPER)
   return null
 }
+
+/** No phone can be kept on this Mac: it can't run one, or Xcode isn't there to. */
+export const neverHadIPhones = ({ reason, message }: DeviceProblem) =>
+  reason === 'unsupported_os' || message === NO_XCODE
 
 /** Tests only: what was found ready is looked at again. */
 export const forgetReady = () => ready.clear()
