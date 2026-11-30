@@ -70,6 +70,7 @@ export class IPhone implements DeviceDriver {
   private timer: NodeJS.Timeout | null = null
   private screen: { width: number; height: number } | null = null
   private running = false
+  private safariUp = false
   private failed = false
   private disposed: Promise<void> | null = null
   private silent = 0
@@ -132,8 +133,13 @@ export class IPhone implements DeviceDriver {
     const until = Date.now() + OPEN_MS
     while (!signal.aborted && this.claim) {
       try {
-        const args = ['simctl', 'openurl', this.claim.udid, url]
-        await this.tools.run(XCRUN, args, { signal, timeout: OPEN_MS })
+        const { udid } = this.claim
+        const simctl = (...args: string[]) =>
+          this.tools.run(XCRUN, ['simctl', ...args], { signal, timeout: OPEN_MS })
+        // On a new simulator, Safari still starting may lose the page it's opened with.
+        if (!this.safariUp) await simctl('launch', udid, 'com.apple.mobilesafari')
+        this.safariUp = true
+        await simctl('openurl', udid, url)
         return
       } catch (error) {
         if (signal.aborted) return

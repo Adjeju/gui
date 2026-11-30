@@ -516,6 +516,22 @@ describe('the iPhone driver', () => {
     expect(xcode.ran.filter((each) => each.includes('openurl'))).toHaveLength(2)
   })
 
+  test('Safari is up before the first page, and only then started', async () => {
+    const one = phone()
+    await one.up()
+    const stop = stream(one.frame)
+    const asked = () => xcode.ran.flatMap((each) => each.match(/launch|openurl/)?.[0] ?? [])
+    xcode.fail = { launch: new RunError(1, 'not ready') }
+    const opening = one.driver.open('http://127.0.0.1:5173/')
+    await until(() => asked().length > 0)
+    expect(asked()).toEqual(['launch'])
+    xcode.fail = {}
+    await opening
+    await one.driver.open('http://127.0.0.1:5173/')
+    stop()
+    expect(asked()).toEqual(['launch', 'launch', 'openurl', 'openurl'])
+  })
+
   test('touches and text go to the helper, Home to the simulator, the rest nowhere', async () => {
     const one = phone()
     const down = { kind: 'touch', phase: 'down', pointer: 0, at: devicePoint(1, 2) } as const
