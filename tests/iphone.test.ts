@@ -231,13 +231,12 @@ describe('Gui’s simulators', () => {
     await xcode.add(PREFIX)
     const pool = simulators()
     const claim = await pool.claim()
-    const written = await keyboard(PREFIX)
-    expect(written).toContain('<key>KeyboardAutocorrection</key><false/>')
+    expect(await keyboard(PREFIX)).toContain('<key>KeyboardAutocorrection</key><false/>')
     await claim.release()
     const file = join(xcode.named(PREFIX)?.dataPath ?? '', KEYBOARD)
-    await writeFile(file, `more ${written}`)
+    await writeFile(file, 'iOS’s own')
     await pool.claim()
-    expect(await keyboard(PREFIX)).toBe(`more ${written}`)
+    expect(await keyboard(PREFIX)).toBe('iOS’s own')
   })
 
   test('one being let go is waited for, unless it never is', async () => {

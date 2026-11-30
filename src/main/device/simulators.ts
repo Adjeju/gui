@@ -222,7 +222,7 @@ export class Simulators {
       listing = await this.list(signal)
       device = await this.found(listing, signal)
     }
-    // Not interrupted part way: a device half made would be used as it is.
+    // Not interrupted part way: a device half made would be left.
     device ??= await this.create(listing)
     signal?.throwIfAborted()
     return this.own(device, listing)
@@ -283,15 +283,14 @@ export class Simulators {
     return device
   }
 
-  /** The keyboard's preferences, where there are none: the device is new, or erased. */
+  /** The keyboard's preferences, on a new or an erased device: one that has booted has moved them. */
   private async prepare({ dataPath }: Device) {
     const folder = join(dataPath, 'Library', 'Preferences')
-    const file = join(folder, 'com.apple.Preferences.plist')
-    // Once booted it's a binary plist, whose names of keys are still plain text.
-    const before = await readFile(file, 'latin1').catch(() => '')
-    if (KEYBOARD_OFF.every((key) => before.includes(key))) return
     await mkdir(folder, { recursive: true })
-    await writeFile(file, KEYBOARD_PREFS)
+    const file = join(folder, 'com.apple.Preferences.plist')
+    await writeFile(file, KEYBOARD_PREFS, { flag: 'wx' }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EEXIST') throw error
+    })
   }
 
   private async own(device: Device, listing: Listing): Promise<Claim> {
