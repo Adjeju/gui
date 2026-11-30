@@ -50,12 +50,9 @@ export class DeviceSession {
     return this.ended !== null
   }
 
-  /** `after`: the phone before it, which lets go of what it held first. */
-  async start(after: Promise<void>) {
+  async start() {
     this.set({ status: 'checking' })
     try {
-      await after
-      if (!this.going) return
       const check = await this.driver.check()
       if (!this.going) return
       if (check.status !== 'off') return this.fail(check)
@@ -180,9 +177,7 @@ export class DeviceSession {
         const { url } = this
         if (!url || url === this.opened) break
         this.opened = url
-        const address = await deviceUrl(url)
-        if (!this.going) break
-        if (url === this.url) await this.driver.open(address)
+        await this.driver.open(deviceUrl(url))
       }
     } catch (error) {
       if (this.going) {
@@ -230,8 +225,8 @@ function problem(
 }
 
 /**
- * Puts a phone in an opening, once the one before it has let go of what it held. `changed`
- * hears only while it's still this opening's phone.
+ * Puts a phone in an opening, in place of the one before it. `changed` hears only while it's
+ * still this opening's phone.
  */
 export function showDevice(
   resources: ProjectResources,
@@ -240,7 +235,7 @@ export function showDevice(
   changed: (state: DeviceState, session: DeviceSession) => void,
   track: Track,
 ): DeviceSession {
-  const closed = resources.closeDevice()
+  resources.closeDevice()
   const { generation } = resources
   const session: DeviceSession = new DeviceSession(
     kind,
@@ -250,6 +245,6 @@ export function showDevice(
     track,
   )
   resources.device = session
-  void session.start(closed)
+  void session.start()
   return session
 }

@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
-import { createServer, type Server } from 'node:net'
 import type { DeviceDriver, DeviceEvents } from '../src/main/device/driver'
 import { FakeDevice, type FakeStage } from '../src/main/device/fake'
 import { FramePipe, type FramePort } from '../src/main/device/frames'
@@ -16,10 +15,8 @@ import {
 } from '../src/shared/device'
 
 const opened: ProjectResources[] = []
-const servers: Server[] = []
 afterEach(async () => {
   await Promise.all(opened.splice(0).map((resources) => resources.dispose()))
-  for (const server of servers.splice(0)) server.close()
 })
 
 function opening() {
@@ -153,30 +150,21 @@ describe('device session', () => {
     expect(settled).toBe(1)
   })
 
-  test('closing the project ends the driver, and waits for it', async () => {
+  test('closing the project ends the driver, and doesn’t wait for it', async () => {
     const resources = opening()
     const driver = fake()
-    let exited!: () => void
     driver.dispose = () => {
       driver.disposed = true
-      return new Promise<void>((resolve) => {
-        exited = resolve
-      })
+      return new Promise<void>(() => {})
     }
     const { session } = show(resources, driver)
     await running(session)
     const port = new TestPort()
     session.watch(port)
-    let closed = false
-    const closing = resources.dispose().then(() => {
-      closed = true
-    })
+    const closing = resources.dispose()
     expect(driver.disposed).toBe(true)
     expect(port.closed).toBe(true)
     expect(resources.device).toBeNull()
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    expect(closed).toBe(false)
-    exited()
     await closing
   })
 
@@ -227,27 +215,17 @@ describe('device session', () => {
     expect(usage).toEqual([])
   })
 
-  test('back to the web and to the phone again: the new one waits for the old to let go', async () => {
+  test('back to the web and to the phone again, another phone starts', async () => {
     const resources = opening()
     const first = fake()
-    let exited!: () => void
-    first.dispose = () => {
-      first.disposed = true
-      return new Promise<void>((resolve) => {
-        exited = resolve
-      })
-    }
     const before = show(resources, first)
     await running(before.session)
-    void resources.closeDevice()
+    resources.closeDevice()
     expect(first.disposed).toBe(true)
     expect(resources.device).toBeNull()
     const second = fake()
     const after = show(resources, second)
     expect(after.session.id).not.toBe(before.session.id)
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    expect(after.session.state.status).toBe('checking')
-    exited()
     await running(after.session)
     expect(before.states.at(-1)?.status).toBe('running')
     await resources.dispose()
@@ -266,7 +244,7 @@ describe('device session', () => {
     session.setUrl('http://127.0.0.1:2/two')
     await until(() => driver.opened.length === 3)
     expect(driver.opened).toEqual([
-      'http://127.0.0.1:1/one',
+      'http://localhost:1/one',
       'http://127.0.0.1:2/two',
       'http://127.0.0.1:2/two',
     ])
@@ -400,22 +378,17 @@ describe('frames to a renderer', () => {
   })
 })
 
-describe('the address a phone opens', () => {
-  const listen = (host: string) =>
-    new Promise<number>((resolve) => {
-      const server = createServer()
-      servers.push(server)
-      server.listen(0, host, () => resolve((server.address() as { port: number }).port))
-    })
-
-  test('localhost by number, on ::1 when only that answers; other hosts stay', async () => {
-    const four = await listen('127.0.0.1')
-    expect(await deviceUrl(`http://localhost:${four}/a?b`)).toBe(`http://127.0.0.1:${four}/a?b`)
-    const six = await listen('::1')
-    expect(await deviceUrl(`http://localhost:${six}/`)).toBe(`http://[::1]:${six}/`)
-    expect(await deviceUrl('http://[::1]:5/')).toBe('http://[::1]:5/')
-    expect(await deviceUrl('http://shop.localhost:5/')).toBe('http://shop.localhost:5/')
-  })
+test('a phone opens the address the web preview shows', () => {
+  for (const url of [
+    'http://localhost:3000/a?b#c',
+    'http://127.0.0.1:5/',
+    'http://[::1]:5/',
+    'http://shop.localhost:5/',
+    'https://localhost:5/',
+  ])
+    expect(deviceUrl(url)).toBe(url)
+  expect(deviceUrl('http://0.0.0.0:5/a?b')).toBe('http://localhost:5/a?b')
+  expect(deviceUrl('http://[::]:5/')).toBe('http://localhost:5/')
 })
 
 test('device input is checked before a driver sees it', () => {

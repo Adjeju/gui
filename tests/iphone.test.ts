@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { annexB, readAvcC } from '../src/main/device/h264'
 import { forgetLoaded, IPhone, type IPhoneTools } from '../src/main/device/iphone'
 import { Fingers, keyFor, untypeable } from '../src/main/device/iphone-input'
+import { keepBooted } from '../src/main/device/iphone-process'
 import type { FromHelper, ToHelper } from '../src/main/device/iphone-protocol'
 import { forgetReady, iPhoneProblem } from '../src/main/device/iphone-setup'
 import { type Run, RunError, Simulators } from '../src/main/device/simulators'
@@ -60,6 +61,8 @@ class FakeXcode {
   installed = true
   /** Commands that fail, by a word in them */
   fail: Record<string, RunError> = {}
+  /** Runs as a device is being made */
+  creating = async () => {}
   readonly ran: string[] = []
 
   constructor(readonly home: string) {}
@@ -100,7 +103,14 @@ class FakeXcode {
       const { runtimes, devices } = this
       return JSON.stringify({ runtimes, devicetypes: TYPES, devices: { any: devices } })
     }
-    if (action === 'create') return `${(await this.add(udid)).udid}\n`
+    if (action === 'create') {
+      await this.creating()
+      // Interrupted, simctl may have made it all the same.
+      const made = await this.add(udid)
+      if (signal?.aborted) throw new RunError(null, 'aborted')
+      return `${made.udid}\n`
+    }
+    if (action === 'erase' && device) await rm(device.dataPath, { recursive: true, force: true })
     if (action === 'delete') this.devices = this.devices.filter((each) => each !== device)
     if (action === 'shutdown' && device) device.state = 'Shutdown'
     return ''
@@ -122,6 +132,9 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true })
 })
 
+const KEYBOARD = 'Library/Preferences/com.apple.Preferences.plist'
+const keyboard = (name: string) =>
+  readFile(join(xcode.named(name)?.dataPath ?? '', KEYBOARD), 'utf8')
 const simulators = () => new Simulators(PREFIX, xcode.run)
 const MAC = { platform: 'darwin', arch: 'arm64', kernel: '27.0.0' }
 
@@ -174,6 +187,17 @@ describe('what an iPhone needs', () => {
     expect(await check()).toMatch(/^no_xcode.*didn’t answer/)
   })
 
+  test('an Xcode deleted or moved since it was found ready: no xcrun', async () => {
+    expect(await check()).toBeNull()
+    xcode.ran.length = 0
+    xcode.installed = false
+    expect(await check()).toMatch(/^no_xcode.*App Store/)
+    expect(xcode.ran.some((each) => each.includes('xcrun'))).toBe(false)
+    xcode.installed = true
+    expect(await check()).toBeNull()
+    expect(xcode.ran.some((each) => each.includes('xcodebuild'))).toBe(false)
+  })
+
   test('no iOS, or no helper', async () => {
     xcode.runtimes = [{ ...runtime(IOS, '27.2', every), isAvailable: false }]
     expect(await check()).toMatch(/^no_runtime/)
@@ -189,11 +213,82 @@ describe('Gui’s simulators', () => {
     const claim = await simulators().claim()
     expect(claim).toMatchObject({ model: 'iPhone 18 Pro', scale: 3 })
     expect(xcode.ran).toContain(`/usr/bin/xcrun simctl create Gui iPhone ${PRO} ${IOS}`)
-    const { dataPath } = xcode.named(PREFIX) ?? { dataPath: '' }
-    const preferences = join(dataPath, 'Library/Preferences/com.apple.Preferences.plist')
-    expect(await readFile(preferences, 'utf8')).toContain(
-      '<key>KeyboardAutocorrection</key><false/>',
+    expect(await keyboard(PREFIX)).toContain('<key>KeyboardAutocorrection</key><false/>')
+  })
+
+  test('closed while one is being made, it’s made all the same, and used next', async () => {
+    const pool = simulators()
+    const ended = new AbortController()
+    xcode.creating = async () => ended.abort()
+    await expect(pool.claim(ended.signal)).rejects.toThrow()
+    xcode.creating = async () => {}
+    expect((await pool.claim()).udid).toBe(xcode.named(PREFIX)?.udid ?? '')
+    expect(xcode.devices).toHaveLength(1)
+    expect(await keyboard(PREFIX)).toContain('<key>KeyboardAutocorrection</key><false/>')
+  })
+
+  test('one Gui quit on while making gets its keyboard; what a phone wrote there stays', async () => {
+    await xcode.add(PREFIX)
+    const pool = simulators()
+    const claim = await pool.claim()
+    const written = await keyboard(PREFIX)
+    expect(written).toContain('<key>KeyboardAutocorrection</key><false/>')
+    await claim.release()
+    const file = join(xcode.named(PREFIX)?.dataPath ?? '', KEYBOARD)
+    await writeFile(file, `more ${written}`)
+    await pool.claim()
+    expect(await keyboard(PREFIX)).toBe(`more ${written}`)
+  })
+
+  test('one being let go is waited for, unless it never is', async () => {
+    const pool = new Simulators(PREFIX, xcode.run, 50)
+    const first = await pool.claim()
+    let down!: () => void
+    const freed = first.release(
+      new Promise<void>((resolve) => {
+        down = resolve
+      }),
     )
+    const waiting = pool.claim()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    down()
+    expect((await waiting).udid).toBe(first.udid)
+    await freed
+    expect(xcode.devices).toHaveLength(1)
+
+    void (await waiting).release(new Promise(() => {}))
+    const ended = new AbortController()
+    const closed = pool.claim(ended.signal)
+    ended.abort()
+    await expect(closed).rejects.toThrow()
+    expect(xcode.devices).toHaveLength(1)
+    expect((await pool.claim()).udid).not.toBe(first.udid)
+    expect(xcode.devices.map(({ name }) => name)).toEqual([PREFIX, `${PREFIX} 2`])
+  })
+
+  test('erased: those no one has, with the keyboard again when next used', async () => {
+    const pool = simulators()
+    const [used, first, second] = await Promise.all([pool.claim(), pool.claim(), pool.claim()])
+    await first.release()
+    const other = await xcode.add(`${PREFIX} 4`, { state: 'Booted' })
+    await writeFile(join(other.dataPath, 'gui-owner'), String(process.ppid))
+    await xcode.add('iPhone 18 Pro')
+    let down!: () => void
+    void second.release(
+      new Promise<void>((resolve) => {
+        down = resolve
+      }),
+    )
+    const erasing = pool.erase()
+    const next = pool.claim()
+    down()
+    await erasing
+    expect(xcode.ran.filter((each) => / erase |shutdown|delete/.test(each))).toEqual(
+      [first, second].map(({ udid }) => `/usr/bin/xcrun simctl erase ${udid}`),
+    )
+    expect((await next).udid).toBe(first.udid)
+    expect(await keyboard(`${PREFIX} 2`)).toContain('<key>KeyboardAutocorrection</key><false/>')
+    expect(used.udid).toBe(xcode.named(PREFIX)?.udid ?? '')
   })
 
   test('two sessions have two, and each is used again', async () => {
@@ -256,6 +351,61 @@ describe('Gui’s simulators', () => {
     await expect(pool.claim()).rejects.toMatchObject({ reason: 'boot_failed' })
     xcode.fail = {}
     expect((await pool.claim()).model).toBe('iPhone 18 Pro')
+  })
+})
+
+describe('a simulator kept booted', () => {
+  /** An `xcrun` that writes what it's asked to a file; `boot` and `shutdown` are shell. */
+  async function standIn(boot: string, shutdown = '') {
+    const file = join(home, 'xcrun')
+    const log = join(home, 'log')
+    await writeFile(
+      file,
+      `#!/bin/sh
+case $2 in
+  boot) ${boot} ;;
+  shutdown) echo "begins $3" >> "${log}"; ${shutdown} ;;
+esac
+echo "$2 $3" >> "${log}"`,
+      { mode: 0o755 },
+    )
+    const asked = async () =>
+      (await readFile(log, 'utf8').catch(() => '')).split('\n').filter((line) => line)
+    return { file, asked }
+  }
+
+  test('let go while it boots, it’s shut down once it has, however long that took', async () => {
+    const { file, asked } = await standIn('sleep 2')
+    const keeper = keepBooted('phone', file, 1500)
+    keeper.release()
+    await keeper.over
+    expect(await asked()).toEqual(['boot phone', 'begins phone', 'shutdown phone'])
+    await keeper.booted
+  }, 30_000)
+
+  test('let go once it booted, it’s shut down, once', async () => {
+    const { file, asked } = await standIn(':')
+    const keeper = keepBooted('phone', file)
+    await keeper.booted
+    keeper.release()
+    await keeper.over
+    expect(await asked()).toEqual(['boot phone', 'begins phone', 'shutdown phone'])
+  })
+
+  test('a shutdown that hangs is ended and asked for again, and that one is ended too', async () => {
+    const { file, asked } = await standIn(':', 'exec sleep 60')
+    const keeper = keepBooted('phone', file, 1500)
+    await keeper.booted
+    keeper.release()
+    await keeper.over
+    expect(await asked()).toEqual(['boot phone', 'begins phone', 'begins phone'])
+  }, 30_000)
+
+  test('one that can’t boot isn’t shut down', async () => {
+    const { file, asked } = await standIn('exit 1')
+    const keeper = keepBooted('phone', file)
+    await expect(keeper.booted).rejects.toMatchObject({ reason: 'boot_failed' })
+    expect(await asked()).toEqual([])
   })
 })
 
@@ -539,7 +689,7 @@ describe('the iPhone driver', () => {
     const { length } = one.told
     one.driver.input({ kind: 'text', text: 'a' })
     one.driver.refresh()
-    await one.driver.open('http://127.0.0.1:1/')
+    await one.driver.open('http://localhost:1/')
     await expect(one.driver.screenshot()).rejects.toThrow()
     expect(one.told).toHaveLength(length)
   })

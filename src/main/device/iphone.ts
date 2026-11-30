@@ -59,6 +59,15 @@ function realTools(): IPhoneTools {
   return real
 }
 
+/** Erases Gui's iPhones, which every project's phones share; one in use keeps what it has. */
+export async function eraseIPhones() {
+  const { run, simulators } = realTools()
+  const { signal } = new AbortController()
+  // Nothing to erase on a Mac that can't run one, or can't now.
+  if (await iPhoneProblem(run, simulators, async () => true, signal)) return
+  await simulators.erase()
+}
+
 /** The native code loaded once in this run of Gui: Xcode's part of it doesn't go away. */
 let loadedOnce = false
 /** Tests only */
@@ -216,8 +225,11 @@ export class IPhone implements DeviceDriver {
     helper?.kill()
     keeper?.release()
     if (timer) clearInterval(timer)
-    this.disposed = Promise.all([helper?.over, keeper?.over, this.claiming.catch(() => undefined)])
-      .then(() => this.claim?.release())
+    const over = Promise.all([helper?.over, keeper?.over])
+    this.disposed = this.claiming
+      .catch(() => undefined)
+      .then(() => this.claim?.release(over))
+      .then(() => over)
       .then(() => undefined)
     for (const done of this.wanted.values()) done(null)
     this.broke(new DeviceError('other', 'The iPhone was closed.'))

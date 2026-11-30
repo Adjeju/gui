@@ -72,7 +72,8 @@ export interface Claim {
   /** Safari never opened a page here. */
   isNew: boolean
   opened(): Promise<void>
-  release(): Promise<void>
+  /** For others once `after` has settled; a claim made meanwhile may wait for it. */
+  release(after?: Promise<unknown>): Promise<void>
 }
 
 const numbers = (text: string) => (text.match(/\d+/g) ?? []).map(Number)
@@ -142,6 +143,8 @@ const OPENED_FILE = 'gui-opened'
 /** A phone's simulator is booted well before this: an owner file this old needs it booted. */
 const BOOTING_MS = 2 * 60_000
 const SHUTDOWN_MS = 30_000
+/** Longer than a phone takes to let go of its simulator, unless it's still booting. */
+const RELEASE_MS = 45_000
 
 function alive(pid: number) {
   try {
@@ -160,6 +163,8 @@ function alive(pid: number) {
  */
 export class Simulators {
   private readonly claimed = new Set<string>()
+  /** Of the claimed, those being let go: each settles once it's free. */
+  private readonly releasing = new Map<string, Promise<void>>()
   private turn: Promise<unknown> = Promise.resolve()
   private readonly named: RegExp
 
@@ -167,6 +172,7 @@ export class Simulators {
   constructor(
     private readonly prefix: string,
     private readonly run: Run,
+    private readonly releaseMs = RELEASE_MS,
   ) {
     this.named = new RegExp(`^${prefix}(?: (\\d+))?$`)
   }
@@ -178,61 +184,114 @@ export class Simulators {
 
   /** A simulator for one session, shut down; made when none is free. One caller at a time. */
   claim(signal?: AbortSignal): Promise<Claim> {
-    const claim = this.turn.then(() => this.take(signal))
-    this.turn = claim.catch(() => undefined)
-    return claim
+    return this.inTurn(() => this.take(signal))
   }
 
-  private async take(signal?: AbortSignal): Promise<Claim> {
-    const listing = await this.list(signal)
-    const ours = Object.values(listing.devices)
+  /** Erases what's kept on the phones no session has: Safari's data above all. */
+  erase(): Promise<void> {
+    return this.inTurn(async () => {
+      await this.released(Promise.all(this.releasing.values()))
+      for (const device of this.ours(await this.list())) {
+        const { udid } = device
+        if (this.claimed.has(udid)) continue
+        if (!device.isAvailable) await this.simctl(['delete', udid])
+        else if ((await this.free(device)) && !(await this.simctl(['erase', udid])))
+          throw new Error('An iPhone simulator of Gui’s couldn’t be erased.')
+      }
+    })
+  }
+
+  private inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const done = this.turn.then(work)
+    this.turn = done.catch(() => undefined)
+    return done
+  }
+
+  private ours({ devices }: Listing) {
+    return Object.values(devices)
       .flat()
       .filter((device) => this.named.test(device.name))
       .sort((a, b) => this.numberOf(a) - this.numberOf(b))
-    const taken = new Set<number>()
-    for (const device of ours) {
-      taken.add(this.numberOf(device))
-      if (this.claimed.has(device.udid)) continue
-      if (!device.isAvailable) {
-        // The iOS it ran is gone, and it can't boot again.
-        if (await this.simctl(['delete', device.udid], signal)) taken.delete(this.numberOf(device))
-        continue
-      }
-      if (await this.owned(device)) continue
-      // Left running by a Gui that crashed, or shutting down.
-      if (device.state !== 'Shutdown' && !(await this.shutDown(device, signal))) continue
-      return this.own(device, listing)
+  }
+
+  private async take(signal?: AbortSignal): Promise<Claim> {
+    let listing = await this.list(signal)
+    let device = await this.found(listing, signal)
+    if (!device && this.releasing.size > 0) {
+      await this.released(Promise.race(this.releasing.values()), signal)
+      listing = await this.list(signal)
+      device = await this.found(listing, signal)
     }
-    let number = 1
-    while (taken.has(number)) number++
-    return this.own(await this.create(listing, number, signal), listing)
+    // Not interrupted part way: a device half made would be used as it is.
+    device ??= await this.create(listing)
+    signal?.throwIfAborted()
+    return this.own(device, listing)
+  }
+
+  /** The first that's free. One whose iOS is gone can't boot again, and is deleted. */
+  private async found(listing: Listing, signal?: AbortSignal): Promise<Device | undefined> {
+    for (const device of this.ours(listing)) {
+      if (this.claimed.has(device.udid)) continue
+      if (!device.isAvailable) await this.simctl(['delete', device.udid], signal)
+      else if (await this.free(device, signal)) return device
+    }
+  }
+
+  /** No one's, and shut down: one left running by a Gui that crashed is now, if it can be. */
+  private async free(device: Device, signal?: AbortSignal) {
+    if (await this.owned(device)) return false
+    return device.state === 'Shutdown' || this.shutDown(device, signal)
+  }
+
+  /** Waits until `freed`, though not for a phone that never lets go. */
+  private async released(freed: Promise<unknown>, signal?: AbortSignal) {
+    signal?.throwIfAborted()
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(done, this.releaseMs)
+      function done() {
+        clearTimeout(timer)
+        resolve()
+      }
+      signal?.addEventListener('abort', done, { once: true })
+      void freed.then(done)
+    })
+    signal?.throwIfAborted()
   }
 
   private numberOf({ name }: Device) {
     return Number(this.named.exec(name)?.[1] ?? 1)
   }
 
-  private async create(listing: Listing, number: number, signal?: AbortSignal): Promise<Device> {
+  private async create(listing: Listing): Promise<Device> {
     const runtime = newestRuntime(listing)
     const type = runtime && newestIPhone(listing, runtime)
     if (!runtime || !type) throw new DeviceError('no_runtime', NO_RUNTIME)
+    const taken = new Set(this.ours(await this.list()).map((device) => this.numberOf(device)))
+    let number = 1
+    while (taken.has(number)) number++
     const name = number === 1 ? this.prefix : `${this.prefix} ${number}`
     const args = ['simctl', 'create', name, type.identifier, runtime.identifier]
     let udid: string
     try {
-      udid = (await this.run(XCRUN, args, { signal })).trim()
+      udid = (await this.run(XCRUN, args)).trim()
     } catch (error) {
       console.error('[gui] no simulator made', error)
       throw new DeviceError('boot_failed', 'Xcode couldn’t make an iPhone simulator for Gui.')
     }
-    const device = Object.values((await this.list(signal)).devices)
-      .flat()
-      .find((each) => each.udid === udid)
+    const device = this.ours(await this.list()).find((each) => each.udid === udid)
     if (!device) throw new DeviceError('boot_failed', 'The iPhone simulator Gui made is gone.')
-    const preferences = join(device.dataPath, 'Library', 'Preferences')
-    await mkdir(preferences, { recursive: true })
-    await writeFile(join(preferences, 'com.apple.Preferences.plist'), KEYBOARD_PREFS)
     return device
+  }
+
+  /** The keyboard's preferences, where there are none: the device is new, or erased. */
+  private async prepare({ dataPath }: Device) {
+    const folder = join(dataPath, 'Library', 'Preferences')
+    const file = join(folder, 'com.apple.Preferences.plist')
+    // Once booted it's a binary plist, whose names of keys are still plain text.
+    const before = await readFile(file, 'latin1').catch(() => '')
+    if (KEYBOARD_OFF.every((key) => before.includes(key))) return
+    await mkdir(folder, { recursive: true })
+    await writeFile(file, KEYBOARD_PREFS)
   }
 
   private async own(device: Device, listing: Listing): Promise<Claim> {
@@ -244,6 +303,7 @@ export class Simulators {
     try {
       await mkdir(device.dataPath, { recursive: true })
       await writeFile(file, String(process.pid))
+      await this.prepare(device)
       const scale = type ? await this.scaleOf(type) : 3
       return {
         udid,
@@ -251,9 +311,16 @@ export class Simulators {
         scale,
         isNew: !existsSync(openedFile),
         opened: () => writeFile(openedFile, '').catch(() => undefined),
-        release: async () => {
-          await rm(file, { force: true }).catch(() => undefined)
-          this.claimed.delete(udid)
+        release: (after = Promise.resolve()) => {
+          const freed = Promise.allSettled([after])
+            .then(() => rm(file, { force: true }))
+            .catch(() => undefined)
+            .then(() => {
+              this.claimed.delete(udid)
+              this.releasing.delete(udid)
+            })
+          this.releasing.set(udid, freed)
+          return freed
         },
       }
     } catch (error) {

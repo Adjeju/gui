@@ -36,8 +36,6 @@ export class ProjectResources {
   heldChat: (() => void) | null = null
   /** Why the app didn't start, each reason counted once for usage data (tab.ts) */
   readonly startFailures = new Set<string>()
-  /** Phones this opening has closed, until they've let go of what they held */
-  private deviceClosed: Promise<void> = Promise.resolve()
   private claimedFile: string | null = null
   private disposed = false
   private completion: Promise<void> | null = null
@@ -97,14 +95,11 @@ export class ProjectResources {
     return true
   }
 
-  /** Ends the phone, if there is one; settles once every phone of this opening has exited. */
-  closeDevice(): Promise<void> {
-    const { device, deviceClosed } = this
+  /** Ends the phone, if there is one. Nothing waits: the next phone waits for what it held. */
+  closeDevice() {
+    const { device } = this
     this.device = null
-    if (device) {
-      this.deviceClosed = Promise.allSettled([deviceClosed, device.dispose()]).then(() => undefined)
-    }
-    return this.deviceClosed
+    void device?.dispose()
   }
 
   dispose(): Promise<void> {
@@ -148,12 +143,12 @@ export class ProjectResources {
         console.error('[gui] project resource teardown failed', error)
       }
     }
+    safely(() => this.closeDevice())
     // They stop in the background; the opening isn't over until they have exited, so the
     // project is never reopened under a live process.
     const exited = Promise.all([
       safely(() => devServer?.dispose()),
       safely(() => terminals?.dispose()),
-      safely(() => this.closeDevice()),
     ]).catch((error: unknown) => console.error('[gui] project process teardown failed', error))
     const saved = safely(() => chat?.dispose())
     safely(() => mcp?.close())
