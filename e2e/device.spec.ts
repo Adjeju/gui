@@ -1,8 +1,20 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { IPHONE_CORNER_RADIUS_PT, WHEEL_PAUSE_MS } from '../src/renderer/src/app/device-view'
 import type { DeviceInput } from '../src/shared/device'
+import { fakeMetro, framesOf } from '../tests/fixtures/fake-metro'
+import { writeFakeExpo } from './helpers/expo'
 import { chooseFromButtonMenu } from './helpers/menus'
 import type { GuiSession } from './helpers/session'
 import { expect, test } from './helpers/test'
@@ -14,7 +26,9 @@ import { ask, installToolAgent, type ToolResult } from './helpers/tool-agent'
 /** Runs in main: what the fake phone was asked to do. */
 function phone() {
   const device = (globalThis as { guiFakeDevice?: Record<string, unknown> }).guiFakeDevice
-  return device ? { opened: device.opened, inputs: device.inputs, disposed: device.disposed } : null
+  if (!device) return null
+  const { opened, launched, inputs, disposed } = device
+  return { opened, launched, inputs, disposed }
 }
 
 /** Runs in the chrome: the size of a decoded frame, once `count` have come. */
@@ -719,5 +733,420 @@ test('the agent can switch the preview between web and iPhone with preview_devic
     target: 'web',
     device: { status: 'off' },
     deviceSession: null,
+  })
+})
+
+async function freePort() {
+  const probe = createServer()
+  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve))
+  const { port } = probe.address() as AddressInfo
+  await new Promise((resolve) => probe.close(resolve))
+  return port
+}
+
+/** Expo's API, with an Expo Go for SDK 58 that stops half way until `finish`. */
+async function fakeExpoGo(folder: string) {
+  const bundle = join(folder, 'bundle')
+  const archive = join(folder, 'Expo-Go-58.0.7.tar.gz')
+  mkdirSync(bundle, { recursive: true })
+  const info = { CFBundleIdentifier: 'host.exp.Exponent', CFBundleShortVersionString: '58.0.7' }
+  const keys = Object.entries({ ...info, CFBundleExecutable: 'Expo Go' })
+  writeFileSync(
+    join(bundle, 'Info.plist'),
+    `<plist version="1.0"><dict>${keys.map(([key, value]) => `<key>${key}</key><string>${value}</string>`).join('')}</dict></plist>`,
+  )
+  writeFileSync(join(bundle, 'Expo Go'), 'binary')
+  execFileSync('/usr/bin/tar', ['-czf', archive, '-C', bundle, '.'])
+  const bytes = readFileSync(archive)
+  const asked: string[] = []
+  let finish!: () => void
+  const finished = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const api = { up: true, asked, finish, versions: '', close: () => {} }
+  const server = createServer(async ({ url = '' }, response) => {
+    asked.push(url)
+    if (!api.up) return void response.destroy()
+    if (url === '/versions') {
+      const { origin } = new URL(api.versions)
+      const iosClientUrl = `${origin}/Expo-Go-58.0.7.tar.gz`
+      const sdkVersions = { '58.0.0': { iosClientUrl, iosClientVersion: '58.0.7' } }
+      return void response.end(JSON.stringify({ data: { sdkVersions } }))
+    }
+    const half = Math.ceil(bytes.length / 2)
+    response.setHeader('content-length', bytes.length)
+    response.write(bytes.subarray(0, half))
+    await finished
+    response.end(bytes.subarray(half))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  api.versions = `http://127.0.0.1:${(server.address() as AddressInfo).port}/versions`
+  api.close = () => {
+    server.closeAllConnections()
+    server.close()
+  }
+  return api
+}
+
+test.describe('an Expo project', () => {
+  // Expo Go is a Mac's: its version is read with macOS's own tool.
+  test.skip(process.platform !== 'darwin', 'Expo projects are on an iPhone, on a Mac')
+
+  test('opens on the iPhone in Expo Go, and the web page stays the user’s choice', async ({
+    launch,
+  }, testInfo) => {
+    const api = await fakeExpoGo(testInfo.outputPath('expo-go'))
+    const env = { GUI_E2E_DEVICE: '1', GUI_E2E_EXPO_VERSIONS: api.versions, CI: '1' }
+    const session = await launch({ fixture: 'vite', open: 'recent', env })
+    const { app, chrome, fixture } = session
+    writeFakeExpo(fixture)
+    await chrome.evaluate((path) => window.gui.openRecent(path), fixture.root)
+
+    // Nothing to choose; its card says what it's getting.
+    await expect(chrome.getByText(/Getting Expo Go… (49|50|51|52)%/)).toBeVisible({
+      timeout: 60_000,
+    })
+    await session.shot('expo-go')
+    expect(await app.evaluate(phone)).toMatchObject({ opened: [], launched: [] })
+    api.finish()
+    await expect(phoneScreen(chrome)).toBeVisible()
+
+    const state = await session.state()
+    const { port } = new URL(state.devServer.url ?? '')
+    expect(state.project?.devCommand).toBe('npx expo start --localhost')
+    expect(state.devServer.command).toBe(`npx expo start --localhost --port ${port}`)
+    const started = await (await fetch(`http://127.0.0.1:${port}/started`)).json()
+    expect(started).toEqual({
+      args: ['start', '--localhost', '--port', port],
+      env: {
+        BROWSER: 'none',
+        EXPO_UNSTABLE_HEADLESS: '1',
+        EXPO_NO_TELEMETRY: '1',
+        NODE_OPTIONS: '--dns-result-order=ipv4first',
+      },
+      tty: true,
+    })
+    const launched = async () =>
+      (await app.evaluate(phone))?.launched as {
+        app: { id: string; version: string; path: string }
+        args: string[]
+      }[]
+    expect(await launched()).toHaveLength(1)
+    const [first] = await launched()
+    expect(first?.app).toMatchObject({ id: 'host.exp.Exponent', version: '58.0.7' })
+    expect(first?.app.path).toBe(join(fixture.userData, 'expo-go', '58-58.0.7.app'))
+    expect(first?.args.slice(0, 2)).toEqual(['--initialUrl', `exp://127.0.0.1:${port}`])
+    // Its web page, a build of its own, isn't loaded behind it.
+    expect(state.preview).toMatchObject({ target: 'iphone', url: null, visible: false })
+
+    await chrome.getByRole('button', { name: 'Reload preview' }).click()
+    await expect.poll(async () => (await launched()).length).toBe(2)
+    await expect(phoneScreen(chrome)).toBeVisible()
+
+    await installToolAgent(session)
+    const [viewport, opened, elsewhere] = await ask(session, [
+      { context: 'The user is viewing the preview' },
+      { name: 'preview_navigate', args: { path: '/explore?a=1' } },
+      { name: 'preview_navigate', args: { path: 'https://example.com/' } },
+    ])
+    expect(said(viewport)).toContain('Expo app running natively in Expo Go')
+    expect(opened.isError ?? false).toBe(false)
+    expect(elsewhere.isError).toBe(true)
+    await expect
+      .poll(async () => (await launched()).at(-1)?.args[1])
+      .toBe(`exp://127.0.0.1:${port}/--/explore?a=1`)
+
+    // The web page, once it's chosen, and the next time.
+    await chrome.evaluate(() => window.gui.setPreviewTarget('web'))
+    await expect.poll(() => pageShown(session)).toBe(true)
+    const { activeTab } = await session.state()
+    await chrome.evaluate((path) => window.gui.openRecent(path), fixture.root)
+    await expect.poll(async () => (await session.state()).activeTab).not.toBe(activeTab)
+    await chrome.evaluate((tab) => window.gui.closeTab(tab), activeTab)
+    await expect
+      .poll(async () => (await session.state()).preview, { timeout: 60_000 })
+      .toMatchObject({ target: 'web', visible: true })
+    expect(api.asked).toEqual(['/versions', '/Expo-Go-58.0.7.tar.gz'])
+    api.close()
+  })
+
+  test('a click in design mode picks the view there, with its component and line', async ({
+    launch,
+  }, testInfo) => {
+    const api = await fakeExpoGo(testInfo.outputPath('expo-go'))
+    api.finish()
+    const env = { GUI_E2E_DEVICE: '1', GUI_E2E_EXPO_VERSIONS: api.versions, CI: '1' }
+    const session = await launch({ fixture: 'vite', open: 'recent', env })
+    const { app, chrome, fixture } = session
+    writeFakeExpo(fixture)
+    const card = `${realpathSync(fixture.root)}/Card.js`
+    writeFileSync(
+      card,
+      'export const Card = () => (\n  <View>\n    <Text>Hello</Text>\n  </View>\n)\n',
+    )
+    let port = 0
+    const metro = await fakeMetro('Fake phone', () => port)
+    writeFileSync(join(fixture.root, 'metro-port'), String(metro.port))
+    const box = [40, 100, 200, 50]
+    const text = {
+      ...{ name: 'Text', owner: 'Card', current: true, text: 'Hello' },
+      ...{ frames: framesOf(1), box },
+    }
+    metro.places = { 1: [card, 3, 5] }
+    metro.found = [[text]]
+    metro.started = Date.now() + 5
+    await chrome.evaluate((path) => window.gui.openRecent(path), fixture.root)
+    await expect(phoneScreen(chrome)).toBeVisible({ timeout: 60_000 })
+    port = Number(new URL((await session.state()).devServer.url ?? '').port)
+
+    const overlay = chrome.locator('[data-device-pick]')
+    const outlined = chrome.locator('[data-device-pick] [data-outline="picked"]')
+    const picked = async () => (await session.chatSnapshot()).meta.selection
+    const failed = async () => (await session.chatSnapshot()).meta.selectionError
+    const on = async () => {
+      await chrome.evaluate(() => window.gui.toggleSelect())
+      await expect(overlay).toContainText('Click a view')
+      const at = await overlay.boundingBox()
+      if (!at) throw new Error('No overlay')
+      return { at, scale: at.width / 390 }
+    }
+    const { at, scale } = await on()
+    const click = () => chrome.mouse.click(at.x + 60 * scale, at.y + 120 * scale)
+    await expect
+      .poll(
+        async () => {
+          if (!(await picked()).length) await click()
+          return picked()
+        },
+        { intervals: [1000], timeout: 20_000 },
+      )
+      .toHaveLength(1)
+    const [view] = await picked()
+    expect(view).toMatchObject({
+      kind: 'element',
+      phone: 'iPhone',
+      tag: 'Text',
+      text: 'Hello',
+      componentStack: ['Card'],
+      source: { file: 'Card.js', line: 3, column: 5 },
+      rect: { x: 40, y: 100, width: 200, height: 50 },
+      viewport: { width: 390, height: 844 },
+    })
+    expect(view?.screenshot).toMatch(/^data:image\/png/)
+    const outline = await outlined.boundingBox()
+    for (const [value, wanted] of [
+      [outline?.x, at.x + 40 * scale],
+      [outline?.y, at.y + 100 * scale],
+      [outline?.width, 200 * scale],
+      [outline?.height, 50 * scale],
+    ])
+      expect(Math.abs((value ?? NaN) - (wanted ?? NaN))).toBeLessThanOrEqual(1)
+    await expect(outlined).toHaveText('1')
+    // Its marker in the message box names its component, file and line.
+    const marker = session.chat.locator('[data-pick-number="1"]')
+    await expect(marker).toContainText('Text')
+    await expect(marker).toHaveAttribute('title', 'Text “Hello”\nCard · Card.js:3')
+    await session.shot('phone-view')
+    // The app got none of it, and picking goes on: a click there again drops it.
+    expect(await app.evaluate(lines)).toEqual([])
+    expect((await session.state()).preview.selecting).toBe(true)
+    await click()
+    await expect.poll(picked).toEqual([])
+    await expect(outlined).toHaveCount(0)
+
+    // A view that can't be told is picked as an area; none at all, and that's said.
+    metro.found = [[{ ...text, frames: framesOf() }]]
+    await click()
+    await expect.poll(picked).toHaveLength(1)
+    expect((await picked())[0]).toMatchObject({ kind: 'region', phone: 'iPhone' })
+    metro.found = []
+    await click()
+    await expect.poll(failed).toBe('Gui couldn’t find that view. Drag an area instead.')
+    expect(await picked()).toHaveLength(1)
+    await session.shot('phone-view-none')
+
+    // The user's own debugger takes the app's place for one; Gui leaves it to it.
+    metro.kick('[NEW_DEBUGGER_OPENED] New debugger opened for the same app instance')
+    const { connections } = metro
+    await expect
+      .poll(async () => {
+        await click()
+        return failed()
+      })
+      .toContain('Another debugger is connected to the app')
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+    expect(metro.connections).toBe(connections)
+
+    // The app opened again, it's Gui's to ask; and the agent gets what was picked.
+    metro.found = [[text]]
+    const launches = async () =>
+      ((await app.evaluate(phone))?.launched as unknown[] | undefined)?.length
+    const before = await launches()
+    await chrome.keyboard.press('Escape')
+    await chrome.evaluate(() => window.gui.reload())
+    await expect.poll(launches).toBe((before ?? 0) + 1)
+    await expect(phoneScreen(chrome)).toBeVisible()
+    await on()
+    await expect
+      .poll(
+        async () => {
+          if ((await picked()).length < 2) await click()
+          return picked()
+        },
+        { intervals: [1000], timeout: 20_000 },
+      )
+      .toHaveLength(2)
+    await installToolAgent(session)
+    const [context] = await ask(session, [{ context: '<selected_element_' }])
+    expect(said(context as ToolResult)).toContain('Source: Card.js:3:5')
+
+    // A view looked for afresh, which takes a while, is nobody's once picking ends, and holds
+    // up nothing after it.
+    metro.sources = [`${realpathSync(fixture.root)}/app?ctx=1f2e3d`]
+    const lookAfresh = async () => {
+      const launched = await launches()
+      writeFileSync(card, `${readFileSync(card, 'utf8')}// ${Math.random()}\n`)
+      await click()
+      await expect.poll(launches).toBe((launched ?? 0) + 1)
+    }
+    const { length: had } = await picked()
+    await lookAfresh()
+    await chrome.keyboard.press('Escape')
+    await on()
+    await chrome.mouse.move(at.x + 20, at.y + 20)
+    await chrome.mouse.down()
+    await chrome.mouse.move(at.x + 120, at.y + 120, { steps: 5 })
+    await chrome.mouse.up()
+    await expect.poll(async () => (await picked()).length).toBe(had + 1)
+    expect((await picked()).at(-1)).toMatchObject({ kind: 'region' })
+    await lookAfresh()
+    await chrome.evaluate(() => window.gui.setPreviewTarget('web'))
+    await new Promise((resolve) => setTimeout(resolve, 2000))
+    expect(await failed()).toBeNull()
+    expect(await picked()).toHaveLength(had + 1)
+    await chrome.evaluate(() => window.gui.setPreviewTarget('iphone'))
+    await expect(phoneScreen(chrome)).toBeVisible({ timeout: 60_000 })
+    // With the server, the connection to its debugger goes.
+    await chrome.evaluate(() => window.gui.stopDevServer())
+    const { length } = metro.asked
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+    expect(metro.asked.length).toBe(length)
+    metro.stop()
+    api.close()
+  })
+
+  test('starts with its own script, steps and environment', async ({ launch }, testInfo) => {
+    const api = await fakeExpoGo(testInfo.outputPath('expo-go'))
+    api.finish()
+    const env = { GUI_E2E_DEVICE: '1', GUI_E2E_EXPO_VERSIONS: api.versions }
+    const session = await launch({ fixture: 'vite', open: 'recent', env })
+    const { chrome, fixture } = session
+    const script = 'APP_VARIANT=development expo start --clear'
+    writeFakeExpo(fixture, script)
+    await chrome.evaluate((path) => window.gui.openRecent(path), fixture.root)
+    await expect(phoneScreen(chrome)).toBeVisible({ timeout: 60_000 })
+    const { project, devServer } = await session.state()
+    const { port } = new URL(devServer.url ?? '')
+    expect(project).toMatchObject({
+      devCommand: 'npm run start -- --localhost',
+      devScript: script,
+    })
+    expect(devServer.command).toBe(`npm run start -- --localhost --port ${port}`)
+    expect(await (await fetch(`http://127.0.0.1:${port}/started`)).json()).toMatchObject({
+      args: ['start', '--clear', '--localhost', '--port', port],
+      env: { APP_VARIANT: 'development', BROWSER: 'none', EXPO_UNSTABLE_HEADLESS: '1' },
+    })
+    expect(existsSync(join(fixture.root, 'pre-ran'))).toBe(true)
+    api.close()
+  })
+
+  test('starts where its own script says', async ({ launch }, testInfo) => {
+    const api = await fakeExpoGo(testInfo.outputPath('expo-go'))
+    api.finish()
+    const env = { GUI_E2E_DEVICE: '1', GUI_E2E_EXPO_VERSIONS: api.versions }
+    const session = await launch({ fixture: 'vite', open: 'recent', env })
+    const { app, chrome, fixture } = session
+    const port = await freePort()
+    writeFakeExpo(fixture, `expo start --lan --port ${port}`)
+    // Another's server there.
+    const other = createServer((_request, response) => response.end('<h1>Another</h1>'))
+    await new Promise<void>((resolve) => other.listen(port, '127.0.0.1', resolve))
+    await chrome.evaluate((path) => window.gui.openRecent(path), fixture.root)
+    const taken = `Port ${port} is in use. Stop what is using it, or take the port out of the start script.`
+    await expect
+      .poll(async () => (await session.state()).devServer, { timeout: 30_000 })
+      .toMatchObject({ status: 'exited', errorLine: taken })
+    await session.shot('expo-port-taken')
+    expect(existsSync(join(fixture.root, 'pre-ran'))).toBe(false)
+    other.closeAllConnections()
+    await new Promise((resolve) => other.close(resolve))
+    await chrome.evaluate(() => window.gui.restartDevServer())
+    await expect(phoneScreen(chrome)).toBeVisible({ timeout: 60_000 })
+    const { devServer } = await session.state()
+    expect(devServer.command).toBe('npm run start')
+    expect(new URL(devServer.url ?? '').port).toBe(String(port))
+    expect((await app.evaluate(phone))?.launched).toMatchObject([
+      { args: expect.arrayContaining([`exp://127.0.0.1:${port}`]) },
+    ])
+    api.close()
+  })
+
+  test('is a web project when its start command serves something else', async ({
+    launch,
+  }, testInfo) => {
+    const api = await fakeExpoGo(testInfo.outputPath('expo-go'))
+    const env = { GUI_E2E_DEVICE: '1', GUI_E2E_EXPO_VERSIONS: api.versions }
+    const session = await launch({ fixture: 'vite', open: 'recent', env })
+    const { chrome, fixture } = session
+    writeFakeExpo(fixture)
+    const book = `require('node:http').createServer((_request, response) => {
+      response.setHeader('content-type', 'text/html')
+      response.end('<!doctype html><h1>' + process.env.EXPO_UNSTABLE_HEADLESS + '</h1>')
+    }).listen(0, '127.0.0.1', function () { console.log('http://localhost:' + this.address().port) })`
+    writeFileSync(join(fixture.root, 'storybook.js'), book)
+    await chrome.evaluate((path) => window.gui.openRecent(path), fixture.root)
+    await expect(chrome.getByText(/Getting Expo Go… \d+%/)).toBeVisible({ timeout: 60_000 })
+    await chrome.evaluate(() => window.gui.setStartCommand({ command: 'node storybook.js' }))
+    await expect.poll(() => pageShown(session), { timeout: 30_000 }).toBe(true)
+    const { project, preview } = await session.state()
+    expect(project?.expo).toBeNull()
+    expect(preview).toMatchObject({ target: 'web', visible: true })
+    expect(await (await fetch(preview.url ?? '')).text()).toContain('undefined')
+    await installToolAgent(session)
+    const [viewport] = await ask(session, [{ context: 'The user is viewing the preview' }])
+    expect(said(viewport as ToolResult)).not.toContain('Expo')
+    api.close()
+  })
+
+  test('without a connection says so, and tries again', async ({ launch }, testInfo) => {
+    const api = await fakeExpoGo(testInfo.outputPath('expo-go'))
+    api.up = false
+    api.finish()
+    const env = { GUI_E2E_DEVICE: '1', GUI_E2E_EXPO_VERSIONS: api.versions }
+    const session = await launch({ fixture: 'vite', open: 'recent', env })
+    const { chrome, fixture } = session
+    writeFakeExpo(fixture)
+    await chrome.evaluate((path) => window.gui.openRecent(path), fixture.root)
+    await expect(
+      chrome.getByText('Gui couldn’t get Expo Go: check your internet connection and try again.'),
+    ).toBeVisible({ timeout: 60_000 })
+    api.up = true
+    await chrome.getByRole('button', { name: 'Try again' }).click()
+    await expect(phoneScreen(chrome)).toBeVisible()
+    api.close()
+  })
+
+  test('closed while it downloads, the download ends', async ({ launch }, testInfo) => {
+    const api = await fakeExpoGo(testInfo.outputPath('expo-go'))
+    const env = { GUI_E2E_DEVICE: '1', GUI_E2E_EXPO_VERSIONS: api.versions }
+    const session = await launch({ fixture: 'vite', open: 'recent', env })
+    const { chrome, fixture } = session
+    writeFakeExpo(fixture)
+    await chrome.evaluate((path) => window.gui.openRecent(path), fixture.root)
+    await expect(chrome.getByText(/Getting Expo Go… \d+%/)).toBeVisible({ timeout: 60_000 })
+    await chrome.evaluate(() => window.gui.setPreviewTarget('web'))
+    await expect.poll(() => pageShown(session), { timeout: 30_000 }).toBe(true)
+    await expect.poll(() => readdirSync(join(fixture.userData, 'expo-go'))).toEqual([])
+    api.close()
   })
 })

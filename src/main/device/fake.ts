@@ -1,6 +1,6 @@
 import { nativeImage } from 'electron'
 import type { DeviceInput } from '../../shared/device'
-import { type DeviceDriver, DeviceError, type DeviceEvents } from './driver'
+import { type DeviceDriver, DeviceError, type DeviceEvents, type PhoneApp } from './driver'
 
 /** Where a fake phone can be told to fail; `stream` is once it's running. */
 export type FakeStage = 'check' | 'start' | 'stream' | 'open' | 'screenshot'
@@ -23,6 +23,7 @@ interface FakeOptions {
 export class FakeDevice implements DeviceDriver {
   readonly inputs: DeviceInput[] = []
   readonly opened: string[] = []
+  readonly launched: { app: PhoneApp; args: readonly string[] }[] = []
   disposed = false
   private on: DeviceEvents | null = null
   private timer: NodeJS.Timeout | null = null
@@ -49,9 +50,18 @@ export class FakeDevice implements DeviceDriver {
     this.timer = setInterval(() => this.frame(), 1000 / (this.options.fps ?? FAKE_FPS))
   }
 
+  named() {
+    return 'Fake phone'
+  }
+
   async open(url: string) {
     this.fails('open', 'open_failed')
     this.opened.push(url)
+  }
+
+  async launch(app: PhoneApp, args: readonly string[]) {
+    this.fails('open', 'open_failed')
+    this.launched.push({ app, args })
   }
 
   input(event: DeviceInput) {

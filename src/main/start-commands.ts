@@ -3,7 +3,7 @@ import { join, posix } from 'node:path'
 import { THIS_COMPUTER } from '../shared/platform'
 import type { StartCommand, StartCommandInput } from '../shared/types'
 import { isLoopback } from './loopback'
-import { type DetectedProject, detectProject, realRelative } from './project'
+import { type DetectedProject, detectProject, realRelative, startsExpo } from './project'
 import { canonical, rootStore } from './root-store'
 
 /**
@@ -102,6 +102,7 @@ export async function resolveProject(
       devScript: custom.command,
       appDir: custom.dir,
       custom,
+      expo: startsExpo(custom.command) ? { port: null, portArg: null } : null,
     },
     apps: detected.apps,
     // The command says what to run: there's nothing to choose.

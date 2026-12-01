@@ -1,5 +1,6 @@
 import { parentPort } from 'node:worker_threads'
 import { type RawSourceMap, SourceMapConsumer } from 'source-map-js'
+import { readCapped } from './capped-body'
 import type { MappedPosition, MapRequest } from './source-map-protocol'
 
 interface IndexSourceMap {
@@ -51,28 +52,10 @@ async function fetchText(url: string): Promise<string | null> {
       await res.body?.cancel()
       return null
     }
-    return await readCapped(res.body)
+    return await readCapped(res.body, MAX_FETCH_BYTES)
   } catch {
     return null
   }
-}
-
-/** Reads a response body as text, giving up past MAX_FETCH_BYTES. */
-async function readCapped(body: ReadableStream<Uint8Array>): Promise<string | null> {
-  const reader = body.getReader()
-  const chunks: Uint8Array[] = []
-  let size = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    if (size > MAX_FETCH_BYTES) {
-      await reader.cancel()
-      return null
-    }
-    chunks.push(value)
-  }
-  return Buffer.concat(chunks).toString('utf8')
 }
 
 function resolveUrl(ref: string, base: string): string {

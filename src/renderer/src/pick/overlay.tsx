@@ -1,5 +1,4 @@
 import {
-  type ReactNode,
   type PointerEvent as ReactPointerEvent,
   useEffect,
   useLayoutEffect,
@@ -17,13 +16,16 @@ import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
 import { ChevronLeft, ChevronRight, Undo2, X } from '../lib/icons'
 import { trackDrag } from '../lib/pointer-drag'
-import { Button, Counter, IconButton, Kbd } from '../lib/ui'
+import { Button, IconButton, Kbd } from '../lib/ui'
 import {
   AreaLabel,
+  ClickHint,
   DRAG_THRESHOLD,
   DraggedArea,
   DragHint,
   isArea,
+  Outline,
+  PickedOutline,
   PickHint,
   place,
   rectBetween,
@@ -210,19 +212,7 @@ export function PickOverlay() {
       )}
     >
       {state.picked.map((picked, i) => (
-        <Outline key={picked.id} rect={picked.rect} kind="picked">
-          {/* The number its marker in the message box shows */}
-          <Counter
-            data-pick-badge={i + 1}
-            className={cn(
-              'absolute shadow-raised',
-              // Inside the corner when the element is at the view's edge, where it'd be cut off.
-              picked.rect.x < 8 || picked.rect.y < 8 ? 'top-0.5 left-0.5' : '-top-2 -left-2',
-            )}
-          >
-            {i + 1}
-          </Counter>
-        </Outline>
+        <PickedOutline key={picked.id} rect={picked.rect} number={i + 1} />
       ))}
       {state.hover && !area && (
         <>
@@ -238,9 +228,7 @@ export function PickOverlay() {
       )}
       {area && <DraggedArea area={area} scale={state.scale} room={view} />}
       <PickHint shown={hintRun !== 0 && hintRun === state.run}>
-        <span>
-          <span className="font-medium text-fg">Click</span> an element
-        </span>
+        <ClickHint what="an element" />
         <DragHint />
         <span>
           <span className="font-medium text-fg">Double-click</span> text to edit it
@@ -600,28 +588,3 @@ const center = (rect: Rect): Point => ({
   x: Math.min(Math.max(rect.x + rect.width / 2, 0), window.innerWidth),
   y: Math.min(Math.max(rect.y + rect.height / 2, 0), window.innerHeight),
 })
-
-function Outline({
-  rect,
-  kind,
-  children,
-}: {
-  rect: Rect
-  kind: 'hover' | 'picked'
-  children?: ReactNode
-}) {
-  return (
-    <div
-      data-outline={kind}
-      className={cn(
-        'pointer-events-none absolute rounded-sm border-accent',
-        kind === 'hover'
-          ? 'border bg-accent-soft'
-          : 'motion-safe:animate-fade-in motion-reduce:animate-row-fade border-2',
-      )}
-      style={place(rect)}
-    >
-      {children}
-    </div>
-  )
-}

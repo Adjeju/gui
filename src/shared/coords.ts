@@ -204,6 +204,10 @@ export function pointsFromDevice(rect: DeviceRect, scale: number): ViewRect {
   return viewRectFromDevice(rect, 1 / scale)
 }
 
+export function pointFromDevice(point: DevicePoint, scale: number): ViewPoint {
+  return viewPoint(point.x / scale, point.y / scale)
+}
+
 export function deviceRectFromPoints(rect: ViewRect, scale: number): DeviceRect {
   return deviceRectFromView(rect, 1 / scale)
 }

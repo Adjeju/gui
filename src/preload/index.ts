@@ -132,6 +132,7 @@ const api: GuiApi = {
   pickElement: send(Send.pickElement),
   pickArea: send(Send.pickArea),
   pickDeviceArea: send(Send.pickDeviceArea),
+  pickDeviceView: send(Send.pickDeviceView),
   editPreviewText: send(Send.editPreviewText),
   pickWheel: send(Send.pickWheel),
   endGuide: send(Send.endGuide),

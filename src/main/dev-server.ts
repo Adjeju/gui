@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import type { IPty } from 'node-pty'
 import type { OutputChunk } from '../shared/ipc'
-import type { DevServerState } from '../shared/types'
+import type { DevServerState, ExpoStart } from '../shared/types'
 import {
   type AddressCandidate,
   findInterval,
@@ -12,6 +12,7 @@ import {
   RECENT_OUTPUT_MS,
   SLOW_START_MS,
 } from './app-address'
+import { EXPO_ENV, expoServerAt, takeExpoPort } from './expo-server'
 import { DEFAULT_SHELL } from './os'
 import { Output } from './output'
 import { listenersOf, listenersOn, loopbackFor, portOpen, processGroups } from './ports'
@@ -153,14 +154,33 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     return origins
   }
 
-  /** `url` is where the app will answer, for a server that doesn't print its address. */
-  async start(command: string, url: string | null = null) {
+  /**
+   * `url` is where the app will answer, for a server that doesn't print its address. `expo` is
+   * an Expo app's server.
+   */
+  async start(command: string, url: string | null = null, expo: ExpoStart | null = null) {
     // A restart or app switch can still be waiting on the old server when its tab closes.
     if (this.proc || this.disposed) return
     this.fixedUrl = url
     const run = ++this.run
     const env = await getShellEnv()
-    if (run !== this.run) return
+    const taken = expo?.portArg ? await takeExpoPort().catch(() => null) : null
+    const own = expo?.port ?? null
+    // The CLI would ask for another port, and nobody answers it.
+    if (own && (await anyLoopbackOpen(own)) && !(await expoServerAt(own, this.cwd))) {
+      if (run === this.run)
+        this.fail(
+          `Port ${own} is in use. Stop what is using it, or take the port out of the start script.`,
+        )
+      return
+    }
+    if (run !== this.run) return taken?.release()
+    const expoPort = taken?.port ?? expo?.port ?? null
+    if (taken) command = `${command}${expo?.portArg} ${taken.port}`
+    if (expoPort) {
+      url = `http://localhost:${expoPort}/`
+      this.fixedUrl = url
+    }
 
     // The last line so far belongs to an earlier run or the install.
     this.pendingLastLine = null
@@ -187,8 +207,9 @@ export class DevServer extends EventEmitter<DevServerEvents> {
 
     let proc: IPty
     try {
-      proc = this.spawn(command, this.cwd, env, run, false)
+      proc = this.spawn(command, this.cwd, env, run, false, expo ? EXPO_ENV : {})
     } catch (error) {
+      taken?.release()
       const message = error instanceof Error ? error.message : String(error)
       this.write(`${ESC}[31mCouldn't start the dev server: ${message}${ESC}[0m\r\n`)
       this.update({
@@ -199,7 +220,9 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       })
       return
     }
-    if (url) {
+    if (taken) proc.onExit(() => taken.release())
+    if (expoPort && url) void this.waitForExpo(url, expoPort, run)
+    else if (url) {
       this.update({ url })
       void this.waitUntilReachable(url, run)
     } else void this.findApp(run)
@@ -347,7 +370,14 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   }
 
   /** Runs `command` in the user's login shell on a fresh PTY; throws if it can't start. */
-  private spawn(command: string, cwd: string, env: NodeJS.ProcessEnv, run: number, task: boolean) {
+  private spawn(
+    command: string,
+    cwd: string,
+    env: NodeJS.ProcessEnv,
+    run: number,
+    task: boolean,
+    extra: Record<string, string | undefined> = {},
+  ) {
     this.stopping = false
     this.task = task
     this.partial = ''
@@ -368,6 +398,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
           TERM: 'xterm-256color',
           TURBO_UI: '0',
           GUI_PATH_FIRST: this.pathFirst ?? undefined,
+          ...extra,
         },
         browser: 'none',
       },
@@ -527,6 +558,22 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       }
       this.pendingLastLine = null
     }, 100)
+  }
+
+  /** For an Expo server whose port is known: running once it says so, and for this project. */
+  private async waitForExpo(url: string, port: number, run: number) {
+    const started = Date.now()
+    const live = () => run === this.run && this.state.status === 'starting'
+    while (live()) {
+      // One of ours there that names the project some other way is this project's too.
+      const late = Date.now() - started > OWNERSHIP_GRACE_MS
+      const ours = late && (await this.ownListenerUrl(new URL(url), port)) !== null
+      if (await expoServerAt(port, ours ? undefined : this.cwd)) {
+        if (live()) this.update({ status: 'running', url })
+        return
+      }
+      await new Promise((resolve) => setTimeout(resolve, 400))
+    }
   }
 
   /** For an address set in Gui: running once something of ours answers there. */

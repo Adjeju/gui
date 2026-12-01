@@ -1,11 +1,11 @@
 import { app } from 'electron'
 import type { DeviceFrame, DeviceInput, DeviceReason } from '../../shared/device'
-import { type DeviceDriver, DeviceError, type DeviceEvents } from './driver'
+import { type DeviceDriver, DeviceError, type DeviceEvents, type PhoneApp } from './driver'
 import { untypeable } from './iphone-input'
 import { type Helper, type Keeper, keepBooted, startHelper } from './iphone-process'
 import type { FromHelper, ToHelper } from './iphone-protocol'
 import { iPhoneProblem, type Machine, neverHadIPhones } from './iphone-setup'
-import { type Claim, type Run, run, Simulators, XCRUN } from './simulators'
+import { bundleOf, type Claim, type Run, run, Simulators, XCRUN } from './simulators'
 
 /** What the driver runs; the tests give their own. */
 export interface IPhoneTools {
@@ -33,6 +33,8 @@ const SETTLE_MS = 60_000
 /** A phone just booted, the first time above all, opens nothing for a while. */
 const OPEN_MS = 180_000
 const OPEN_RETRY_MS = 1000
+/** What simctl's install says of an app for a newer iOS: trying again won't help. */
+const TOO_NEW = /lower than the minimum OS version/
 /**
  * The first time Safari starts on a simulator it reloads itself moments later, and a page it
  * had just begun to load is lost: it sits loading for good. So it starts first, then opens.
@@ -169,24 +171,50 @@ export class IPhone implements DeviceDriver {
     await this.unlessBroken(this.drawn, screenMs, 'stream_failed')
   }
 
-  async open(url: string) {
+  named() {
+    return this.claim?.name ?? null
+  }
+
+  open(url: string) {
+    return this.untilTaken(async (claim, simctl) => {
+      if (claim.isNew) {
+        await simctl('launch', claim.udid, 'com.apple.mobilesafari')
+        await new Promise((resolve) => setTimeout(resolve, this.tools.firstMs))
+      }
+      await simctl('openurl', claim.udid, url)
+      if (claim.isNew) await claim.opened()
+      claim.isNew = false
+    })
+  }
+
+  launch({ id, version, path, refused }: PhoneApp, args: readonly string[]) {
+    return this.untilTaken(async ({ udid }, simctl) => {
+      const installed = await simctl('get_app_container', udid, id).catch(() => null)
+      if (!installed || (await bundleOf(this.tools.run, installed.trim()))?.version !== version) {
+        await simctl('install', udid, path).catch((error: unknown) => {
+          if (!(error instanceof Error && TOO_NEW.test(error.message))) throw error
+          console.error('[gui] iPhone didn’t install the app', error)
+          throw new DeviceError('open_failed', refused)
+        })
+      }
+      await simctl('launch', '--terminate-running-process', udid, id, ...args)
+    })
+  }
+
+  /** Tries until the phone does it: one just booted may not, yet. */
+  private async untilTaken(
+    act: (claim: Claim, simctl: (...args: string[]) => Promise<string>) => Promise<void>,
+  ) {
     const { signal } = this.ended
     const until = Date.now() + OPEN_MS
     while (!signal.aborted && this.claim) {
       try {
-        const { claim } = this
-        const simctl = (...args: string[]) =>
-          this.tools.run(XCRUN, ['simctl', ...args], { signal, timeout: OPEN_MS })
-        if (claim.isNew) {
-          await simctl('launch', claim.udid, 'com.apple.mobilesafari')
-          await new Promise((resolve) => setTimeout(resolve, this.tools.firstMs))
-        }
-        await simctl('openurl', claim.udid, url)
-        if (claim.isNew) await claim.opened()
-        claim.isNew = false
-        return
+        return await act(this.claim, (...args) =>
+          this.tools.run(XCRUN, ['simctl', ...args], { signal, timeout: OPEN_MS }),
+        )
       } catch (error) {
         if (signal.aborted) return
+        if (error instanceof DeviceError) throw error
         if (Date.now() > until) {
           console.error('[gui] iPhone couldn’t open the app', error)
           throw new DeviceError('open_failed', 'The iPhone couldn’t open the app. Try again.')

@@ -76,12 +76,13 @@ export interface DeviceProblem {
 
 /**
  * `off` and the problems are where a phone rests; nothing of it runs then. `name` is null
- * until the phone to start is known.
+ * until the phone to start is known; `doing` is what it's busy with, in plain words, when that
+ * isn't the phone itself.
  */
 export type DeviceState =
   | { status: 'off' }
   | { status: 'checking' }
-  | { status: 'starting'; name: string | null }
+  | { status: 'starting'; name: string | null; doing?: string }
   | RunningDevice
   | DeviceProblem
 

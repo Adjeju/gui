@@ -6,6 +6,7 @@ import {
   type DeviceKind,
   type DeviceProblem,
   type DeviceState,
+  type RunningDevice,
 } from '../../shared/device'
 import type { track } from '../analytics'
 import type { ProjectResources } from '../project-resources'
@@ -15,6 +16,27 @@ import { deviceUrl } from './url'
 
 /** Counts a usage event (analytics.ts, which needs Electron). */
 type Track = typeof track
+
+/** The phone, to what opens the app on it. */
+export interface Opening {
+  /** Aborts once the phone is over. */
+  signal: AbortSignal
+  /**
+   * The phone isn't to be seen until this opening is over: ever, if it hasn't been yet, or
+   * because of `doing` (shared/device.ts).
+   */
+  busy(doing?: string): void
+  /** The phone, once it runs; null when the app's address is another by then. */
+  ready(): Promise<DeviceDriver | null>
+}
+
+/** Opens the app at `url` on a phone, afresh. */
+export type OpenApp = (url: string, phone: Opening) => Promise<void>
+
+/** In the phone's browser. */
+export const openPage: OpenApp = async (url, phone) => {
+  await (await phone.ready())?.open(deviceUrl(url))
+}
 
 /**
  * One phone in one project's opening: started once, over when it's disposed or it fails.
@@ -32,6 +54,21 @@ export class DeviceSession {
   private opened: string | null = null
   private opening = false
   private readonly readyWaiters = new Set<(state: DeviceState) => void>()
+  /** Nothing the phone needs is missing here. */
+  private checked = false
+  /** What the driver says it is, once it runs, and what it's called until then */
+  private device: RunningDevice | null = null
+  private name: string | null = null
+  /** An opening keeps the phone out of sight (`Opening.busy`), and why */
+  private hidden = false
+  private doing: string | undefined
+  /** It has been seen. */
+  private seen = false
+  private readonly closing = new AbortController()
+  private runs!: () => void
+  private readonly running = new Promise<void>((resolve) => {
+    this.runs = resolve
+  })
 
   /** `live`: the opening it belongs to still has it. `changed` is told of every state, `track` of usage. */
   constructor(
@@ -40,6 +77,7 @@ export class DeviceSession {
     private readonly live: () => boolean,
     private readonly changed: (state: DeviceState) => void,
     private readonly track: Track,
+    private readonly open: OpenApp = openPage,
   ) {}
 
   get state() {
@@ -89,10 +127,12 @@ export class DeviceSession {
       const check = await this.driver.check()
       if (!this.going) return
       if (check.status !== 'off') return this.fail(check)
+      this.checked = true
       this.set({ status: 'starting', name: null })
+      void this.openApp()
       await this.driver.start(this.events)
       // Reading it through the getter: the driver changed it meanwhile.
-      if (this.going && this.state.status !== 'running') {
+      if (this.going && !this.device) {
         throw new Error('The phone started without its screen')
       }
     } catch (error) {
@@ -104,13 +144,13 @@ export class DeviceSession {
   setUrl(url: string | null) {
     this.url = url
     if (!url) this.opened = null
-    void this.openPage()
+    void this.openApp()
   }
 
-  /** The app's page again, where it starts (Reload). */
+  /** The app again, where it starts (Reload). */
   reopen() {
     this.opened = null
-    void this.openPage()
+    void this.openApp()
   }
 
   input(event: DeviceInput) {
@@ -170,6 +210,8 @@ export class DeviceSession {
     if (this.ended) return this.ended
     this.pipe?.close()
     this.pipe = null
+    this.closing.abort()
+    this.runs()
     this.ended = this.driver
       .dispose()
       .catch((error: unknown) => console.error('[gui] device teardown failed', error))
@@ -198,26 +240,56 @@ export class DeviceSession {
     state: (state) => {
       if (!this.going) return
       if (state.status === 'failed' || state.status === 'needs_setup') return this.fail(state)
-      this.set(state)
-      if (!this.going || state.status !== 'running') return
-      // Whoever was watching it start has drawn nothing yet.
-      if (this.pipe) this.driver.refresh()
-      // Runs synchronously up to its first await (or resolves waiters right away when no URL is
-      // set), so whenReady never races ahead of the first openPage().
-      void this.openPage()
+      if (state.status === 'running') this.device = state
+      else if (state.status === 'starting') this.name = state.name
+      this.show()
+      if (state.status === 'running') this.runs()
     },
   }
 
-  /** Opens the app's page if the phone isn't on it; the newest address wins. */
-  private async openPage() {
-    if (this.opening) return
+  /** The phone as it's to be seen now. */
+  private show() {
+    const { device, doing } = this
+    if (!device || this.hidden) {
+      const name = device?.name ?? this.name
+      return this.set({ status: 'starting', name, ...(doing && { doing }) })
+    }
+    if (!this.seen) this.track('phone_preview_started', { kind: this.kind })
+    this.seen = true
+    this.set(device)
+    // Whoever was watching it start has drawn nothing yet.
+    if (this.pipe) this.driver.refresh()
+    if (this.going && !this.openingPage) this.resolveWaiters(device)
+  }
+
+  /** Opens the app if the phone isn't on it; the newest address wins. */
+  private async openApp() {
+    if (this.opening || !this.checked) return
     this.opening = true
     try {
-      while (this.going && this.current.status === 'running') {
+      while (this.going) {
         const { url } = this
         if (!url || url === this.opened) break
         this.opened = url
-        await this.driver.open(deviceUrl(url))
+        await this.open(url, {
+          signal: this.closing.signal,
+          busy: (doing) => {
+            if (!this.going || (!doing && this.seen)) return
+            this.lift()
+            this.hidden = true
+            this.doing = doing
+            this.show()
+          },
+          ready: async () => {
+            await this.running
+            return this.going && this.url === url ? this.driver : null
+          },
+        })
+      }
+      if (this.going && this.hidden) {
+        this.hidden = false
+        this.doing = undefined
+        this.show()
       }
     } catch (error) {
       if (this.going) {
@@ -225,8 +297,10 @@ export class DeviceSession {
       }
     } finally {
       this.opening = false
-      if (this.current.status === 'running') {
-        this.resolveWaiters(this.going ? this.current : CLOSED_STATE)
+      if (!this.going) {
+        this.resolveWaiters(CLOSED_STATE)
+      } else if (this.current.status === 'running' && !this.openingPage) {
+        this.resolveWaiters(this.current)
       }
     }
   }
@@ -253,11 +327,10 @@ export class DeviceSession {
     for (const done of waiters) done(state)
   }
 
-  /** Counts it coming up, and how it failed. */
+  /** Counts how it failed. */
   private count(state: DeviceState) {
     const { kind } = this
-    if (state.status === 'running') this.track('phone_preview_started', { kind })
-    else if (state.status === 'failed' || state.status === 'needs_setup') {
+    if (state.status === 'failed' || state.status === 'needs_setup') {
       this.track('phone_preview_failed', { kind, reason: state.reason })
     }
   }
@@ -292,6 +365,7 @@ export function showDevice(
   driver: DeviceDriver,
   changed: (state: DeviceState, session: DeviceSession) => void,
   track: Track,
+  open?: OpenApp,
 ): DeviceSession {
   resources.closeDevice()
   const { generation } = resources
@@ -301,6 +375,7 @@ export function showDevice(
     () => resources.stillCurrent(generation) && resources.device === session,
     (state) => changed(state, session),
     track,
+    open,
   )
   resources.device = session
   void session.start()

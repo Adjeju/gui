@@ -137,15 +137,21 @@ export function needsSetup(health: AgentHealth | null) {
 
 /**
  * What a new project starts from: an empty folder, or a small app that already runs (Vite,
- * React and Tailwind) so the preview shows something to point at right away.
+ * React and Tailwind, or Expo) so the preview shows something to point at right away.
  */
-export type ProjectTemplate = 'blank' | 'website' | 'dashboard'
+export type ProjectTemplate = 'blank' | 'website' | 'dashboard' | 'mobile'
 
 export const PROJECT_TEMPLATES: readonly { id: ProjectTemplate; name: string }[] = [
   { id: 'website', name: 'Website' },
   { id: 'dashboard', name: 'Dashboard' },
+  { id: 'mobile', name: 'Mobile app' },
   { id: 'blank', name: 'Blank' },
 ]
+
+/** The ones to offer on a machine that can show these phones: a mobile app needs an iPhone. */
+export function projectTemplates(devices: readonly DeviceKind[]) {
+  return PROJECT_TEMPLATES.filter(({ id }) => id !== 'mobile' || devices.includes('iphone'))
+}
 
 export function isProjectTemplate(value: unknown): value is ProjectTemplate {
   return PROJECT_TEMPLATES.some((template) => template.id === value)
@@ -169,6 +175,15 @@ export interface ProjectInfo {
    * production build (`next start`), to say why nothing starts. Null otherwise.
    */
   productionScript: string | null
+  /** An Expo app, which a phone shows in Expo Go: how its server is started. Null for any other. */
+  expo: ExpoStart | null
+}
+
+export interface ExpoStart {
+  /** The port its own script names */
+  port: number | null
+  /** What goes between the command and a free port Gui gives it; null when Gui gives it none */
+  portArg: string | null
 }
 
 /**
@@ -486,6 +501,12 @@ export interface PreviewAgentState {
   outside: boolean
 }
 
+export interface PhonePicks {
+  /** `number` is its marker's in the message box */
+  picked: { id: string; number: number; rect: Rect }[]
+  busy: boolean
+}
+
 export interface PreviewState {
   url: string | null
   loading: boolean
@@ -509,6 +530,8 @@ export interface PreviewState {
    */
   zoom: number
   selecting: boolean
+  /** While selecting on a phone: what's been picked there, in points, and whether one is being read */
+  phonePicks: PhonePicks
   /** The rulers are on (⇧R, View → Rulers): Gui's pref, the same in every tab */
   rulers: boolean
   /** Element picking is only allowed on the local app, not off-site pages */
@@ -842,6 +865,12 @@ export interface ElementContext {
   /** Missing in history saved before areas could be picked */
   kind?: 'element'
   id: string
+  /**
+   * The phone it's a view on, rather than an element of the page: "iPhone". Its pixels are
+   * points, its tag is the component the source names there, and of CSS and the DOM there's
+   * nothing.
+   */
+  phone?: string
   url: string
   viewport: { width: number; height: number }
   tag: string

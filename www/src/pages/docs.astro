@@ -114,8 +114,8 @@ const shortcuts = [
     React (Vite and Next.js) and Astro, Gui also finds the source file of each element.
   </p>
   <p>
-    To start from nothing, click <strong>New project…</strong> and choose Website, Dashboard, or
-    Blank.
+    To start from nothing, click <strong>New project…</strong> and choose Website, Dashboard,
+    Mobile app, or Blank. Mobile app is an Expo app for the iPhone, and only a Mac offers it.
   </p>
   <p>
     Each project opens in its own tab, with its own preview, chat, dev server and agent. ⌘T
@@ -261,8 +261,21 @@ const shortcuts = [
   </p>
   <p>
     The agent can switch the preview to the iPhone, see its screen, and tap, scroll and type on it.
-    In design mode, drag over part of the screen to send that area to the chat. You cannot select
-    one element on the phone, and rulers and <strong>Record</strong> are for the web page only.
+    In design mode, drag over part of the screen to send that area to the chat. On a web page in
+    the phone’s Safari, you cannot select one element. Rulers and <strong>Record</strong> are for
+    the web page only.
+  </p>
+  <p>
+    An Expo project opens on the iPhone by itself. Gui starts its server, downloads Expo Go (the
+    app that runs an Expo project, about 150 MB, one time for each Expo version), and opens your
+    app in it. Reload starts the app again. In design mode, click a view to select it: Gui finds
+    the component and the line of your code that made it, as it does on a web page. Gui works
+    with Expo SDK 54 and later. A project with its own native code needs a development build,
+    which Gui does not make.
+  </p>
+  <p>
+    Expo Go allows one debugger, and Gui uses it to find views. If you connect React Native
+    DevTools, Gui cannot find views until you click Reload.
   </p>
   <p>
     The iPhone needs macOS 14 or later, Xcode, and an iOS simulator from Xcode’s{' '}

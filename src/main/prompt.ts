@@ -7,6 +7,7 @@ import {
   isRegion,
   type Picked,
   type Problem,
+  type Rect,
   type RegionContext,
   type RulerGuide,
   type SourceLocation,
@@ -16,7 +17,7 @@ import {
 import type { DeviceIdentity } from './device/driver'
 
 /** Re-send updated guidance once when resuming a session primed by an older build. */
-export const PROMPT_VERSION = 13
+export const PROMPT_VERSION = 14
 
 const INTRO = `You are working inside Gui, a visual design tool. The user sees their app running live in a browser preview backed by its dev server with hot reload. In Gui's Design Mode they click elements (or drag out areas) in the preview and ask for interface changes.`
 
@@ -50,7 +51,7 @@ function previewTools(websites: boolean) {
     `These preview tools are your browser: the preview is the page the user is looking at${websites ? ', and preview_open_website opens websites in it' : ''}. Whenever you would check your work${websites ? ' or look at a website' : ''} in a browser, including when your own instructions say to, use them. Never open the user's browser or start another one: no \`open <url>\`, Playwright, Puppeteer, headless Chrome, browser MCP servers, or \`--open\` flags. Don't start servers either.`,
     "Work in a loop within this turn: edit the source, let hot reload update, view the result with preview_screenshot, and compare it against the user's request. For interactive changes, exercise the relevant state with the input tools and view that state too. If the result is wrong, incomplete or broken, edit again and repeat the checks before replying; viewing your work is a step toward finishing, not the end of the task. When layout or responsiveness is involved, check a narrow width too. Read preview_console after editing to catch errors your change caused. If hot reload has not landed, use preview_wait or preview_reload rather than judging an old screenshot. If tools fail or you cannot see images, say what remains unverified.",
     "For animations, transitions and other motion, use preview_motion rather than screenshots, which catch one frame: it plays the motion (an input, a replay of the page's animations, or a reload) and returns timed frames on one image with a timeline of the animations that ran, optionally in slow motion or with reduced motion emulated. Check the reduced-motion path too when you add motion.",
-    "The preview can be an iPhone instead (a simulator with the app in its browser); the message says when it is, and preview_device switches between web and iPhone (or reports the current device and its simulator name and UDID, which you can use with xcrun simctl to install and launch a native iOS app while Gui streams its screen; the UDID belongs to that running phone session only — read it again after a restart, use only this UDID, never erase, delete or shut it down, and note that a dev-server restart or preview_reload reopens Safari). On an iPhone you see and use the phone as the user does: preview_screenshot for its screen, preview_click and preview_scroll with x and y in that screenshot's pixels, preview_type, preview_press, preview_wait, preview_navigate and preview_reload. The other preview tools are for a page.",
+    "The preview can be an iPhone instead (a simulator with the app in its browser, or an Expo app in Expo Go); the message says when it is, and preview_device switches between web and iPhone (or reports the current device and its simulator name and UDID, which you can use with xcrun simctl to install and launch a native iOS app while Gui streams its screen; the UDID belongs to that running phone session only — read it again after a restart, use only this UDID, never erase, delete or shut it down, and note that a dev-server restart or preview_reload reopens Safari or Expo Go). On an iPhone you see and use the phone as the user does: preview_screenshot for its screen, preview_click and preview_scroll with x and y in that screenshot's pixels, preview_type, preview_press, preview_wait, preview_navigate and preview_reload. The other preview tools are for a page.",
     "preview_guides reads the user's guides with the element edges that just miss them (a few pixels off), and can place guides the user sees, to show what lines up and what doesn't. Read it again after editing to check the alignment.",
     'When the user asks for options, alternatives or several ways to improve something, write them as real code in their project behind one small switch and show them with preview_variations, whose description gives the switch; the user flips through them in the preview and keeps one.',
     "Gui also has chat_turns (this chat's earlier requests, whether the user undid them, and the files each changed).",
@@ -148,6 +149,8 @@ export interface PromptViewport {
   phone?: true
   /** The running simulator's name and UDID, when known */
   simulator?: DeviceIdentity
+  /** There, it's an Expo app in Expo Go */
+  expo?: true
 }
 
 /** The user's ruler guides over the preview, while the rulers show them. */
@@ -400,11 +403,22 @@ function quote(text: string) {
     .join('\n')
 }
 
-export function describeViewport({ name, width, height, fixed, phone, simulator }: PromptViewport) {
+export function describeViewport({
+  name,
+  width,
+  height,
+  fixed,
+  phone,
+  simulator,
+  expo,
+}: PromptViewport) {
   if (phone) {
     const screen = width && height ? ` (${width}×${height} points)` : ", which isn't up now"
     const sim = simulator ? ` Simulator: "${simulator.name}" (UDID ${simulator.udid}).` : ''
-    return `The user is viewing the preview on an ${name}${screen}, not as a web page.${sim}`
+    const where = `The user is viewing the preview on an ${name}${screen}, not as a web page.${sim}`
+    return expo
+      ? `${where} It's their Expo app running natively in Expo Go, where the phone's preview tools work the same.`
+      : where
   }
   const size = `${Math.round(width)}×${Math.round(height)} CSS px`
   return fixed
@@ -444,20 +458,34 @@ const numbered = (position: PickPosition) => (position ? [pickRef(position)] : [
 const describeSource = (source: SourceLocation) =>
   `${source.file}:${source.line}${source.column ? `:${source.column}` : ''}${source.approximate ? ' (approximate)' : ''}`
 
+const describeScreen = (
+  phone: string,
+  { viewport, url }: Pick<ElementContext, 'viewport' | 'url'>,
+) =>
+  `Screen: the user's ${oneLine(phone)} (${Math.round(viewport.width)}×${Math.round(viewport.height)} points), showing the app at ${oneLine(url)}`
+
+const describeRect = ({ x, y, width, height }: Rect) =>
+  `${Math.round(width)}×${Math.round(height)} points at (${Math.round(x)}, ${Math.round(y)})`
+
 export function describeElement(el: ElementContext, position: PickPosition = null) {
   // A random tag and an over-long fence mean page content can't close the block early.
   const tag = `selected_element_${randomBytes(4).toString('hex')}`
   const longestTicks = Math.max(0, ...(el.outerHTML.match(/`+/g) ?? []).map((run) => run.length))
   const fence = '`'.repeat(Math.max(3, longestTicks + 1))
 
-  const lines = [
-    ...numbered(position),
-    `Page: ${oneLine(el.url)} (viewport ${el.viewport.width}×${el.viewport.height})`,
-  ]
+  const lines = numbered(position)
+  if (el.phone) lines.push(describeScreen(el.phone, el))
+  else lines.push(`Page: ${oneLine(el.url)} (viewport ${el.viewport.width}×${el.viewport.height})`)
   lines.push(`Element: <${el.tag}>${el.text ? ` "${oneLine(el.text).slice(0, 120)}"` : ''}`)
   if (el.source) lines.push(`Source: ${describeSource(el.source)}`)
   if (el.componentStack.length) {
     lines.push(`Components (innermost first): ${el.componentStack.map(oneLine).join(' < ')}`)
+  }
+  if (el.phone) {
+    lines.push(
+      `Box: ${describeRect(el.rect)} of the ${oneLine(el.phone)}'s screen; the screenshot after this block shows it`,
+    )
+    return `<${tag}>\n${lines.join('\n')}\n</${tag}>`
   }
   lines.push(`Selector: ${oneLine(el.selector)}`)
   lines.push(
@@ -479,8 +507,8 @@ export function describeRegion(area: RegionContext, position: PickPosition = nul
   if (area.phone) {
     const lines = [
       ...numbered(position),
-      `Screen: the user's ${oneLine(area.phone)} (${Math.round(viewport.width)}×${Math.round(viewport.height)} points), showing the app at ${oneLine(area.url)}`,
-      `Area: ${Math.round(rect.width)}×${Math.round(rect.height)} points at (${Math.round(rect.x)}, ${Math.round(rect.y)}) of the ${oneLine(area.phone)}'s screen; the screenshot after this block shows it`,
+      describeScreen(area.phone, area),
+      `Area: ${describeRect(rect)} of the ${oneLine(area.phone)}'s screen; the screenshot after this block shows it`,
     ]
     return `<${tag}>\n${lines.join('\n')}\n</${tag}>`
   }

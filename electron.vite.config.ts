@@ -52,6 +52,7 @@ export default defineConfig({
         input: {
           index: resolve('src/main/index.ts'),
           'source-map-worker': resolve('src/main/source-map-worker.ts'),
+          'metro-map-worker': resolve('src/main/metro-map-worker.ts'),
           'history-worker': resolve('src/main/history-worker.ts'),
           'history-read-worker': resolve('src/main/history-read-worker.ts'),
           'iphone-helper': resolve('src/main/device/iphone-helper.ts'),

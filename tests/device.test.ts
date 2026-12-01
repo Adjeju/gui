@@ -2,7 +2,7 @@ import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import type { DeviceDriver, DeviceEvents } from '../src/main/device/driver'
 import { FakeDevice, type FakeStage } from '../src/main/device/fake'
 import { FramePipe, type FramePort } from '../src/main/device/frames'
-import { type DeviceSession, showDevice } from '../src/main/device/session'
+import { type DeviceSession, type OpenApp, showDevice } from '../src/main/device/session'
 import { deviceUrl } from '../src/main/device/url'
 import { ProjectResources } from '../src/main/project-resources'
 import { MAX_DEVICE_FRAMES_IN_FLIGHT, MAX_DEVICE_TEXT } from '../src/shared/bounded'
@@ -69,7 +69,9 @@ class TestPort implements FramePort {
   }
 }
 
-function show(resources: ProjectResources, driver: DeviceDriver = fake()) {
+const GO = { id: 'app', version: '1', path: '/app', refused: 'No.' }
+
+function show(resources: ProjectResources, driver: DeviceDriver = fake(), open?: OpenApp) {
   const states: DeviceState[] = []
   const usage: unknown[] = []
   const session = showDevice(
@@ -78,6 +80,7 @@ function show(resources: ProjectResources, driver: DeviceDriver = fake()) {
     driver,
     (state) => states.push(state),
     (event, ...props) => usage.push([event, ...props]),
+    open,
   )
   return { session, states, usage }
 }
@@ -264,6 +267,95 @@ describe('device session', () => {
       'http://127.0.0.1:2/two',
       'http://127.0.0.1:2/two',
     ])
+  })
+
+  test('an opening can keep the phone out of sight, and say why', async () => {
+    const driver = fake()
+    const asked: string[] = []
+    let opened!: () => void
+    const open: OpenApp = async (url, phone) => {
+      phone.busy()
+      phone.busy('Getting the app… 40%')
+      asked.push(url)
+      await (await phone.ready())?.launch(GO, [url])
+      await new Promise<void>((resolve) => {
+        opened = resolve
+      })
+    }
+    const { session, states, usage } = show(opening(), driver, open)
+    session.setUrl('http://localhost:1/')
+    await until(() => driver.launched.length === 1)
+    expect(states.at(-1)).toEqual({
+      status: 'starting',
+      name: 'Fake phone',
+      doing: 'Getting the app… 40%',
+    })
+    session.input({ kind: 'key', key: 'home' })
+    expect(driver.inputs).toEqual([])
+    expect(usage).toEqual([])
+    opened()
+    await running(session)
+    // Reload: the phone stays in sight unless the app has to be got again.
+    let before = states.length
+    session.reopen()
+    await until(() => driver.launched.length === 2)
+    expect(states.slice(before).map(({ status }) => status)).toEqual(['starting'])
+    opened()
+    await running(session)
+    before = states.length
+    session.setUrl('http://localhost:2/')
+    await until(() => driver.launched.length === 3)
+    opened()
+    await running(session)
+    expect(driver.opened).toEqual([])
+    expect(driver.launched[2]).toEqual({ app: GO, args: ['http://localhost:2/'] })
+    expect(usage).toEqual([['phone_preview_started', { kind: 'iphone' }]])
+  })
+
+  test('once seen, an opening that doesn’t say why leaves the phone in sight', async () => {
+    const driver = fake()
+    const open: OpenApp = async (url, phone) => {
+      phone.busy()
+      await (await phone.ready())?.launch(GO, [url])
+    }
+    const { session, states } = show(opening(), driver, open)
+    session.setUrl('http://localhost:1/')
+    await running(session)
+    const before = states.length
+    session.reopen()
+    await until(() => driver.launched.length === 2)
+    expect(states.length).toBe(before)
+  })
+
+  test('an opening ends with the phone, and with the server', async () => {
+    const resources = opening()
+    const driver = fake()
+    let given: unknown
+    let signal!: AbortSignal
+    let go!: () => void
+    const open: OpenApp = async (_url, phone) => {
+      signal = phone.signal
+      phone.busy('Getting the app…')
+      await new Promise<void>((resolve) => {
+        go = resolve
+      })
+      given = await phone.ready()
+    }
+    const { session } = show(resources, driver, open)
+    session.setUrl('http://localhost:1/')
+    await until(() => go !== undefined)
+    session.setUrl(null)
+    go()
+    await running(session)
+    expect(given).toBeNull()
+    expect(signal.aborted).toBe(false)
+    given = undefined
+    session.setUrl('http://localhost:1/')
+    await until(() => session.state.status === 'starting')
+    resources.closeDevice()
+    expect(signal.aborted).toBe(true)
+    go()
+    await until(() => given === null)
   })
 
   const failures = [

@@ -5,7 +5,16 @@ import {
   useRef,
   useState,
 } from 'react'
-import { deviceFromView, deviceRectFromView, viewPoint, viewRectFrom } from '../../../shared/coords'
+import {
+  deviceFromView,
+  deviceRectFromPoints,
+  deviceRectFromView,
+  type ViewPoint,
+  viewPoint,
+  viewPointFrom,
+  viewRectFrom,
+  viewRectFromDevice,
+} from '../../../shared/coords'
 import {
   DEVICE_NEED_KEY,
   DEVICE_PORT,
@@ -14,10 +23,20 @@ import {
   type DeviceInput,
   type RunningDevice,
 } from '../../../shared/device'
-import type { Point, Rect } from '../../../shared/types'
+import type { PhonePicks, Point, Rect } from '../../../shared/types'
 import { gui } from '../lib/api'
+import { cn } from '../lib/cn'
 import { Button } from '../lib/ui'
-import { DRAG_THRESHOLD, DraggedArea, DragHint, isArea, PickHint, rectBetween } from '../pick/area'
+import {
+  ClickHint,
+  DRAG_THRESHOLD,
+  DraggedArea,
+  DragHint,
+  isArea,
+  PickedOutline,
+  PickHint,
+  rectBetween,
+} from '../pick/area'
 import { DeviceFrame as FrameEdge } from './device-frame'
 import { FramePainter } from './device-frames'
 import {
@@ -41,12 +60,18 @@ export function DeviceScreen({
   session,
   selecting,
   agentActive = false,
+  picks,
+  views,
 }: {
   device: RunningDevice
   session: string
   /** Design mode is on: a drag picks an area, and the phone gets none of it */
   selecting: boolean
   agentActive?: boolean
+  /** What's been picked there */
+  picks: PhonePicks
+  /** A click picks a view: it's an Expo app's screen */
+  views: boolean
 }) {
   const area = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -163,8 +188,15 @@ export function DeviceScreen({
         <AreaPick
           bounds={bounds}
           radius={radius}
-          scale={placed.scale * scale}
-          onPick={(area) =>
+          device={device}
+          scale={placed.scale}
+          picks={picks}
+          onView={
+            views
+              ? (at) => gui.pickDeviceView(session, devicePixelAt(at, placed.scale, screen))
+              : null
+          }
+          onArea={(area) =>
             gui.pickDeviceArea(session, deviceRectFromView(viewRectFrom(area), placed.scale))
           }
         />
@@ -174,19 +206,26 @@ export function DeviceScreen({
 }
 
 /**
- * Design mode over the phone's screen at `bounds`, as over the page (pick/overlay.tsx), but
- * for areas only: there's no element to click. `scale` is view pixels per point.
+ * Design mode over the phone's screen at `bounds`, as over the page (pick/overlay.tsx): a drag
+ * picks an area, and a click a view where it's an app whose views Gui finds. `scale` is view
+ * pixels per device pixel.
  */
 function AreaPick({
   bounds,
   radius,
+  device,
   scale,
-  onPick,
+  picks,
+  onView,
+  onArea,
 }: {
   bounds: Rect
   radius: number
+  device: RunningDevice
   scale: number
-  onPick: (area: Rect) => void
+  picks: PhonePicks
+  onView: ((at: ViewPoint) => void) | null
+  onArea: (area: Rect) => void
 }) {
   const overlay = useRef<HTMLDivElement>(null)
   const press = useRef<{ start: Point; dragging: boolean } | null>(null)
@@ -215,7 +254,10 @@ function AreaPick({
       aria-label="Design mode"
       tabIndex={-1}
       data-device-pick=""
-      className="absolute cursor-crosshair touch-none outline-none"
+      className={cn(
+        'absolute touch-none outline-none',
+        picks.busy ? 'cursor-progress' : 'cursor-crosshair',
+      )}
       style={{
         left: bounds.x,
         top: bounds.y,
@@ -227,6 +269,7 @@ function AreaPick({
         if (event.button !== 0) return
         event.currentTarget.setPointerCapture(event.pointerId)
         press.current = { start: pointAt(event), dragging: false }
+        if (onView) setHint(false)
       }}
       onPointerMove={(event) => {
         const pressed = press.current
@@ -243,7 +286,8 @@ function AreaPick({
         if (!pressed || event.button !== 0) return
         letGo()
         const picked = rectBetween(pressed.start, pointAt(event))
-        if (pressed.dragging && isArea(picked)) onPick(picked)
+        if (pressed.dragging && isArea(picked)) onArea(picked)
+        else if (!picks.busy) onView?.(viewPointFrom(pressed.start))
       }}
       onPointerCancel={letGo}
       onContextMenu={(event) => event.preventDefault()}
@@ -256,8 +300,18 @@ function AreaPick({
         else gui.stopSelecting()
       }}
     >
-      {area && <DraggedArea area={area} scale={scale} room={bounds} radius={radius} />}
+      {picks.picked.map(({ id, number, rect }) => (
+        <PickedOutline
+          key={id}
+          number={number}
+          rect={viewRectFromDevice(deviceRectFromPoints(viewRectFrom(rect), device.scale), scale)}
+        />
+      ))}
+      {area && (
+        <DraggedArea area={area} scale={scale * device.scale} room={bounds} radius={radius} />
+      )}
       <PickHint shown={hint} inset={radius}>
+        {onView && <ClickHint what="a view" />}
         <DragHint />
       </PickHint>
     </div>

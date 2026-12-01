@@ -179,6 +179,23 @@ export const MAX_DEVICE_FRAMES_IN_FLIGHT = 4
  */
 export const MAX_DEVICE_TEXT = 1000
 
+/** Expo Go (main/device/expo.ts): what Expo says there is, an archive, what that unpacks to, and how many are kept. */
+export const MAX_EXPO_VERSIONS = 4 * 1024 * 1024
+export const MAX_EXPO_GO_ARCHIVE = 512 * 1024 * 1024
+export const MAX_EXPO_GO_UNPACKED = 2 * 1024 * 1024 * 1024
+export const MAX_EXPO_GO_KEPT = 2
+
+/**
+ * What's read of an Expo app and its server to find the view under a click (main/device/expo-views.ts):
+ * one answer, the source map of the app's code (a new project's is 8 to 15 MB, with an app's
+ * libraries several times that) and its arrays and objects, the project's files named in it, and a source file.
+ */
+export const MAX_EXPO_ANSWER = 4 * 1024 * 1024
+export const MAX_EXPO_MAP = 48 * 1024 * 1024
+export const MAX_EXPO_MAP_PARTS = 1_000_000
+export const MAX_EXPO_SOURCES = 10_000
+export const MAX_EXPO_SOURCE = 2 * 1024 * 1024
+
 /**
  * Usage events (main/analytics.ts) waiting to be sent, including ones a failed send kept for
  * the next try; past it the oldest go. One request carries at most a batch of them.

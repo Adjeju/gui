@@ -1,6 +1,7 @@
 import type { BoardSession } from './board-session'
 import type { ChatController } from './chat'
 import type { DevServer } from './dev-server'
+import type { ExpoViews } from './device/expo-views'
 import type { DeviceSession } from './device/session'
 import type { RunningMcpServer } from './mcp-server'
 import type { PreviewTools } from './preview-tools'
@@ -18,6 +19,8 @@ export class ProjectResources {
   devServer: DevServer | null = null
   /** The phone the preview shows, when it isn't the web page (device/session.ts) */
   device: DeviceSession | null = null
+  /** Finds an Expo app's views on that phone (device/expo-views.ts) */
+  expoViews: ExpoViews | null = null
   terminals: Terminals | null = null
   chat: ChatController | null = null
   recordings: Recordings | null = null
@@ -97,8 +100,10 @@ export class ProjectResources {
 
   /** Ends the phone, if there is one. Nothing waits: the next phone waits for what it held. */
   closeDevice() {
-    const { device } = this
+    const { device, expoViews } = this
     this.device = null
+    this.expoViews = null
+    expoViews?.close()
     void device?.dispose()
   }
 
