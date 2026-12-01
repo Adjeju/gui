@@ -118,7 +118,7 @@ spctl --assess --type execute "$app" || fail "Gatekeeper rejects Gui.app."
 # can show it (src/main/device/iphone-process.ts). No window opens: the app runs as Node.
 addon="$app/Contents/Resources/app.asar.unpacked/node_modules/@expo/serve-sim/dist/native/serve-sim-native.node"
 [ -f "$addon" ] || fail "Gui.app has no $addon. Nothing is uploaded."
-ELECTRON_RUN_AS_NODE=1 "$app/Contents/MacOS/Gui" -e 'require(process.argv[1])' "$addon" </dev/null \
+ELECTRON_RUN_AS_NODE=1 "$app/Contents/MacOS/Gui" -e 'require(require("node:path").resolve(process.argv[1]))' "$addon" </dev/null \
   || fail "The signed Gui.app can't load the iPhone preview's native code. Nothing is uploaded."
 
 # The DMG is what people download, so Gatekeeper checks it too. The feed's DMG checksum goes
