@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
-import { lstat, mkdir, realpath, rm, rmdir, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, realpath, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { MAX_CHECKPOINT_FILE_BYTES } from '../shared/bounded'
 import { IS_WINDOWS } from '../shared/platform'
@@ -318,7 +318,13 @@ export class Checkpoints {
       for (const file of files) {
         if (!present.has(file)) await removeFile(repo.root, file, keep)
       }
-      for (const batch of chunk(files.filter((file) => present.has(file)))) {
+      const restore = files.filter((file) => present.has(file))
+      // Clear any symlink or Windows directory junction along each restored path before
+      // `git checkout`, because Git for Windows follows NTFS junctions instead of unlinking them.
+      for (const file of restore) {
+        await clearLinksAlongPath(repo.root, file)
+      }
+      for (const batch of chunk(restore)) {
         await this.git(repo, ['checkout', sha, '--', ...batch])
       }
       return [...new Set(alone.values())].sort()
@@ -675,14 +681,54 @@ function isInside(root: string, path: string): boolean {
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
 }
 
+async function clearLinksAlongPath(root: string, file: string): Promise<void> {
+  let current = root
+  for (const part of file.split('/')) {
+    current = join(current, part)
+    if (!isInside(root, current)) throw new Error(`Path escapes project root: ${file}`)
+    const info = await lstatOrNull(current)
+    if (!info) return
+    if (info.isSymbolicLink()) {
+      await removeLink(current)
+      return
+    }
+  }
+}
+
+/**
+ * Removes a symlink or Windows directory junction without following or recursing into its target.
+ * On Windows, `unlink` fails with EPERM/EISDIR on directory junctions; `rmdir` removes the
+ * junction reparse point itself without touching the target directory.
+ */
+async function removeLink(path: string): Promise<void> {
+  try {
+    await unlink(path)
+  } catch (error) {
+    if (hasCode(error, ['ENOENT'])) return
+    if (IS_WINDOWS && hasCode(error, ['EPERM', 'EISDIR', 'EACCES'])) {
+      try {
+        await rmdir(path)
+        return
+      } catch (rmdirError) {
+        if (hasCode(rmdirError, ['ENOENT'])) return
+        throw rmdirError
+      }
+    }
+    throw error
+  }
+}
+
 async function removeFile(root: string, file: string, keep: ReadonlySet<string>): Promise<void> {
   const abs = join(root, file)
   const parent = await realpathOrNull(dirname(abs))
   if (parent === null) return // parent dir is gone, so the file is too
-  if (parent !== root && !isInside(root, parent)) {
+  if (relative(root, parent) !== '' && !isInside(root, parent)) {
     throw new Error(`Path resolves outside project root: ${file}`)
   }
-  await rm(abs, { force: true })
+  const info = await lstatOrNull(abs)
+  if (!info) return
+  if (info.isSymbolicLink()) await removeLink(abs)
+  else await rm(abs, { force: true })
   await pruneEmptyDirs(root, dirname(abs), keep)
 }
 
@@ -700,6 +746,15 @@ async function pruneEmptyDirs(root: string, dir: string, keep: ReadonlySet<strin
       if (hasCode(error, ['ENOTEMPTY', 'EEXIST', 'ENOENT', 'ENOTDIR'])) return
       throw error
     }
+  }
+}
+
+async function lstatOrNull(path: string) {
+  try {
+    return await lstat(path)
+  } catch (error) {
+    if (hasCode(error, ['ENOENT', 'ENOTDIR'])) return null
+    throw error
   }
 }
 

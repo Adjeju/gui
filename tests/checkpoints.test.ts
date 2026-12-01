@@ -10,6 +10,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   truncateSync,
   writeFileSync,
 } from 'node:fs'
@@ -17,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { execFileSync } from '../src/main/process'
 import { MAX_CHECKPOINT_FILE_BYTES } from '../src/shared/bounded'
-import { linkDirSync } from './symlinks'
+import { CAN_SYMLINK_FILES, linkDirSync } from './symlinks'
 
 // Checkpoints (docs/architecture.md): "before and after every turn the working tree is
 // snapshotted into a shadow git repo under the app's data folder (your `.git` is never
@@ -465,6 +466,51 @@ describe.skipIf(!gitRuns)('undo never writes outside the project', () => {
     expect(lstatSync(join(root, 'pages')).isDirectory()).toBe(true)
     expect(get(root, 'pages/index.html')).toBe('old\n')
   })
+
+  test('a nested link along a restored path is removed without touching its target', async () => {
+    const root = project('link-restore-nested', { 'a/b/index.html': 'old\n' })
+    const outside = project('link-restore-nested-outside', { 'index.html': 'theirs\n' })
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, { 'a/b/index.html': 'agent\n' })
+    rmSync(join(root, 'a/b'), { recursive: true })
+    linkDirSync(outside, join(root, 'a/b'))
+    await points.restore(ran.before, ran.paths)
+    expect(get(outside, 'index.html')).toBe('theirs\n')
+    expect(lstatSync(join(root, 'a/b')).isDirectory()).toBe(true)
+    expect(get(root, 'a/b/index.html')).toBe('old\n')
+  })
+
+  test('a file replaced by a directory link is removed safely without touching its target', async () => {
+    const root = project('link-leaf', { 'keep.ts': 'x\n', 'pages/index.html': 'old\n' })
+    const outside = project('link-leaf-outside', { 'secret.txt': 'theirs\n' })
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, { 'added.ts': 'agent\n', 'pages/index.html': 'agent\n' })
+    rmSync(join(root, 'added.ts'))
+    linkDirSync(outside, join(root, 'added.ts'))
+    rmSync(join(root, 'pages/index.html'))
+    linkDirSync(outside, join(root, 'pages/index.html'))
+    await points.restore(ran.before, ran.paths)
+    expect(get(outside, 'secret.txt')).toBe('theirs\n')
+    expect(existsSync(join(root, 'added.ts'))).toBe(false)
+    expect(lstatSync(join(root, 'pages/index.html')).isFile()).toBe(true)
+    expect(get(root, 'pages/index.html')).toBe('old\n')
+  })
+
+  test.skipIf(!CAN_SYMLINK_FILES)(
+    'a changed file replaced by a file symlink is replaced without writing through it',
+    async () => {
+      const root = project('link-file-restore', { 'pages/index.html': 'old\n' })
+      const outside = project('link-file-restore-outside', { 'index.html': 'theirs\n' })
+      const points = new Checkpoints(root, store, env)
+      const ran = await turn(points, root, { 'pages/index.html': 'agent\n' })
+      rmSync(join(root, 'pages/index.html'))
+      symlinkSync(join(outside, 'index.html'), join(root, 'pages/index.html'))
+      await points.restore(ran.before, ran.paths)
+      expect(get(outside, 'index.html')).toBe('theirs\n')
+      expect(lstatSync(join(root, 'pages/index.html')).isFile()).toBe(true)
+      expect(get(root, 'pages/index.html')).toBe('old\n')
+    },
+  )
 })
 
 describe.skipIf(!gitRuns)('what a checkpoint leaves out', () => {
