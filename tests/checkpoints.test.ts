@@ -9,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   truncateSync,
@@ -503,6 +504,51 @@ describe.skipIf(!gitRuns)('undo never writes outside the project', () => {
     expect(get(outside, 'index.html')).toBe('theirs\n')
     expect(lstatSync(join(root, 'a/b')).isDirectory()).toBe(true)
     expect(get(root, 'a/b/index.html')).toBe('old\n')
+  })
+
+  test('snapshotting after a link replaces a tracked folder succeeds', async () => {
+    const root = project('link-replace-snapshot', { 'gen/x.ts': 'tracked\n' })
+    const outside = project('link-replace-snapshot-outside', { 'x.ts': 'different\n' })
+    const points = new Checkpoints(root, store, env)
+    await points.snapshot('before')
+    rmSync(join(root, 'gen'), { recursive: true })
+    linkDirSync(outside, join(root, 'gen'))
+    const after = await points.snapshot('after')
+    expect(after).toMatch(/^[0-9a-f]{40}$/)
+    expect(get(outside, 'x.ts')).toBe('different\n')
+  })
+
+  test('removing a link and a child path works regardless of path order', async () => {
+    const root = project('link-remove-order', { 'b/x.ts': 'keep\n' })
+    const points = new Checkpoints(root, store, env)
+    const before = await points.snapshot('before')
+    put(root, 'a/x.ts', 'agent\n')
+    await points.snapshot('after')
+    rmSync(join(root, 'a'), { recursive: true })
+    linkDirSync(join(root, 'b'), join(root, 'a'))
+    await points.restore(before, ['a/x.ts', 'a'])
+    expect(existsSync(join(root, 'a'))).toBe(false)
+    expect(get(root, 'b/x.ts')).toBe('keep\n')
+  })
+
+  test('undo succeeds after case-only renames and decomposed Unicode filenames', async () => {
+    const root = project('case-and-unicode', {
+      'Src/Foo.ts': 'old-foo\n',
+      'cafe\u0301.md': 'old-cafe\n',
+    })
+    const points = new Checkpoints(root, store, env)
+    await points.snapshot('initial')
+    renameSync(join(root, 'Src', 'Foo.ts'), join(root, 'Src', 'foo.ts'))
+    renameSync(join(root, 'Src'), join(root, 'src'))
+    const ran = await turn(points, root, {
+      'src/foo.ts': 'new-foo\n',
+      'src/added.ts': 'added\n',
+      'cafe\u0301.md': 'new-cafe\n',
+    })
+    await undo(points, [ran])
+    expect(get(root, 'src/foo.ts')).toBe('old-foo\n')
+    expect(existsSync(join(root, 'src/added.ts'))).toBe(false)
+    expect(get(root, 'cafe\u0301.md')).toBe('old-cafe\n')
   })
 
   test('a file replaced by a directory link is removed safely without touching its target', async () => {

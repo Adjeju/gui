@@ -169,6 +169,7 @@ export class Checkpoints {
       for (const batch of chunk([...secrets, ...linkedDirs])) {
         await this.git(repo, [
           'rm',
+          '-f',
           '--cached',
           '-r',
           '--quiet',
@@ -316,8 +317,12 @@ export class Checkpoints {
       }
 
       // Delete first so a path that flipped between file and directory can be checked out.
-      for (const file of files) {
-        if (!present.has(file)) await removeFile(repo.root, file, keep)
+      // Remove shallowest paths first so a link that is itself being removed goes before its children.
+      const removals = files
+        .filter((file) => !present.has(file))
+        .sort((a, b) => a.split('/').length - b.split('/').length)
+      for (const file of removals) {
+        await removeFile(repo.root, file, keep)
       }
       const restore = files.filter((file) => present.has(file))
       // Clear any symlink or Windows directory junction along each restored path before
@@ -765,6 +770,10 @@ async function assertExpectedRealPath(
   parts: string[],
   file: string,
 ): Promise<void> {
+  // This check catches Windows `\??\Volume{…}` mount points where `lstat().isSymbolicLink()` is
+  // false. On POSIX, the `lstat` walk already catches every symlink, and case-only renames or NFD
+  // Unicode names legitimately differ in spelling from what git recorded.
+  if (!IS_WINDOWS) return
   const actual = await realpathOrNull(target)
   if (actual === null) return
   const expected = resolve(realRoot, ...parts)
@@ -848,9 +857,13 @@ async function removeFile(root: string, file: string, keep: ReadonlySet<string>)
   const realRoot = await realpath(root)
   const realParent = await realpathOrNull(parentDir)
   if (realParent === null) return // parent dir is gone, so the file is too
-  const expectedParent = resolve(realRoot, ...ancestors)
-  if (!samePath(realParent, expectedParent)) {
-    throw new Error(`Path resolves outside expected directory: ${file}`)
+  if (IS_WINDOWS) {
+    const expectedParent = resolve(realRoot, ...ancestors)
+    if (!samePath(realParent, expectedParent)) {
+      throw new Error(`Path resolves outside expected directory: ${file}`)
+    }
+  } else if (realParent !== realRoot && !isInside(realRoot, realParent)) {
+    throw new Error(`Path escapes project root: ${file}`)
   }
   const info = await lstatOrNull(abs)
   if (!info) return
