@@ -14,6 +14,7 @@ import { MAX_EXPO_ANSWER, MAX_EXPO_MAP_PARTS, MAX_EXPO_SOURCES } from '../src/sh
 import { viewPoint } from '../src/shared/coords'
 import type { ElementContext } from '../src/shared/types'
 import { type FakeMetro, fakeMetro, framesOf as frames, EXPO_GO as GO } from './fixtures/fake-metro'
+import { CAN_SYMLINK_FILES, linkDir } from './symlinks'
 
 const DEVICE = 'Gui Test iPhone'
 const FAST = { tickMs: 50, settleMs: 100, reloadMs: 1000, againMs: 300, lookMs: 20 }
@@ -181,7 +182,16 @@ describe('what the app and its server say', () => {
 
   test('a path is the project’s', () => {
     expect(ownPath('src/App.tsx')).toBe(true)
-    for (const path of ['', '/etc/passwd', '../x', 'a/../../x', 'node_modules/a/b.js'])
+    for (const path of [
+      '',
+      '/etc/passwd',
+      'C:\\Windows\\System32',
+      '../x',
+      '..\\x',
+      'a/../../x',
+      'node_modules/a/b.js',
+      'node_modules\\a\\b.js',
+    ])
       expect(ownPath(path)).toBe(false)
   })
 })
@@ -520,13 +530,17 @@ describe('the view at a point', () => {
   })
 
   test('is never of a file outside the project', async () => {
-    const outside = join(home, 'secret.js')
+    const outsideDir = join(home, 'outside')
+    const outside = join(outsideDir, 'secret.js')
+    await mkdir(outsideDir, { recursive: true })
     await writeFile(outside, CARD)
-    await symlink(outside, join(root, 'linked.js'))
+    await linkDir(outsideDir, join(root, 'linked-dir'))
+    if (CAN_SYMLINK_FILES) await symlink(outside, join(root, 'linked.js'))
     for (const file of [
       outside,
-      join(root, 'linked.js'),
-      join(root, '../secret.js'),
+      join(root, 'linked-dir', 'secret.js'),
+      ...(CAN_SYMLINK_FILES ? [join(root, 'linked.js')] : []),
+      join(root, '../outside/secret.js'),
       '/etc/hosts',
     ]) {
       metro.places[2] = [file, 6, 7]

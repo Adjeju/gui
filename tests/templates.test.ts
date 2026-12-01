@@ -29,7 +29,7 @@ for (const template of ['website', 'dashboard'] as const) {
   test(`${template} writes its files and keeps an awkward name safe`, async () => {
     const root = await written(template)
     try {
-      const files = await readdir(root, { recursive: true })
+      const files = (await readdir(root, { recursive: true })).map((f) => f.replaceAll('\\', '/'))
       expect(files.filter((f) => f.includes('.')).sort()).toEqual(FILES)
 
       const html = await readFile(join(root, 'index.html'), 'utf8')

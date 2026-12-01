@@ -20,6 +20,7 @@ import {
   relativizeText,
 } from '../src/main/chat-paths'
 import { execFileSync } from '../src/main/process'
+import { CAN_SYMLINK_FILES, linkDirSync } from './symlinks'
 
 // Where a path the agent names lands, as chat.ts asks before it answers a permission request
 // without the user: `projectEditPath(path, scope)` for a change, and with `folders` for a
@@ -63,14 +64,14 @@ beforeAll(() => {
   write(join(proj, 'gui-database/seed.sql'))
   write(join(base, 'proj-other/a.ts'))
   write(join(base, 'outside/secret.txt'))
-  symlinkSync('../outside', join(proj, 'link-out'))
-  symlinkSync('src', join(proj, 'link-in'))
-  symlinkSync('src/app.tsx', join(proj, 'link-file.ts'))
-  symlinkSync('../outside/nowhere', join(proj, 'dangling'))
+  linkDirSync('../outside', join(proj, 'link-out'))
+  linkDirSync('src', join(proj, 'link-in'))
+  if (CAN_SYMLINK_FILES) symlinkSync('src/app.tsx', join(proj, 'link-file.ts'))
+  linkDirSync('../outside/nowhere', join(proj, 'dangling'))
   linkSync(join(base, 'outside/secret.txt'), join(proj, 'hard.ts'))
   // Windows keeps no named pipes among files.
   if (process.platform !== 'win32') execFileSync('mkfifo', [join(proj, 'pipe')])
-  symlinkSync('proj', join(base, 'via'))
+  linkDirSync('proj', join(base, 'via'))
   write(join(base, 'home/.zshrc'))
   write(join(base, 'home/.ssh/config'))
   write(join(base, 'home/Library/Preferences/app.plist'))
@@ -170,7 +171,7 @@ describe('projectEditPath: a change is approved only on a plain file inside the 
     ['link-out/secret.txt', 'through a link to a folder outside'],
     ['link-out/new.txt', 'a new file through that link'],
     ['link-in/app.tsx', 'through a link, even one that points inside'],
-    ['link-file.ts', 'a link to a file'],
+    ...(CAN_SYMLINK_FILES ? [['link-file.ts', 'a link to a file'] as [string, string]] : []),
     ['dangling', 'a link to nothing'],
     ['dangling/new.txt', 'a new file under a link to nothing'],
     ['hard.ts', 'a hard link: also a file somewhere else'],

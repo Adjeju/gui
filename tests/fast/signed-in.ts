@@ -2,7 +2,6 @@ import { afterAll, beforeEach, expect, mock, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { setTimeout as sleep } from 'node:timers/promises'
 
 // Isolated process, run by tests/signed-in.test.ts with `bun test`: account.ts's Electron,
 // browser, usage data and account service are stand-ins here, and a run keeps the first
@@ -15,7 +14,26 @@ import { setTimeout as sleep } from 'node:timers/promises'
 const userData = mkdtempSync(join(tmpdir(), 'gui-signed-in-'))
 const tracked: { event: string; props: unknown }[] = []
 const opened: string[] = []
+let onOpened: (() => void) | null = null
 let encryption = true
+
+const waitOpened = (count: number) =>
+  new Promise<void>((resolve, reject) => {
+    if (opened.length >= count) {
+      resolve()
+      return
+    }
+    const timer = setTimeout(() => {
+      onOpened = null
+      reject(new Error(`Browser was not opened (${opened.length}/${count})`))
+    }, 2000)
+    onOpened = () => {
+      if (opened.length < count) return
+      clearTimeout(timer)
+      onOpened = null
+      resolve()
+    }
+  })
 
 mock.module('electron', () => ({
   app: { isPackaged: false, getPath: () => userData },
@@ -32,6 +50,7 @@ mock.module('../../src/main/analytics', () => ({
 mock.module('../../src/main/desktop-open', () => ({
   openExternal: async (url: string) => {
     opened.push(url)
+    onOpened?.()
   },
 }))
 mock.module('../../src/main/official-build', () => ({ officialBuild: false }))
@@ -70,6 +89,8 @@ beforeEach(async () => {
   rmSync(join(userData, 'github-session'), { force: true })
   tracked.length = 0
   opened.length = 0
+  onOpened = null
+  port = 0
   encryption = true
   lasts = 60_000
   answers = {
@@ -87,9 +108,9 @@ afterAll(() => rmSync(userData, { recursive: true, force: true }))
 
 test('signing in sends done once, even when the browser is opened again', async () => {
   const first = account.signIn()
-  await sleep(5)
+  await waitOpened(1)
   const again = account.signIn()
-  await sleep(5)
+  await waitOpened(2)
   expect(opened).toHaveLength(2)
   expect((await comeBack()).status).toBe(200)
   await Promise.all([first, again])
@@ -99,7 +120,7 @@ test('signing in sends done once, even when the browser is opened again', async 
 
 test('Cancel sends cancelled once; a second Cancel and a late callback send nothing', async () => {
   const signing = account.signIn().catch((error: Error) => error.message)
-  await sleep(5)
+  await waitOpened(1)
   await account.cancelSignIn()
   expect(await signing).toBe(account.CANCELLED)
   await account.cancelSignIn()
@@ -124,7 +145,7 @@ test('the service refusing to start sends failed', async () => {
 test('the code exchange failing sends failed once', async () => {
   answers['/auth/token'] = () => ({ status: 401, body: { error: 'Sign-in did not finish.' } })
   const signing = account.signIn().catch((error: Error) => error.message)
-  await sleep(5)
+  await waitOpened(1)
   expect((await comeBack()).status).toBe(400)
   expect(await signing).toBe('Sign-in did not finish.')
   expect(results()).toEqual(['failed'])
@@ -140,18 +161,18 @@ test('no keyring sends no_keyring, before the browser opens', async () => {
 
 test('connecting GitHub and using the saved session send nothing', async () => {
   const signing = account.signIn()
-  await sleep(5)
+  await waitOpened(1)
   await comeBack()
   await signing
   tracked.length = 0
 
   answers['/auth/token'] = () => ({ status: 200, body: { session: null } })
   const linking = account.connectGitHub()
-  await sleep(5)
+  await waitOpened(2)
   expect((await comeBack()).status).toBe(200)
   await linking
   const cancelled = account.connectGitHub().catch((error: Error) => error.message)
-  await sleep(5)
+  await waitOpened(3)
   await account.cancelSignIn()
   expect(await cancelled).toBe(account.CANCELLED)
   answers['/auth/start'] = () => ({ status: 503, body: { error: 'Down for a moment.' } })

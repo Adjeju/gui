@@ -7,13 +7,13 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { MessageBoxOptions } from 'electron'
 import type { TrustedScripts } from '../../src/main/trust'
+import { linkDirSync, unlinkDirSync } from '../symlinks'
 
 // Isolated process, run by tests/trust.test.ts with `bun test`: trust.ts takes `dialog` from
 // Electron, and a run keeps the exports of the first Electron stub it loads (`app` alone, in
@@ -103,7 +103,7 @@ describe('which projects are trusted', () => {
   test('by its real folder, whichever way it was opened', async () => {
     const proj = folder('proj')
     const link = join(base, 'link')
-    symlinkSync(proj, link)
+    linkDirSync(proj, link)
     await trust(link)
     expect(await listTrusted()).toEqual([proj])
     expect(await isTrusted(proj)).toBe(true)
@@ -114,10 +114,10 @@ describe('which projects are trusted', () => {
     const proj = folder('proj')
     const other = folder('other')
     const link = join(base, 'link')
-    symlinkSync(proj, link)
+    linkDirSync(proj, link)
     await trust(link)
-    rmSync(link)
-    symlinkSync(other, link)
+    unlinkDirSync(link)
+    linkDirSync(other, link)
     expect(await isTrusted(link)).toBe(false)
     expect(await isTrusted(other)).toBe(false)
   })
@@ -191,7 +191,7 @@ describe('what revoking does', () => {
   test('through a link revokes the real folder', async () => {
     const proj = folder('proj')
     const link = join(base, 'link')
-    symlinkSync(proj, link)
+    linkDirSync(proj, link)
     await trust(proj)
     await recordTrustedScripts(proj, scripts('vite'))
     await untrust(link)
@@ -226,7 +226,7 @@ describe('the scripts the user agreed to run', () => {
   test('are kept per project, by its real folder', async () => {
     const proj = folder('proj')
     const link = join(base, 'link')
-    symlinkSync(proj, link)
+    linkDirSync(proj, link)
     expect(await trustedScripts(proj)).toBeNull()
     const agreed: TrustedScripts = {
       starts: { '.': 'vite', 'apps/docs': 'astro dev' },

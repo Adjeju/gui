@@ -1,16 +1,9 @@
 // Isolated process: Electron stubs must not replace modules used by other fast tests.
 import { expect, mock } from 'bun:test'
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { linkDirSync } from '../symlinks'
 
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'gui-canvas-folders-')))
 const userData = join(scratch, 'data')
@@ -58,7 +51,7 @@ await check(
     writeFileSync(join(other, 'canvas.json'), JSON.stringify({ width: 10 }))
     expect(await canvasAt(other)).toBe(null)
     // Through a link, it's the folder the link points at.
-    symlinkSync(landing, join(scratch, 'link'))
+    linkDirSync(landing, join(scratch, 'link'))
     expect(await canvasAt(join(scratch, 'link'))).toBe(landing)
   },
 )

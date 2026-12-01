@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { findSkills, parseSkill, withSkills } from '../src/main/skills'
+import { linkDirSync } from './symlinks'
 
 describe('parseSkill', () => {
   test('reads name and description from the frontmatter', () => {
@@ -123,7 +124,7 @@ describe('findSkills', () => {
   test('follows a symlinked skill folder', async () => {
     skill(join(base, 'shared'), 'linked')
     mkdirSync(join(home, '.agents', 'skills'), { recursive: true })
-    symlinkSync(join(base, 'shared', 'linked'), join(home, '.agents', 'skills', 'linked'))
+    linkDirSync(join(base, 'shared', 'linked'), join(home, '.agents', 'skills', 'linked'))
     expect(await names('opencode')).toEqual(['linked'])
   })
 

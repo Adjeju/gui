@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { findAgentCommand } from '../src/main/executables'
+import { CAN_SYMLINK_FILES } from './symlinks'
 
 const root = mkdtempSync(join(tmpdir(), 'gui-executables-'))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
@@ -28,7 +29,7 @@ function bin(name: string, links: Record<string, string>) {
 const CURSOR = 'share/cursor-agent/versions/2026.11.05/cursor-agent'
 const cursor = { command: 'agent', owner: /cursor/i }
 
-describe('findAgentCommand', () => {
+describe.skipIf(!CAN_SYMLINK_FILES)('findAgentCommand', () => {
   test('prefers cursor-agent, which only Cursor installs', async () => {
     const dir = bin('both', { agent: CURSOR, 'cursor-agent': CURSOR })
     expect(await findAgentCommand('cursor-agent', cursor, dir)).toEqual({

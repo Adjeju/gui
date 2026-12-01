@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { PermissionOption, RequestPermissionRequest } from '@agentclientprotocol/sdk'
 import { type EditScope, projectEditPath, projectRelativePath } from '../src/main/chat-paths'
 import type { AgentId } from '../src/shared/types'
+import { linkDirSync } from './symlinks'
 
 // What Gui answers a permission request with on its own, and what it leaves to the user.
 // docs/architecture.md ("Agents") is the specification:
@@ -45,7 +46,7 @@ beforeAll(() => {
     writeFileSync(join(base, file), 'x')
   }
   mkdirSync(join(base, 'proj-other'))
-  symlinkSync('../outside', join(proj, 'link-out'))
+  linkDirSync('../outside', join(proj, 'link-out'))
   scope = { root: proj, realRoot: proj, home: join(base, 'home'), protectedDirs: [userData] }
 })
 

@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { writeFileAtomic } from '../../src/main/atomic-file'
 import { type BoardManifest, FRAME_GAP, MAX_FRAMES, sectionBounds } from '../../src/shared/board'
+import { CAN_SYMLINK_FILES, linkDir } from '../symlinks'
 
 const nativeFs = { ...fs }
 const nativeFsSync = { ...fsSync }
@@ -490,8 +491,11 @@ try {
   await nativeFs.writeFile(join(userRepo, 'secret.txt'), 'secret')
   await nativeFs.writeFile(join(repoCanvas, 'frames', 'page.html'), '<h1>Saved</h1>')
   await nativeFs.writeFile(join(repoCanvas, 'assets', 'logo.svg'), '<svg/>')
-  await nativeFs.symlink(join(userRepo, 'secret.txt'), join(repoCanvas, 'assets', 'out.svg'))
-  await nativeFs.symlink(join(repoCanvas, 'canvas.json'), join(repoCanvas, 'assets', 'm.json'))
+  await linkDir(userRepo, join(repoCanvas, 'assets', 'escape'))
+  if (CAN_SYMLINK_FILES) {
+    await nativeFs.symlink(join(userRepo, 'secret.txt'), join(repoCanvas, 'assets', 'out.svg'))
+    await nativeFs.symlink(join(repoCanvas, 'canvas.json'), join(repoCanvas, 'assets', 'm.json'))
+  }
   await nativeFs.writeFile(
     join(repoCanvas, 'canvas.json'),
     JSON.stringify(manifest([{ id: 'page', name: 'Page', x: 0, y: 0, width: 400, height: 300 }])),
@@ -519,8 +523,8 @@ try {
   for (const path of [
     'canvas.json',
     'CANVAS.JSON',
-    'assets/m.json',
-    'assets/out.svg',
+    'assets/escape/secret.txt',
+    ...(CAN_SYMLINK_FILES ? ['assets/m.json', 'assets/out.svg'] : []),
     '.git/config',
     '%2egit/config',
     '.env',

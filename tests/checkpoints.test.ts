@@ -10,7 +10,6 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
-  symlinkSync,
   truncateSync,
   writeFileSync,
 } from 'node:fs'
@@ -18,6 +17,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { execFileSync } from '../src/main/process'
 import { MAX_CHECKPOINT_FILE_BYTES } from '../src/shared/bounded'
+import { linkDirSync } from './symlinks'
 
 // Checkpoints (docs/architecture.md): "before and after every turn the working tree is
 // snapshotted into a shadow git repo under the app's data folder (your `.git` is never
@@ -448,7 +448,7 @@ describe.skipIf(!gitRuns)('undo never writes outside the project', () => {
     const points = new Checkpoints(root, store, env)
     const ran = await turn(points, root, { 'gen/new.ts': 'agent\n' })
     rmSync(join(root, 'gen'), { recursive: true })
-    symlinkSync(outside, join(root, 'gen'))
+    linkDirSync(outside, join(root, 'gen'))
     await expect(points.restore(ran.before, ran.paths)).rejects.toThrow(/outside project root/)
     expect(get(outside, 'new.ts')).toBe('theirs\n')
   })
@@ -459,7 +459,7 @@ describe.skipIf(!gitRuns)('undo never writes outside the project', () => {
     const points = new Checkpoints(root, store, env)
     const ran = await turn(points, root, { 'pages/index.html': 'agent\n' })
     rmSync(join(root, 'pages'), { recursive: true })
-    symlinkSync(outside, join(root, 'pages'))
+    linkDirSync(outside, join(root, 'pages'))
     await points.restore(ran.before, ran.paths)
     expect(get(outside, 'index.html')).toBe('theirs\n')
     expect(lstatSync(join(root, 'pages')).isDirectory()).toBe(true)
@@ -808,7 +808,7 @@ describe.skipIf(!gitRuns)('one store per project folder', () => {
   test('a folder opened through a link shares the real folder’s versions', async () => {
     const root = project('shared', { 'a.ts': 'old\n' })
     const link = join(base, 'shared-link')
-    symlinkSync(root, link)
+    linkDirSync(root, link)
     const direct = new Checkpoints(root, store, env)
     const linked = new Checkpoints(link, store, env)
     const sha = await direct.snapshot('from one tab')
