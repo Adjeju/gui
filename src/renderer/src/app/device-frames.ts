@@ -4,6 +4,8 @@ type VideoPacket = Extract<DeviceFrame, { kind: 'h264' }>
 
 /** A decoder that holds a frame back until more come is answered for anyway, or none would. */
 const HELD_MS = 100
+/** Minimum gap between key-frame requests so a flaky delta can't loop refreshes at frame rate. */
+const NEED_KEY_MS = 250
 
 /**
  * Draws a phone's frames on a canvas, newest only. An H.264 stream that can't be decoded is
@@ -23,6 +25,8 @@ export class FramePainter {
   private readonly decoding = new Map<number, () => void>()
   /** It couldn't be decoded, and nothing was since. */
   private failed = false
+  /** When `needKey` was last called, to throttle repeated recovery requests. */
+  private lastNeedKey = -Infinity
   private closed = false
 
   /** `gaveUp` is called once, and nothing is drawn after it. `needKey` asks for a key frame. */
@@ -30,6 +34,7 @@ export class FramePainter {
     private readonly canvas: HTMLCanvasElement,
     private readonly gaveUp: () => void,
     private readonly needKey: () => void = () => {},
+    private readonly now: () => number = Date.now,
   ) {
     this.context = canvas.getContext('2d', { alpha: false })
   }
@@ -133,7 +138,11 @@ export class FramePainter {
     } else {
       this.failed = true
       this.drop()
-      this.needKey()
+      const now = this.now()
+      if (now - this.lastNeedKey >= NEED_KEY_MS) {
+        this.lastNeedKey = now
+        this.needKey()
+      }
     }
   }
 

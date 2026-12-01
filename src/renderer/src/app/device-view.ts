@@ -68,20 +68,36 @@ export const POINTER = 0
 /** The wheel at rest this long is the finger lifting. */
 export const WHEEL_PAUSE_MS = 100
 /** A scroll shorter than this many points is nothing: the phone would take it for a tap. */
-const TAP_SLOP = 8
+const TAP_SLOP = 12
 /** Where a drag may start, as shares of the screen: from its edges, swipes are the system's. */
 const EDGE = 0.1
+/** Minimum travel (as a share of the axis) before a re-grab pulls the start point away from the cursor. */
+const REGRAB_MIN_TRAVEL = 0.35
+/** Safe middle band (as shares of the axis) for re-grabs, clear of bars, sheets and keyboards. */
+const REGRAB_LOW = 0.3
+const REGRAB_HIGH = 0.6
+
+function regrabAxis(clamped: number, size: number, delta: number): number {
+  const minTravel = size * REGRAB_MIN_TRAVEL
+  if (delta > 0 && clamped < minTravel) {
+    return Math.round(clamp(size * REGRAB_HIGH, 0, size - 1))
+  }
+  if (delta < 0 && size - 1 - clamped < minTravel) {
+    return Math.round(clamp(size * REGRAB_LOW, 0, size - 1))
+  }
+  return clamped
+}
 
 /**
  * The wheel as a finger: down at the cursor, along with the scrolling, up once it pauses. A
- * finger that reaches the screen's edge lifts and starts again from the opposite side of the
- * safe zone along the scroll direction.
+ * finger that reaches the screen's edge lifts and starts again at the cursor, or from the safe
+ * middle band when the cursor leaves too little room in the scroll direction.
  */
 export class WheelDrag {
   private from: DevicePoint | null = null
   private at: DevicePoint | null = null
   private down = false
-  /** Which axes hit the screen edge on the last lift, so the next grab starts across the screen. */
+  /** Which axes hit the screen edge on the last lift, so the next grab can pull off the edge if needed. */
   private regrabX = false
   private regrabY = false
   private timer: ReturnType<typeof setTimeout> | null = null
@@ -101,18 +117,11 @@ export class WheelDrag {
       const maxX = Math.round(clamp(width * (1 - EDGE), 0, width - 1))
       const minY = Math.round(clamp(height * EDGE, 0, height - 1))
       const maxY = Math.round(clamp(height * (1 - EDGE), 0, height - 1))
-      const x =
-        this.regrabX && delta.x !== 0
-          ? delta.x > 0
-            ? maxX
-            : minX
-          : Math.round(clamp(cursor.x, minX, maxX))
-      const y =
-        this.regrabY && delta.y !== 0
-          ? delta.y > 0
-            ? maxY
-            : minY
-          : Math.round(clamp(cursor.y, minY, maxY))
+      const clampedX = Math.round(clamp(cursor.x, minX, maxX))
+      const clampedY = Math.round(clamp(cursor.y, minY, maxY))
+      const horizontal = Math.abs(delta.x) > Math.abs(delta.y)
+      const x = this.regrabX && horizontal ? regrabAxis(clampedX, width, delta.x) : clampedX
+      const y = this.regrabY && delta.y !== 0 ? regrabAxis(clampedY, height, delta.y) : clampedY
       this.from = devicePoint(x, y)
       this.regrabX = false
       this.regrabY = false

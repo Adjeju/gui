@@ -63,14 +63,16 @@ const SETUP = 1
 const KEY = 2
 const DELTA = 3
 const MAIN_SCREEN = 1
-const FPS = 120
+const FPS = 60
 const BITRATE = 20_000_000
 /** Toggled with 0 on refresh() to force a key frame without rebuilding the encoder session. */
 const MAX_DIM_TOGGLE = 4096
+/** Retry interval for key frame requests until a KEY packet actually arrives. */
+const KEY_RETRY_MS = 150
 /** Keys sent before the keyboard of a field just tapped is up may be lost. */
-const KEYBOARD_UP_MS = 400
-/** Travel beyond this many device pixels is a drag or scroll, not a tap opening the keyboard. */
-const TAP_SLOP_PX = 15
+const KEYBOARD_UP_MS = 1000
+/** Travel beyond this many device pixels (~16 pt at 3x) is a drag or scroll, not a tap opening the keyboard. */
+const TAP_SLOP_PX = 48
 /**
  * A key is sent in a moment, but a phone takes about 10 ms over each: sent faster, they pile up
  * in it, where a touch overtakes them.
@@ -109,6 +111,8 @@ export class Phone {
   private screen: { width: number; height: number } | null = null
   private setup: H264Setup | null = null
   private maxDimension = 0
+  private keyRetry: NodeJS.Timeout | null = null
+  private stopped = false
   private readonly fingers = new Fingers()
   /** Touches and keys, one after another, in the order they came. */
   private queue: Promise<unknown> = Promise.resolve()
@@ -132,6 +136,7 @@ export class Phone {
     private readonly send: (message: FromHelper) => void,
     private readonly keyMs = KEY_MS,
     private readonly answerMs = ANSWER_MS,
+    private readonly keyRetryMs = KEY_RETRY_MS,
   ) {
     this.capture = new native.SimCapture(udid, FPS, 0.7, 0, FPS, BITRATE, 0)
   }
@@ -142,7 +147,7 @@ export class Phone {
       await retry(() => this.capture.start())
       await this.capture.subscribe(AVCC, (...frame) => this.frame(...frame))
     } catch (error) {
-      return this.send({ is: 'failed', stage: 'screen', detail: said(error) })
+      return this.fail('screen', said(error))
     }
     try {
       this.hid = await retry(async () => {
@@ -153,16 +158,46 @@ export class Phone {
       })
       this.send({ is: 'ready' })
     } catch (error) {
-      this.send({ is: 'failed', stage: 'input', detail: said(error) })
+      this.fail('input', said(error))
     }
   }
 
-  /** A key frame: toggling maxDimension requests one without rebuilding the VideoToolbox session. */
+  /**
+   * A key frame: toggling maxDimension requests one without rebuilding the VideoToolbox session.
+   * serve-sim drops a request arriving mid-encode (and concurrent async updates can race), so
+   * keep toggling until a KEY packet actually arrives.
+   */
   refresh() {
+    if (this.stopped) return
+    this.requestKey()
+    if (!this.keyRetry) {
+      this.keyRetry = setInterval(() => this.requestKey(), this.keyRetryMs)
+      this.keyRetry.unref?.()
+    }
+  }
+
+  /** Stops any pending timers so the helper or a test can exit cleanly. */
+  stop() {
+    this.stopped = true
+    this.clearKeyRetry()
+  }
+
+  private requestKey() {
     this.maxDimension = this.maxDimension === 0 ? MAX_DIM_TOGGLE : 0
     this.capture
       .updateStreamSettings(FPS, 0.7, this.maxDimension, FPS, BITRATE)
       .catch(() => undefined)
+  }
+
+  private clearKeyRetry() {
+    if (!this.keyRetry) return
+    clearInterval(this.keyRetry)
+    this.keyRetry = null
+  }
+
+  private fail(stage: 'screen' | 'input', detail: string) {
+    this.clearKeyRetry()
+    this.send({ is: 'failed', stage, detail })
   }
 
   async screenshot(id: number) {
@@ -256,7 +291,7 @@ export class Phone {
     let timer: NodeJS.Timeout | undefined
     const late = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
-        this.send({ is: 'failed', stage: 'input', detail: 'No answer' })
+        this.fail('input', 'No answer')
         reject(new Error('No answer'))
       }, this.answerMs)
     })
@@ -293,7 +328,7 @@ export class Phone {
       if (kind === SETUP) this.setup = readAvcC(held)
       else if (kind === KEY || kind === DELTA) this.packet(held, kind === KEY, width, height)
     } catch (error) {
-      this.send({ is: 'failed', stage: 'screen', detail: said(error) })
+      this.fail('screen', said(error))
     }
   }
 
@@ -306,6 +341,7 @@ export class Phone {
       this.send({ is: 'screen', width, height })
     }
     if (key) {
+      this.clearKeyRetry()
       const config = { codec: setup.codec, width, height }
       const whole = annexB(data, setup.parameterSets)
       this.send({ is: 'frame', frame: { kind: 'h264', key: true, data: whole, config } })

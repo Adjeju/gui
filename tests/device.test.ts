@@ -537,6 +537,49 @@ describe('frames to a renderer', () => {
     expect(port.sent.slice(2)).toEqual([key, delta])
   })
 
+  test('DEVICE_NEED_KEY while FramePipe is full requests once and recovers once room opens', () => {
+    const port = new TestPort()
+    let asked = 0
+    let failed = 0
+    const pipe = new FramePipe(
+      port,
+      () => asked++,
+      () => failed++,
+    )
+    expect(asked).toBe(1)
+    pipe.send(key)
+    for (let n = 1; n < full; n++) pipe.send(delta)
+    expect(port.sent).toHaveLength(full)
+
+    // Pipe is now full (inFlight === MAX_DEVICE_FRAMES_IN_FLIGHT).
+    port.needKey()
+    expect(asked).toBe(2)
+    expect(failed).toBe(0)
+
+    // Deltas arriving while full are dropped without clearing `asked`.
+    pipe.send(delta)
+    expect(port.sent).toHaveLength(full)
+
+    // Freeing a slot does not double-request when no key frame was dropped while full.
+    port.drawn()
+    expect(asked).toBe(2)
+    pipe.send(key)
+    expect(port.sent).toHaveLength(full + 1)
+
+    // Pipe is full again (`inFlight === full`): trigger DEVICE_NEED_KEY; if a key frame arrives
+    // while still full, it is dropped and a fresh key frame is requested once a slot frees up.
+    port.needKey()
+    expect(asked).toBe(3)
+    pipe.send(key)
+    expect(port.sent).toHaveLength(full + 1)
+    port.drawn()
+    port.drawn()
+    expect(asked).toBe(4)
+    pipe.send(key)
+    pipe.send(delta)
+    expect(port.sent.slice(full + 1)).toEqual([key, delta])
+  })
+
   test('sends only a frame’s own bytes of a larger buffer', () => {
     const port = new TestPort()
     new FramePipe(

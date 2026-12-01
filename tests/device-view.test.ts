@@ -97,26 +97,34 @@ describe('the wheel as a finger', () => {
     expect(sent.at(-1)).toBe('up 600,1000')
   })
 
-  test('a scroll too short to be one isn’t a tap, and low-slop scrolls respond right away', async () => {
+  test('a scroll too short to be one isn’t a tap, and scrolls past 12 pt respond right away', async () => {
     const { wheel, sent } = drag()
-    // 5 pt (10 px at 2x) is below the 8 pt tap slop.
-    wheel.wheel(devicePoint(500, 1000), devicePoint(0, 10))
+    // 8 pt (16 px at 2x) and 10 pt (20 px at 2x) stay below the 12 pt tap slop and never tap.
+    wheel.wheel(devicePoint(500, 1000), devicePoint(0, 16))
     expect(sent).toEqual([])
-    // Accumulated to 10 pt (20 px at 2x), it starts immediately.
-    wheel.wheel(devicePoint(500, 1000), devicePoint(0, 10))
-    expect(sent).toEqual(['down 500,1000', 'move 500,980'])
     await paused()
-    // A single 10 pt (20 px) scroll starts right away without needing a second event.
+    expect(sent).toEqual([])
     wheel.wheel(devicePoint(500, 1000), devicePoint(0, 20))
-    expect(sent.slice(3)).toEqual(['down 500,1000', 'move 500,980'])
+    expect(sent).toEqual([])
     await paused()
-    // Another sub-slop scroll that pauses never taps.
-    wheel.wheel(devicePoint(500, 1000), devicePoint(0, 10))
+    expect(sent).toEqual([])
+
+    // Accumulated to 12 pt (20 + 4 = 24 px at 2x), it starts immediately.
+    wheel.wheel(devicePoint(500, 1000), devicePoint(0, 20))
+    expect(sent).toEqual([])
+    wheel.wheel(devicePoint(500, 1000), devicePoint(0, 4))
+    expect(sent).toEqual(['down 500,1000', 'move 500,976'])
+    await paused()
+
+    // A single 12 pt (24 px) scroll starts right away without needing a second event.
+    wheel.wheel(devicePoint(500, 1000), devicePoint(0, 24))
+    expect(sent.slice(3)).toEqual(['down 500,1000', 'move 500,976'])
     await paused()
     expect(sent).toHaveLength(6)
   })
 
-  test('it starts clear of the edges, and at one lifts to re-grab from the opposite safe side', async () => {
+  test('edge re-grabs keep cursor when travel allows, or pull into the safe middle band [0.3h, 0.6h]', async () => {
+    // Cursor near bottom scrolling down: has >= 0.35h travel upward, so re-grab stays at clamped cursor.
     const { wheel, sent } = drag()
     wheel.wheel(devicePoint(5, 1999), devicePoint(0, 1900))
     expect(sent).toEqual(['down 100,1800', 'move 100,0', 'up 100,0'])
@@ -124,33 +132,64 @@ describe('the wheel as a finger', () => {
     expect(sent.slice(3)).toEqual(['down 100,1800', 'move 100,1700'])
     wheel.end()
 
-    // Cursor near the top scrolling down: after hitting y=0, re-grabs at y=1800 (opposite safe edge).
+    // Cursor in the middle scrolling down: has 0.5h >= 0.35h travel, so re-grab stays at cursor (500,1000).
+    const middle = drag()
+    middle.wheel.wheel(devicePoint(500, 1000), devicePoint(0, 1100))
+    expect(middle.sent).toEqual(['down 500,1000', 'move 500,0', 'up 500,0'])
+    middle.wheel.wheel(devicePoint(500, 1000), devicePoint(0, 100))
+    expect(middle.sent.slice(3)).toEqual(['down 500,1000', 'move 500,900'])
+    middle.wheel.end()
+
+    // Cursor near the top scrolling down (< 0.35h travel): re-grabs at 0.6h (1200), not 0.9h (1800).
     const vertical = drag()
     vertical.wheel.wheel(devicePoint(500, 300), devicePoint(0, 400))
     expect(vertical.sent).toEqual(['down 500,300', 'move 500,0', 'up 500,0'])
     vertical.wheel.wheel(devicePoint(500, 300), devicePoint(0, 100))
-    expect(vertical.sent.slice(3)).toEqual(['down 500,1800', 'move 500,1700'])
+    expect(vertical.sent.slice(3)).toEqual(['down 500,1200', 'move 500,1100'])
     // After pausing, a new scroll starts at the cursor again.
     await paused()
     vertical.wheel.wheel(devicePoint(500, 300), devicePoint(0, 100))
     expect(vertical.sent.slice(6)).toEqual(['down 500,300', 'move 500,200'])
     vertical.wheel.end()
 
-    // Cursor near the bottom scrolling up: after hitting y=1999, re-grabs at y=200.
+    // Cursor near the bottom scrolling up (< 0.35h travel): re-grabs at 0.3h (600), not 0.1h (200).
     const up = drag()
     up.wheel.wheel(devicePoint(500, 1700), devicePoint(0, -400))
     expect(up.sent).toEqual(['down 500,1700', 'move 500,1999', 'up 500,1999'])
     up.wheel.wheel(devicePoint(500, 1700), devicePoint(0, -100))
-    expect(up.sent.slice(3)).toEqual(['down 500,200', 'move 500,300'])
+    expect(up.sent.slice(3)).toEqual(['down 500,600', 'move 500,700'])
     up.wheel.end()
 
-    // Horizontal scroll hitting the left edge re-grabs at the right safe edge while keeping y.
+    // Predominantly horizontal scroll hitting the left edge re-grabs in the safe middle band (0.6w = 600) while keeping y.
     const horizontal = drag()
     horizontal.wheel.wheel(devicePoint(200, 600), devicePoint(300, 0))
     expect(horizontal.sent).toEqual(['down 200,600', 'move 0,600', 'up 0,600'])
     horizontal.wheel.wheel(devicePoint(200, 600), devicePoint(100, 0))
-    expect(horizontal.sent.slice(3)).toEqual(['down 900,600', 'move 800,600'])
+    expect(horizontal.sent.slice(3)).toEqual(['down 600,600', 'move 500,600'])
     horizontal.wheel.end()
+
+    // Vertical scroll with sideways drift hitting X edge does NOT jump X across the screen.
+    const drift = drag()
+    drift.wheel.wheel(devicePoint(150, 1000), devicePoint(200, 300))
+    expect(drift.sent).toEqual(['down 150,1000', 'move 0,700', 'up 0,700'])
+    drift.wheel.wheel(devicePoint(150, 1000), devicePoint(10, 200))
+    expect(drift.sent.slice(3)).toEqual(['down 150,1000', 'move 140,800'])
+    drift.wheel.end()
+
+    // Reversing scroll direction right after hitting an edge keeps the cursor when the new direction has travel.
+    const reverseDownToUp = drag()
+    reverseDownToUp.wheel.wheel(devicePoint(500, 300), devicePoint(0, 400))
+    expect(reverseDownToUp.sent).toEqual(['down 500,300', 'move 500,0', 'up 500,0'])
+    reverseDownToUp.wheel.wheel(devicePoint(500, 300), devicePoint(0, -100))
+    expect(reverseDownToUp.sent.slice(3)).toEqual(['down 500,300', 'move 500,400'])
+    reverseDownToUp.wheel.end()
+
+    const reverseUpToDown = drag()
+    reverseUpToDown.wheel.wheel(devicePoint(500, 1700), devicePoint(0, -400))
+    expect(reverseUpToDown.sent).toEqual(['down 500,1700', 'move 500,1999', 'up 500,1999'])
+    reverseUpToDown.wheel.wheel(devicePoint(500, 1700), devicePoint(0, 100))
+    expect(reverseUpToDown.sent.slice(3)).toEqual(['down 500,1700', 'move 500,1600'])
+    reverseUpToDown.wheel.end()
   })
 
   test('every touch stays on screen and every drag starts inside the safe zone', () => {
@@ -233,7 +272,7 @@ describe('the phone’s frames', () => {
   })
   const delta: DeviceFrame = { kind: 'h264', data, key: false }
   const ticks = () => new Promise((resolve) => setTimeout(resolve, 5))
-  const painter = () => {
+  const painter = (clock?: () => number) => {
     const drawn: unknown[] = []
     const canvas = {
       width: 0,
@@ -246,6 +285,7 @@ describe('the phone’s frames', () => {
       canvas as unknown as HTMLCanvasElement,
       () => givenUp++,
       () => neededKey++,
+      clock,
     )
     return { drawn, canvas, painter, givenUp: () => givenUp, neededKey: () => neededKey }
   }
@@ -295,7 +335,8 @@ describe('the phone’s frames', () => {
   }
 
   test('after an error it asks for a key frame, drops until one comes, and goes on if drawn', async () => {
-    const { painter: p, drawn, givenUp, neededKey } = painter()
+    let now = 1000
+    const { painter: p, drawn, givenUp, neededKey } = painter(() => now)
     for (let turn = 1; turn <= 2; turn++) {
       await broken(p)
       expect(neededKey()).toBe(turn)
@@ -307,7 +348,57 @@ describe('the phone’s frames', () => {
       Decoder.made.at(-1)?.output(turn * 10)
       await again
       expect(drawn).toHaveLength(turn)
+      now += 250
     }
+    expect(givenUp()).toBe(0)
+    p.close()
+  })
+
+  test('async VideoDecoder.error settles all outstanding frames and throttles needKey to 250 ms', async () => {
+    let now = 1000
+    const { painter: p, drawn, givenUp, neededKey } = painter(() => now)
+
+    // Queue a key frame and two deltas without producing output yet (3 outstanding frames).
+    const first = p.draw(key())
+    const second = p.draw(delta)
+    const third = p.draw(delta)
+    await ticks()
+    expect(Decoder.made[0]?.decoded).toEqual([1, 2, 3])
+
+    // Async decoder error settles all three outstanding promises and asks for a key frame once.
+    Decoder.made[0]?.on.error(new Error('corrupt delta'))
+    await Promise.all([first, second, third])
+    expect(neededKey()).toBe(1)
+    expect(givenUp()).toBe(0)
+
+    // Recover on a fresh key frame, then fail on a delta within 250 ms: needKey is throttled.
+    const recovered = p.draw(key())
+    await ticks()
+    Decoder.made.at(-1)?.output(4)
+    await recovered
+    expect(drawn).toHaveLength(1)
+
+    now += 100
+    const failSoon = p.draw(delta)
+    await ticks()
+    Decoder.made.at(-1)?.on.error(new Error('flaky delta'))
+    await failSoon
+    expect(neededKey()).toBe(1)
+    expect(givenUp()).toBe(0)
+
+    // After recovering again and advancing past 250 ms since the first request, needKey fires again.
+    const recoveredAgain = p.draw(key())
+    await ticks()
+    Decoder.made.at(-1)?.output(6)
+    await recoveredAgain
+    expect(drawn).toHaveLength(2)
+
+    now += 150
+    const failLater = p.draw(delta)
+    await ticks()
+    Decoder.made.at(-1)?.on.error(new Error('later delta'))
+    await failLater
+    expect(neededKey()).toBe(2)
     expect(givenUp()).toBe(0)
     p.close()
   })
