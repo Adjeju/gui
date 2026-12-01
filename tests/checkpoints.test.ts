@@ -767,10 +767,11 @@ describe.skipIf(!gitRuns)('a folder inside the project with a repository of its 
     put(lib, 'x.ts', 'committed\n')
     commit(lib)
     const marker = join(base, 'nested-config-ran')
+    const shMarker = marker.replaceAll('\\', '/')
     const program = (name: string, body: string) => {
-      put(base, name, `#!/bin/sh\necho "${name} $*" >> '${marker}'\n${body}\n`)
+      put(base, name, `#!/bin/sh\necho "${name} $*" >> '${shMarker}'\n${body}\n`)
       chmodSync(join(base, name), 0o755)
-      return join(base, name)
+      return join(base, name).replaceAll('\\', '/')
     }
     git(lib, 'config', 'core.fsmonitor', program('fsmonitor.sh', 'exit 1'))
     git(lib, 'config', 'filter.watch.clean', program('clean.sh', 'cat'))

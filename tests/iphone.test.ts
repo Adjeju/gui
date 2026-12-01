@@ -419,7 +419,8 @@ describe('Gui’s simulators', () => {
   })
 })
 
-describe('a simulator kept booted', () => {
+// keepBooted runs /bin/sh and a POSIX shell stand-in for xcrun (macOS iPhone simulator only).
+describe.skipIf(process.platform === 'win32')('a simulator kept booted', () => {
   /** An `xcrun` that writes what it's asked to a file; `boot` and `shutdown` are shell. */
   async function standIn(boot: string, shutdown = '') {
     const file = join(home, 'xcrun')

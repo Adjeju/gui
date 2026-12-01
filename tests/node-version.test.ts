@@ -114,34 +114,41 @@ describe('the Node.js the project would run', () => {
     expect(parseNodeVersion('zsh: command not found: node')).toBeNull()
   })
 
-  test('asks the login shell, in the project folder', async () => {
-    // A stand-in shell (a real login shell reads this Mac's profile) and a `node` that answers
-    // with what the folder it runs in says.
-    const root = await scratch({
-      'bin/shell': '#!/bin/sh\n[ "$1" = -lc ] || exit 9\nexec /bin/sh -c "$2"\n',
-      'bin/node': '#!/bin/sh\necho "v$(cat .version)"\n',
-      'app/.version': '18.20.8\n',
-    })
-    try {
-      await chmod(join(root, 'bin/shell'), 0o755)
-      await chmod(join(root, 'bin/node'), 0o755)
-      const shell = join(root, 'bin/shell')
-      const env = { SHELL: shell, PATH: `${join(root, 'bin')}:/usr/bin:/bin` }
-      expect(await nodeVersionIn(join(root, 'app'), env)).toBe('18.20.8')
-      expect(await nodeVersionIn(join(root, 'app'), { ...env, PATH: '/usr/bin:/bin' })).toBeNull()
-    } finally {
-      await rm(root, { recursive: true, force: true })
-    }
-  })
+  // Stand-in POSIX login shell; Windows probes `node --version` directly.
+  test.skipIf(process.platform === 'win32')(
+    'asks the login shell, in the project folder',
+    async () => {
+      // A stand-in shell (a real login shell reads this Mac's profile) and a `node` that answers
+      // with what the folder it runs in says.
+      const root = await scratch({
+        'bin/shell': '#!/bin/sh\n[ "$1" = -lc ] || exit 9\nexec /bin/sh -c "$2"\n',
+        'bin/node': '#!/bin/sh\necho "v$(cat .version)"\n',
+        'app/.version': '18.20.8\n',
+      })
+      try {
+        await chmod(join(root, 'bin/shell'), 0o755)
+        await chmod(join(root, 'bin/node'), 0o755)
+        const shell = join(root, 'bin/shell')
+        const env = { SHELL: shell, PATH: `${join(root, 'bin')}:/usr/bin:/bin` }
+        expect(await nodeVersionIn(join(root, 'app'), env)).toBe('18.20.8')
+        expect(await nodeVersionIn(join(root, 'app'), { ...env, PATH: '/usr/bin:/bin' })).toBeNull()
+      } finally {
+        await rm(root, { recursive: true, force: true })
+      }
+    },
+  )
 
-  test("Gui's bin goes first after the profile, through the env, and only when chosen", async () => {
-    expect(withPathFirst('npm run dev', null)).toBe('npm run dev')
-    const line = withPathFirst('npm run dev', '/x')
-    expect(line).toBe('export PATH="$GUI_PATH_FIRST:$PATH"; npm run dev')
-    const { execFileSync } = await import('../src/main/process')
-    const out = execFileSync('/bin/sh', ['-c', withPathFirst('echo "$PATH"', 'set')], {
-      env: { PATH: '/usr/bin:/bin', GUI_PATH_FIRST: "/it's here" },
-    })
-    expect(String(out).trim()).toBe("/it's here:/usr/bin:/bin")
-  })
+  test.skipIf(process.platform === 'win32')(
+    "Gui's bin goes first after the profile, through the env, and only when chosen",
+    async () => {
+      expect(withPathFirst('npm run dev', null)).toBe('npm run dev')
+      const line = withPathFirst('npm run dev', '/x')
+      expect(line).toBe('export PATH="$GUI_PATH_FIRST:$PATH"; npm run dev')
+      const { execFileSync } = await import('../src/main/process')
+      const out = execFileSync('/bin/sh', ['-c', withPathFirst('echo "$PATH"', 'set')], {
+        env: { PATH: '/usr/bin:/bin', GUI_PATH_FIRST: "/it's here" },
+      })
+      expect(String(out).trim()).toBe("/it's here:/usr/bin:/bin")
+    },
+  )
 })

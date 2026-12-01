@@ -67,33 +67,37 @@ describe('xdg-open on Linux', () => {
     await expect(opened).rejects.toThrow("Couldn't run xdg-open")
   })
 
-  test('what xdg-open starts never sees the AppImage', async () => {
-    dir = await mkdtemp(join(tmpdir(), 'gui-xdg-open-'))
-    const out = join(dir, 'env')
-    const mount = '/tmp/.mount_GuiAbc'
-    await writeFile(join(dir, 'xdg-open'), `#!/bin/sh\nenv > "${out}"\n`)
-    await chmod(join(dir, 'xdg-open'), 0o755)
-    process.env.APPDIR = mount
-    process.env.APPIMAGE = '/home/me/Gui.AppImage'
-    process.env.ARGV0 = 'Gui.AppImage'
-    process.env.OWD = '/home/me'
-    process.env.PATH = `${mount}/usr/bin:${dir}:/usr/bin:/bin`
+  // Runs a POSIX shell stand-in for xdg-open (Linux AppImage only).
+  test.skipIf(process.platform === 'win32')(
+    'what xdg-open starts never sees the AppImage',
+    async () => {
+      dir = await mkdtemp(join(tmpdir(), 'gui-xdg-open-'))
+      const out = join(dir, 'env')
+      const mount = '/tmp/.mount_GuiAbc'
+      await writeFile(join(dir, 'xdg-open'), `#!/bin/sh\nenv > "${out}"\n`)
+      await chmod(join(dir, 'xdg-open'), 0o755)
+      process.env.APPDIR = mount
+      process.env.APPIMAGE = '/home/me/Gui.AppImage'
+      process.env.ARGV0 = 'Gui.AppImage'
+      process.env.OWD = '/home/me'
+      process.env.PATH = `${mount}/usr/bin:${dir}:/usr/bin:/bin`
 
-    await xdgOpen('https://usegui.com', { wait: true, cwd: dir })
+      await xdgOpen('https://usegui.com', { wait: true, cwd: dir })
 
-    const env = Object.fromEntries(
-      (await readFile(out, 'utf8'))
-        .trim()
-        .split('\n')
-        .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]),
-    )
-    expect(env.ARGV0).toBeUndefined()
-    expect(env.APPIMAGE).toBeUndefined()
-    expect(env.APPDIR).toBeUndefined()
-    expect(env.OWD).toBeUndefined()
-    expect(env.PATH).toBe(`${dir}:/usr/bin:/bin`)
-    expect(env.MM_NOTTTY).toBe('1')
-    // Gui's own env is left alone: updates still read APPIMAGE.
-    expect(process.env.APPIMAGE).toBe('/home/me/Gui.AppImage')
-  })
+      const env = Object.fromEntries(
+        (await readFile(out, 'utf8'))
+          .trim()
+          .split('\n')
+          .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]),
+      )
+      expect(env.ARGV0).toBeUndefined()
+      expect(env.APPIMAGE).toBeUndefined()
+      expect(env.APPDIR).toBeUndefined()
+      expect(env.OWD).toBeUndefined()
+      expect(env.PATH).toBe(`${dir}:/usr/bin:/bin`)
+      expect(env.MM_NOTTTY).toBe('1')
+      // Gui's own env is left alone: updates still read APPIMAGE.
+      expect(process.env.APPIMAGE).toBe('/home/me/Gui.AppImage')
+    },
+  )
 })

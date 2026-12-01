@@ -1,6 +1,8 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import semver from 'semver'
+import { IS_WINDOWS } from '../shared/platform'
+import { findExecutable } from './executables'
 import { DEFAULT_SHELL } from './os'
 import { execFile } from './process'
 
@@ -66,11 +68,22 @@ export function parseNodeVersion(output: string) {
  * folder, as the dev server starts (version managers that pick by folder answer for it).
  * Null when it can't tell (no `node`, a shell that didn't answer in time).
  */
-export function nodeVersionIn(cwd: string, env: NodeJS.ProcessEnv): Promise<string | null> {
+export async function nodeVersionIn(cwd: string, env: NodeJS.ProcessEnv): Promise<string | null> {
+  let file: string
+  let args: string[]
+  if (IS_WINDOWS) {
+    const node = await findExecutable('node', env.PATH)
+    if (!node) return null
+    file = node
+    args = ['--version']
+  } else {
+    file = env.SHELL || DEFAULT_SHELL
+    args = ['-lc', 'node --version']
+  }
   return new Promise((resolve) => {
     execFile(
-      env.SHELL || DEFAULT_SHELL,
-      ['-lc', 'node --version'],
+      file,
+      args,
       { cwd, env, timeout: PROBE_TIMEOUT_MS, maxBuffer: 1024 * 1024 },
       (error, stdout) => resolve(error ? null : parseNodeVersion(String(stdout))),
     )

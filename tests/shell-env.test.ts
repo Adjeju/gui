@@ -39,7 +39,8 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true })
 })
 
-describe("the login shell's environment", () => {
+// Windows has no login shell (shell-env.ts reads process.env directly); tests/windows.test.ts covers it.
+describe.skipIf(process.platform === 'win32')("the login shell's environment", () => {
   test('a shell that answers in time is used, read once, with no retry', async () => {
     const shell = fakeShell()
     const loader = shellEnvLoader(shell.read, home)

@@ -473,7 +473,8 @@ describe('the view at a point', () => {
     expect(metro.reloads).toBe(0)
   })
 
-  test('whose file is no file is only an area', async () => {
+  // Named pipes (mkfifo) are POSIX-only; Expo view picking is macOS-only.
+  test.skipIf(process.platform === 'win32')('whose file is no file is only an area', async () => {
     metro.found = [[TEXT]]
     const pipe = join(root, 'pipe.js')
     execFileSync('/usr/bin/mkfifo', [pipe])
