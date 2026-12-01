@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { statSync } from 'node:fs'
+import { renameSync, statSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
-import { replaceFileSync, writeFileAtomicSync } from './atomic-file'
+import { replaceFile, writeFileAtomicSync } from './atomic-file'
 import { BackgroundWorker } from './background-worker'
 import type { SavedChat } from './history'
 import {
@@ -50,12 +50,17 @@ async function persistSnapshot(
         : { action: 'finish', id, ...(withSummary ? { recent: lastMessageFor(snapshot) } : {}) },
     )
     summary = finished?.summary ?? null
-    // No async gap between the final-save guard and either rename.
-    if (!stopped()) {
-      replaceFileSync(tmp, file)
+    // Re-check `stopped()` synchronously before each rename attempt (including after any
+    // Windows sharing-error backoff) so a quit `saveSync` is never overwritten.
+    if (await replaceFile(tmp, file, { rename: renameSync, shouldCommit: () => !stopped() })) {
       tmp = null
-      if (summary) {
-        replaceFileSync(summary, summaryFile(file))
+      if (
+        summary &&
+        (await replaceFile(summary, summaryFile(file), {
+          rename: renameSync,
+          shouldCommit: () => !stopped(),
+        }))
+      ) {
         summary = null
       }
     }
@@ -172,6 +177,7 @@ export class HistoryWriter {
         const snapshot = this.finalChat ?? snapshotHistory(this.read())
         await persistSnapshot(this.file, snapshot, true, () => this.syncFinished)
       } catch (error) {
+        if (this.syncFinished) return
         this.unsaved = true
         console.error('[gui] failed to save chat history', error)
         // Ordinary close must still persist if its worker failed or the bounded queue filled.

@@ -1,12 +1,17 @@
+import { renameSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
-import { replaceFileSync, writeFileAtomicSync, writeTemp } from './atomic-file'
+import { replaceFile, writeFileAtomicSync, writeTemp } from './atomic-file'
 
 /** The disk under a `CoalescedFile`; the fast tests put a fake here. */
 export interface FileLayer {
   /** Writes `text` to a flushed temp file beside the real one, off the main thread. */
   writeTemp(text: string): Promise<string>
-  /** Puts a temp file in the real one's place: a rename, with no flush to wait for. */
-  replace(tmp: string): void
+  /**
+   * Puts a temp file in the real one's place. `stillCurrent` is checked immediately before
+   * each rename attempt (including any Windows retry backoff); returning `false` leaves the
+   * temp file to be discarded.
+   */
+  replace(tmp: string, stillCurrent: () => boolean): Promise<boolean> | boolean
   /** Drops a temp file that won't be used, before the next one is written. */
   discard(tmp: string): Promise<void>
   /** The whole write on the calling thread, for quit. */
@@ -16,7 +21,8 @@ export interface FileLayer {
 export const diskFile = (file: () => string): FileLayer => ({
   // One temp name: a write that quit overtook leaves at most that one file, for the next to replace.
   writeTemp: (text) => writeTemp(file(), text, true),
-  replace: (tmp) => replaceFileSync(tmp, file()),
+  replace: (tmp, stillCurrent) =>
+    replaceFile(tmp, file(), { rename: renameSync, shouldCommit: stillCurrent }),
   discard: (tmp) => rm(tmp, { force: true }).catch(() => undefined),
   writeSync: (text) => writeFileAtomicSync(file(), text),
 })
@@ -86,9 +92,9 @@ export class CoalescedFile {
       let tmp: string | null = null
       try {
         tmp = await this.files.writeTemp(this.read())
-        // No async gap between this check and the rename: a flush can't come between them.
-        if (this.landing === write) {
-          this.files.replace(tmp)
+        // `stillCurrent` is re-checked synchronously before each rename attempt (including
+        // after any async retry backoff on Windows) so a flush can never be overwritten.
+        if (await this.files.replace(tmp, () => this.landing === write)) {
           tmp = null
         }
       } catch (error) {

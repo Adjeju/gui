@@ -46,7 +46,8 @@ function fakeDisk() {
           fail: reject,
         })
       }),
-    replace: (tmp) => {
+    replace: (tmp, stillCurrent) => {
+      if (!stillCurrent()) return false
       if (disk.failReplace) {
         disk.failReplace = false
         throw new Error('rename failed')
@@ -54,6 +55,7 @@ function fakeDisk() {
       disk.file = temps.get(tmp) ?? null
       disk.landed.push(`async:${disk.file}`)
       temps.delete(tmp)
+      return true
     },
     discard: async (tmp) => {
       temps.delete(tmp)
@@ -186,6 +188,52 @@ test('a write under way at quit cannot land over what quit wrote', async () => {
   expect(disk.discarded).toBe(1)
   expect(disk.writing).toHaveLength(0)
   expect(disk.errors).toHaveLength(0)
+})
+
+test('a rename waiting on retry backoff cannot land over what quit wrote', async () => {
+  let text = ''
+  const landed: string[] = []
+  const errors: unknown[] = []
+  let discarded = 0
+  const pending: Array<() => void> = []
+  const writer = new CoalescedFile(
+    () => text,
+    {
+      writeTemp: async (written) => `tmp:${written}`,
+      replace: (tmp, stillCurrent) =>
+        new Promise<boolean>((resolve) => {
+          pending.push(() => {
+            if (!stillCurrent()) {
+              resolve(false)
+              return
+            }
+            landed.push(`async:${tmp}`)
+            resolve(true)
+          })
+        }),
+      discard: async () => {
+        discarded++
+      },
+      writeSync: (written) => {
+        landed.push(`sync:${written}`)
+      },
+    },
+    (error) => errors.push(error),
+  )
+  text = 'old'
+  writer.changed()
+  await settle()
+  expect(pending).toHaveLength(1)
+  // Quit happens while the async rename is mid-backoff.
+  text = 'new'
+  writer.flushSync()
+  expect(landed).toEqual(['sync:new'])
+  // Backoff finishes: `stillCurrent()` is false, so the stale temp file is discarded.
+  pending.shift()?.()
+  await settle()
+  expect(landed).toEqual(['sync:new'])
+  expect(discarded).toBe(1)
+  expect(errors).toEqual([])
 })
 
 test('quit asks twice: the second time writes nothing, with the old write still on its way', async () => {
