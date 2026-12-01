@@ -21,7 +21,7 @@ mock.module('electron', () => ({
   app: { isPackaged: false, getPath: () => userData },
   safeStorage: {
     isEncryptionAvailable: () => encryption,
-    getSelectedStorageBackend: () => 'unknown',
+    getSelectedStorageBackend: () => (encryption ? 'gnome_libsecret' : 'unknown'),
     encryptString: (value: string) => Buffer.from(`sealed:${value}`),
     decryptString: (value: Buffer) => value.toString().replace(/^sealed:/, ''),
   },
