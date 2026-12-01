@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { renameSync } from 'node:fs'
 import { open, rm, stat } from 'node:fs/promises'
 import type { ChatSummary } from '../shared/types'
-import { writeTemp } from './atomic-file'
+import { replaceFileSync, writeTemp } from './atomic-file'
 import { BackgroundWorker } from './background-worker'
 import type { SavedChat } from './history'
 import {
@@ -152,7 +151,7 @@ async function readOrCreateSummary(file: string, attempt = 1): Promise<LastMessa
     tmp = await writeTemp(summaryFile(file), JSON.stringify(summary))
     const source = historyStamp(await stat(file))
     // No await between checking and committing: a newer in-process save wins this race.
-    if (sameHistoryStamp(source, result.source)) renameSync(tmp, summaryFile(file))
+    if (sameHistoryStamp(source, result.source)) replaceFileSync(tmp, summaryFile(file))
     else return attempt < 3 ? readOrCreateSummary(file, attempt + 1) : null
   } catch {
     // A summary is optional for recovery/read-only files; leave their history alone.

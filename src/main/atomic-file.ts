@@ -33,10 +33,52 @@ export async function writeTemp(file: string, text: string, reuse = false): Prom
   }
 }
 
+const RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+const RETRY_DELAYS_MS = [10, 20, 40, 80, 160]
+let waitBuffer: Int32Array | null = null
+
+function isWindowsSharingError(error: unknown): boolean {
+  if (process.platform !== 'win32') return false
+  const code = (error as NodeJS.ErrnoException | null)?.code
+  return typeof code === 'string' && RETRY_CODES.has(code)
+}
+
+/**
+ * Replaces `to` with `from`. On Windows, `MoveFileExW` transiently throws EPERM/EACCES/EBUSY
+ * when a concurrent reader or antivirus scanner briefly holds either path.
+ */
+export async function replaceFile(from: string, to: string) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(from, to)
+      return
+    } catch (error) {
+      const delay = RETRY_DELAYS_MS[attempt]
+      if (delay === undefined || !isWindowsSharingError(error)) throw error
+      await new Promise((resolve) => setTimeout(resolve, delay))
+    }
+  }
+}
+
+/** Synchronous version of `replaceFile`, for shutdown and atomic commits with no async gap. */
+export function replaceFileSync(from: string, to: string) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      renameSync(from, to)
+      return
+    } catch (error) {
+      const delay = RETRY_DELAYS_MS[attempt]
+      if (delay === undefined || !isWindowsSharingError(error)) throw error
+      waitBuffer ??= new Int32Array(new SharedArrayBuffer(4))
+      Atomics.wait(waitBuffer, 0, 0, delay)
+    }
+  }
+}
+
 export async function writeFileAtomic(file: string, text: string) {
   const tmp = await writeTemp(file, text)
   try {
-    await rename(tmp, file)
+    await replaceFile(tmp, file)
   } catch (error) {
     await rm(tmp, { force: true }).catch(() => undefined)
     throw error
@@ -54,7 +96,7 @@ export function writeFileAtomicSync(file: string, text: string) {
     } finally {
       closeSync(fd)
     }
-    renameSync(tmp, file)
+    replaceFileSync(tmp, file)
   } catch (error) {
     rmSync(tmp, { force: true })
     throw error

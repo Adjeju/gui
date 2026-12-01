@@ -1,6 +1,5 @@
-import { renameSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
-import { writeFileAtomicSync, writeTemp } from './atomic-file'
+import { replaceFileSync, writeFileAtomicSync, writeTemp } from './atomic-file'
 
 /** The disk under a `CoalescedFile`; the fast tests put a fake here. */
 export interface FileLayer {
@@ -17,7 +16,7 @@ export interface FileLayer {
 export const diskFile = (file: () => string): FileLayer => ({
   // One temp name: a write that quit overtook leaves at most that one file, for the next to replace.
   writeTemp: (text) => writeTemp(file(), text, true),
-  replace: (tmp) => renameSync(tmp, file()),
+  replace: (tmp) => replaceFileSync(tmp, file()),
   discard: (tmp) => rm(tmp, { force: true }).catch(() => undefined),
   writeSync: (text) => writeFileAtomicSync(file(), text),
 })

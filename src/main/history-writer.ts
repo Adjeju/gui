@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { renameSync, statSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
-import { writeFileAtomicSync } from './atomic-file'
+import { replaceFileSync, writeFileAtomicSync } from './atomic-file'
 import { BackgroundWorker } from './background-worker'
 import type { SavedChat } from './history'
 import {
@@ -52,10 +52,10 @@ async function persistSnapshot(
     summary = finished?.summary ?? null
     // No async gap between the final-save guard and either rename.
     if (!stopped()) {
-      renameSync(tmp, file)
+      replaceFileSync(tmp, file)
       tmp = null
       if (summary) {
-        renameSync(summary, summaryFile(file))
+        replaceFileSync(summary, summaryFile(file))
         summary = null
       }
     }

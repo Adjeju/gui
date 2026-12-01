@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import { app, safeStorage } from 'electron'
@@ -13,6 +13,7 @@ import {
 } from '../shared/account'
 import { track } from './analytics'
 import type { SignInResult } from './analytics-queue'
+import { replaceFile } from './atomic-file'
 import { openExternal } from './desktop-open'
 import { officialBuild } from './official-build'
 import { secureStorageProblem } from './secure-storage'
@@ -95,7 +96,7 @@ async function saveSession(token: string) {
   const temporary = `${sessionFile()}.${randomUUID()}`
   try {
     await writeFile(temporary, safeStorage.encryptString(token), { mode: 0o600 })
-    await rename(temporary, sessionFile())
+    await replaceFile(temporary, sessionFile())
   } finally {
     await rm(temporary, { force: true })
   }
