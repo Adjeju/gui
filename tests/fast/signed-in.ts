@@ -16,6 +16,7 @@ const tracked: { event: string; props: unknown }[] = []
 const opened: string[] = []
 let onOpened: (() => void) | null = null
 let onEncrypt: (() => void) | null = null
+let beforeReplace: (() => Promise<void>) | null = null
 let encryption = true
 
 const waitOpened = (count: number) =>
@@ -58,6 +59,17 @@ mock.module('../../src/main/desktop-open', () => ({
   },
 }))
 mock.module('../../src/main/official-build', () => ({ officialBuild: false }))
+const realAtomicFile = await import('../../src/main/atomic-file')
+const realReplaceFile = realAtomicFile.replaceFile
+mock.module('../../src/main/atomic-file', () => ({
+  ...realAtomicFile,
+  replaceFile: async (
+    ...args: Parameters<typeof realReplaceFile>
+  ): ReturnType<typeof realReplaceFile> => {
+    await beforeReplace?.()
+    return realReplaceFile(...args)
+  },
+}))
 
 const SERVICE = 'http://127.0.0.1:9'
 process.env.GUI_ACCOUNTS_URL = SERVICE
@@ -95,6 +107,7 @@ beforeEach(async () => {
   opened.length = 0
   onOpened = null
   onEncrypt = null
+  beforeReplace = null
   port = 0
   encryption = true
   lasts = 60_000
@@ -204,4 +217,28 @@ test('cancelling or signing out while saving the session never leaves the user s
   expect(await signing).toBe(account.CANCELLED)
   expect(account.accountState().signedIn).toBe(false)
   expect(await account.savedSession()).toBeNull()
+})
+
+test('a duplicate callback arriving while saving the session does not drop the valid session', async () => {
+  let tokenCalls = 0
+  answers['/auth/token'] = () => {
+    tokenCalls++
+    if (tokenCalls === 1) return { status: 200, body: { session: 'session-token' } }
+    return { status: 401, body: { error: 'Code already used.' } }
+  }
+  const signing = account.signIn()
+  await waitOpened(1)
+  let duplicateStatus = 0
+  beforeReplace = async () => {
+    beforeReplace = null
+    duplicateStatus = (await comeBack()).status
+  }
+  const first = await comeBack()
+  await signing
+  expect(duplicateStatus).toBe(410)
+  expect(first.status).toBe(200)
+  expect(tokenCalls).toBe(1)
+  expect(results()).toEqual(['done'])
+  expect(account.accountState().signedIn).toBe(true)
+  expect(await account.savedSession()).toBe('session-token')
 })

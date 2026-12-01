@@ -203,6 +203,8 @@ interface Attempt {
   id: string
   /** Adding GitHub to the signed-in account, rather than signing in */
   link: boolean
+  /** True once a `/callback` with a code has started exchanging/saving for this attempt */
+  claimed: boolean
   server: Server
   done: Promise<void>
   settle: (error?: Error) => void
@@ -248,8 +250,9 @@ async function onLoopback(attempt: Attempt, req: IncomingMessage, res: ServerRes
   const code = url.searchParams.get('code')
   if (req.method !== 'GET' || url.pathname !== '/callback' || !code)
     return landing(res, 404, 'Not found', 'Go back to Gui.')
-  if (current !== attempt)
+  if (current !== attempt || attempt.claimed)
     return landing(res, 410, 'This sign-in ended', 'Go back to Gui and try again.')
+  attempt.claimed = true
   try {
     const { session } = await request<{ session: string | null }>(
       '/auth/token',
@@ -260,10 +263,7 @@ async function onLoopback(attempt: Attempt, req: IncomingMessage, res: ServerRes
     if (current !== attempt) throw new Error('This sign-in ended.')
     if (session) {
       const saved = await saveSession(session, () => current === attempt)
-      if (!saved || current !== attempt) {
-        if (saved) await forgetSession()
-        throw new Error('This sign-in ended.')
-      }
+      if (!saved || current !== attempt) throw new Error('This sign-in ended.')
     }
     landing(
       res,
@@ -314,7 +314,15 @@ async function begin(link: boolean): Promise<Attempt> {
       })
       // Nothing may be waiting on it yet.
       done.catch(() => undefined)
-      const attempt: Attempt = { token: result.attempt, id: result.id, link, server, done, settle }
+      const attempt: Attempt = {
+        token: result.attempt,
+        id: result.id,
+        link,
+        claimed: false,
+        server,
+        done,
+        settle,
+      }
       const expiry = setTimeout(
         () => attempt.settle(new Error(EXPIRED)),
         Math.max(0, result.expiresAt - Date.now()),
