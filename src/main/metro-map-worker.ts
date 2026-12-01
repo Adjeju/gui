@@ -39,6 +39,8 @@ function fewParts(text: string): boolean {
   return true
 }
 
+const isAbsoluteSource = (path: string) => path.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(path)
+
 async function load(url: string): Promise<MetroMapAnswer> {
   kept = null
   const { protocol, hostname } = new URL(url)
@@ -51,9 +53,10 @@ async function load(url: string): Promise<MetroMapAnswer> {
   const maps = Array.isArray(raw.sections) ? raw.sections.map(({ map }) => map) : [raw]
   const sources = new Set<string>()
   for (const source of maps.flatMap((map) => map?.sources ?? [])) {
-    if (typeof source !== 'string' || !source.startsWith('/') || source.length > MAX_PATH) continue
+    if (typeof source !== 'string' || !isAbsoluteSource(source) || source.length > MAX_PATH)
+      continue
     // With a query it's code Metro made: Expo Router's list of routes, say.
-    if (source.includes('?') || source.split('/').includes('node_modules')) continue
+    if (source.includes('?') || source.split(/[/\\]/).includes('node_modules')) continue
     sources.add(source)
     if (sources.size > MAX_EXPO_SOURCES) return { sources: null }
   }

@@ -35,7 +35,7 @@ const SAME_PLACE = 2
 const MAX_COMPONENTS = 6
 /** Where elements are made on their way from what's written to React */
 const FACTORY =
-  /\/node_modules\/(?:react|react-native-css-interop|nativewind|@emotion\/react)\/|\/jsx-(?:dev-)?runtime/
+  /[/\\]node_modules[/\\](?:react|react-native-css-interop|nativewind|@emotion[/\\]react)[/\\]|[/\\]jsx-(?:dev-)?runtime/
 
 /** A view of the app, confirmed in the project's source. `box` is in points of the screen. */
 export interface FoundView {
@@ -107,7 +107,7 @@ async function newestOf(paths: string[]): Promise<number> {
 /** A file's text and when it changed; null when it's too large, or is no file. */
 async function readSource(path: string): Promise<{ text: string; at: number } | null> {
   // A FIFO's other end may never come.
-  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+  const file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
   try {
     const info = await file.stat()
     if (!info.isFile() || info.size > MAX_EXPO_SOURCE) return null
@@ -318,7 +318,7 @@ export class ExpoViews {
         const root = await realpath(this.root)
         const answer = await map.run({ load: url })
         const all = ('sources' in answer && answer.sources) || []
-        sources = all.filter((source) => source.startsWith(root + sep))
+        sources = all.filter((source) => normalizeFsPath(source).startsWith(root + sep))
         // The map is of what the app loaded: none of the project's code was written since.
         const newest = await within(FILES_MS, newestOf(sources))
         sound = newest !== null && newest < run.started
@@ -456,7 +456,16 @@ export class ExpoViews {
 
   /** By its path alone; `check` looks at the file. */
   private mayBeOwn(file: string) {
-    return file.startsWith(this.real + sep) && ownPath(file.slice(this.real.length + 1))
+    const normalized = normalizeFsPath(file)
+    return (
+      normalized.startsWith(this.real + sep) &&
+      ownPath(
+        normalized
+          .slice(this.real.length + 1)
+          .split(sep)
+          .join('/'),
+      )
+    )
   }
 
   /** Where in the sources each of the fibers' places is. */
@@ -523,7 +532,7 @@ export class ExpoViews {
         // What Metro can't place it gives back as it was.
         if (
           typeof file !== 'string' ||
-          !file.startsWith('/') ||
+          !isAbsoluteSourcePath(file) ||
           !Number.isInteger(lineNumber) ||
           !Number.isInteger(column)
         )
@@ -538,8 +547,14 @@ export class ExpoViews {
 
 const keyOf = ({ url, line, column }: Frame) => `${line}:${column}:${url}`
 
+const normalizeFsPath = (path: string) => (sep === '\\' ? path.replaceAll('/', '\\') : path)
+
+const isAbsoluteSourcePath = (path: string) => path.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(path)
+
 /** A path from the project's folder to a file in it. */
 export const ownPath = (path: string) =>
   path !== '' &&
   !path.startsWith('/') &&
-  !path.split('/').some((part) => part === '..' || part === 'node_modules')
+  !path.startsWith('\\') &&
+  !/^[a-zA-Z]:/.test(path) &&
+  !path.split(/[/\\]/).some((part) => part === '..' || part === 'node_modules')
