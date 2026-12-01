@@ -203,8 +203,8 @@ const picked = { name: 'Text', text: 'real app', where: 'index.astro:24' }
               <span class="dot is-live" />
               <code>http://localhost:5173/</code>
               <span class="presence">
-                <span class="spinner" />
-                Checking Mobile
+                <span class="presence-ok" set:html={svg('check', 11)} />
+                Checked Mobile
               </span>
             </span>
           </div>
@@ -233,6 +233,13 @@ const picked = { name: 'Text', text: 'real app', where: 'index.astro:24' }
                 <div class="step is-done">
                   <span class="step-icon" set:html={svg('check', 12)} />
                   Screenshot at 390 × 844
+                </div>
+                <div class="step is-done">
+                  <span class="step-icon" set:html={svg('check', 12)} />
+                  Edit <code>src/components/Plans.tsx</code>
+                  <span class="diffstat">
+                    <span class="plus">+2</span> <span class="minus">−0</span>
+                  </span>
                 </div>
                 <div class="card">
                   <p class="reply">The plans are in one row. They did not fit on a phone, so they stack there.</p>
@@ -339,7 +346,7 @@ const picked = { name: 'Text', text: 'real app', where: 'index.astro:24' }
             </div>
           </div>
           <div class="composer">
-            <p class="placeholder">Describe a change…</p>
+            <p class="placeholder">Ask Claude Code…</p>
             <Fragment set:html={foot(false)} />
           </div>
         </div>
@@ -997,14 +1004,19 @@ const picked = { name: 'Text', text: 'real app', where: 'index.astro:24' }
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent);
   }
   [data-kind='check'] .panel {
-    height: calc(var(--u) * 320);
+    height: calc(var(--u) * 326);
   }
   [data-kind='check'] .transcript {
-    gap: 0.54em;
-    padding: 0.77em 0.92em;
+    gap: 0.38em;
+    padding: 0.62em 0.92em;
   }
   [data-kind='check'] .reply {
-    margin-bottom: 0.54em;
+    margin-bottom: 0.44em;
+  }
+  .presence-ok {
+    display: inline-grid;
+    place-items: center;
+    color: var(--accent-text);
   }
   .sizes {
     display: grid;
@@ -1082,27 +1094,33 @@ const picked = { name: 'Text', text: 'real app', where: 'index.astro:24' }
   .badge {
     display: inline-flex;
     align-items: center;
-    height: 1.85em;
-    padding: 0 0.55em;
-    border-radius: 0.36em;
+    height: 2.33em;
+    padding: 0 0.62em;
+    border-radius: 0.5em;
     background: var(--fill);
     color: var(--c-muted);
-    font-size: 0.846em;
+    font-size: 0.923em;
     font-weight: 500;
   }
 
   /* 9. Terminal MCP connection */
   .term {
+    position: relative;
     display: flex;
     flex-direction: column;
     width: calc(var(--u) * 412);
-    height: calc(var(--u) * 304);
     overflow: hidden;
     border-radius: calc(var(--u) * 12);
     background: var(--raised);
-    box-shadow:
-      inset 0 0 0 1px var(--line-strong),
-      var(--elevation-panel);
+    box-shadow: var(--elevation-panel);
+  }
+  .term::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+    pointer-events: none;
   }
   .term-head {
     flex: none;
@@ -1202,8 +1220,8 @@ const picked = { name: 'Text', text: 'real app', where: 'index.astro:24' }
   }
   .term-reply {
     color: var(--c-muted);
-    font-family: var(--font-ui);
-    font-size: 1.08em;
+    font-family: var(--font-mono);
+    font-size: 0.96em;
   }
 
   .button {

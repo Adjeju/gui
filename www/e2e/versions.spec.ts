@@ -42,11 +42,13 @@ test.describe('Compare versions', () => {
     await expect(activeLabel()).toHaveText('3 of 5 · Tighter hierarchy')
   })
 
-  test('Use this collapses to 1 file changed with Undo, and Discard resets cleanly', async ({
+  test('Use this collapses to 1 file changed with Undo, and Discard / Esc resets cleanly', async ({
     page,
   }) => {
     const root = page.locator('[data-versions]')
     const activeLabel = () => root.locator('[data-v-label][data-active="true"]')
+    const initial = await root.boundingBox()
+    if (!initial) throw new Error('missing versions root')
 
     await root.getByRole('button', { name: 'Next version' }).click()
     await expect(activeLabel()).toHaveText('4 of 5 · Compact row')
@@ -54,18 +56,27 @@ test.describe('Compare versions', () => {
     await root.getByRole('button', { name: 'Use this' }).click()
     await expect(root).toHaveAttribute('data-state', 'kept')
     await expect(root.locator('[data-v-kept]')).toContainText('1 file changed')
+    await expect(root.getByRole('button', { name: 'Undo' })).toBeFocused()
+    expect(Math.abs(((await root.boundingBox())?.height ?? 0) - initial.height)).toBeLessThan(0.5)
 
     await root.getByRole('button', { name: 'Undo' }).click()
     await expect(root).toHaveAttribute('data-state', 'compare')
     await expect(activeLabel()).toHaveText('4 of 5 · Compact row')
+    await expect(root.getByRole('button', { name: 'Use this' })).toBeFocused()
 
     await root.getByRole('button', { name: 'Discard versions' }).click()
     await expect(root).toHaveAttribute('data-state', 'discarded')
     await expect(root.locator('[data-v-discarded]')).toContainText('Original restored')
+    await expect(root.getByRole('button', { name: 'Compare again' })).toBeFocused()
+    expect(Math.abs(((await root.boundingBox())?.height ?? 0) - initial.height)).toBeLessThan(0.5)
 
     await root.getByRole('button', { name: 'Compare again' }).click()
     await expect(root).toHaveAttribute('data-state', 'compare')
     await expect(activeLabel()).toHaveText('1 of 5 · Original')
+    await expect(root.getByRole('button', { name: 'Next version' })).toBeFocused()
+
+    await page.keyboard.press('Escape')
+    await expect(root).toHaveAttribute('data-state', 'discarded')
   })
 
   test('is inert while the page demo is active', async ({ page }) => {
@@ -82,20 +93,35 @@ test.describe('Compare versions', () => {
     await expect(barWrap).not.toHaveAttribute('inert', '')
   })
 
-  test('stays stable with zero horizontal overflow at 390px mobile', async ({ page }) => {
+  test('stays stable with zero horizontal overflow at 390px mobile across all bar states', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: 'dark' })
     await page.setViewportSize({ width: 390, height: 844 })
     const root = page.locator('[data-versions]')
-    const stage = root.locator('.v-stage')
-    const initial = await stage.boundingBox()
-    if (!initial) throw new Error('missing versions stage')
+    const initial = await root.boundingBox()
+    if (!initial) throw new Error('missing versions root')
 
     const next = root.getByRole('button', { name: 'Next version' })
     for (let i = 0; i < 5; i++) {
       await next.click()
-      const box = await stage.boundingBox()
-      if (!box) throw new Error('missing stage box')
+      const box = await root.boundingBox()
+      if (!box) throw new Error('missing root box')
       expect(Math.abs(box.height - initial.height)).toBeLessThan(0.5)
     }
+
+    await root.getByRole('button', { name: 'Use this' }).click()
+    expect(Math.abs(((await root.boundingBox())?.height ?? 0) - initial.height)).toBeLessThan(0.5)
+
+    await root.getByRole('button', { name: 'Undo' }).click()
+    expect(Math.abs(((await root.boundingBox())?.height ?? 0) - initial.height)).toBeLessThan(0.5)
+
+    await root.getByRole('button', { name: 'Discard versions' }).click()
+    expect(Math.abs(((await root.boundingBox())?.height ?? 0) - initial.height)).toBeLessThan(0.5)
+
+    await root.getByRole('button', { name: 'Compare again' }).click()
+    expect(Math.abs(((await root.boundingBox())?.height ?? 0) - initial.height)).toBeLessThan(0.5)
+
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
   })
 })
@@ -128,6 +154,7 @@ test.describe('v1 sections, stages, and docs anchors', () => {
           stage.querySelector('.check-scene, .panel, .term') as HTMLElement
         ).getBoundingClientRect()
         return (
+          inner.top >= outer.top - 0.5 &&
           inner.left >= outer.left - 0.5 &&
           inner.right <= outer.right + 0.5 &&
           inner.bottom <= outer.bottom + 0.5
@@ -139,7 +166,7 @@ test.describe('v1 sections, stages, and docs anchors', () => {
     // Auto/Ask text pills replace the old shield icon
     await expect(page.locator('[data-kind="describe"] .mode.is-auto')).toHaveText('Auto')
     await expect(page.locator('[data-kind="ask"] .mode')).toHaveText('Ask')
-    await expect(page.locator('[data-kind="check"] .presence')).toContainText('Checking Mobile')
+    await expect(page.locator('[data-kind="check"] .presence')).toContainText('Checked Mobile')
     await expect(page.locator('[data-kind="undo"] .badge')).toHaveText('Undone')
     await expect(page.locator('[data-kind="terminal"]')).toContainText('gui_selection')
   })

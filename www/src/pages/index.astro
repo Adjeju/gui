@@ -357,9 +357,9 @@ const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
       widths={[960, 1440, 2176]}
       sizes={wide}
       framed
-      alt="Gui showing an app inside a live iPhone simulator preview beside the docked Claude Code sidebar."
+      alt="Gui showing the Shape FS website inside a live iPhone simulator preview beside the docked Claude Code sidebar."
     />
-    <figcaption>Your app runs in a live iPhone simulator beside the chat, with no extra window.</figcaption>
+    <figcaption>Web apps and Expo apps run in a live iPhone simulator beside the chat, with no extra window.</figcaption>
   </figure>
 
   <section>
@@ -378,7 +378,7 @@ const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
   <figure class="narrow">
     <StepUI
       kind="check"
-      label="The preview address bar shows Checking Mobile with a soft glow around the preview. The user asked: Put the three plans in one row. The agent edited Plans.tsx, made screenshots at 1440 by 900 and 390 by 844, and replied: The plans are in one row. They did not fit on a phone, so they stack there. Two small screenshots show the row at 1440 wide and the stack at 390 wide."
+      label="The preview address bar shows Checked Mobile with a soft glow around the preview. The user asked: Put the three plans in one row. The agent edited Plans.tsx, made screenshots at 1440 by 900 and 390 by 844, edited Plans.tsx again, and replied: The plans are in one row. They did not fit on a phone, so they stack there. Two small screenshots show the row at 1440 wide and the stack at 390 wide."
     />
     <figcaption>The agent found a problem at the phone size and fixed it before it replied.</figcaption>
   </figure>
@@ -392,7 +392,7 @@ const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
     </p>
     <p>
       The agent gets the clip, your words, and the position of your pointer when you spoke. The
-      agent can also play the animation and watch each frame.
+      agent can also play the animation and inspect frames from the motion.
     </p>
   </section>
 
@@ -433,8 +433,8 @@ const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
   <section>
     <h2>You decide what it does</h2>
     <p>
-      Auto lets the agent work without a stop. Ask shows you each command first. In both, Undo puts
-      your files back.
+      Auto lets the agent edit files and run commands without asking. In Ask, the agent asks first,
+      for example before it runs your tests. In both, Undo puts your project files back.
     </p>
     <p class="note">
       Auto is on by default. Commands do not run in a sandbox. Some agents use their own settings.
@@ -447,14 +447,14 @@ const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
         kind="ask"
         label="The chat is in Ask mode. A permission card asks Run a command? for bun test, with Don't allow and Allow buttons and their keyboard shortcuts."
       />
-      <figcaption>In Ask mode, each command waits for your approval.</figcaption>
+      <figcaption>In Ask mode, the agent waits for your approval before running commands.</figcaption>
     </figure>
     <figure>
       <StepUI
         kind="undo"
-        label="An undone message in the chat is dimmed, and its result card shows 1 file changed, an Undone badge, and a Redo button."
+        label="An undone reply in the chat is dimmed, and its result card shows 1 file changed, an Undone badge, and a Redo button."
       />
-      <figcaption>Undo puts your files back. Redo brings the change back.</figcaption>
+      <figcaption>Undo puts your project files back. Redo brings the change back.</figcaption>
     </figure>
   </div>
 
