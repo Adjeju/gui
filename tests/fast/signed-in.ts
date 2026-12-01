@@ -15,6 +15,7 @@ const userData = mkdtempSync(join(tmpdir(), 'gui-signed-in-'))
 const tracked: { event: string; props: unknown }[] = []
 const opened: string[] = []
 let onOpened: (() => void) | null = null
+let onEncrypt: (() => void) | null = null
 let encryption = true
 
 const waitOpened = (count: number) =>
@@ -40,7 +41,10 @@ mock.module('electron', () => ({
   safeStorage: {
     isEncryptionAvailable: () => encryption,
     getSelectedStorageBackend: () => (encryption ? 'gnome_libsecret' : 'unknown'),
-    encryptString: (value: string) => Buffer.from(`sealed:${value}`),
+    encryptString: (value: string) => {
+      onEncrypt?.()
+      return Buffer.from(`sealed:${value}`)
+    },
     decryptString: (value: Buffer) => value.toString().replace(/^sealed:/, ''),
   },
 }))
@@ -90,6 +94,7 @@ beforeEach(async () => {
   tracked.length = 0
   opened.length = 0
   onOpened = null
+  onEncrypt = null
   port = 0
   encryption = true
   lasts = 60_000
@@ -183,4 +188,20 @@ test('connecting GitHub and using the saved session send nothing', async () => {
 
   expect(await account.getAccount()).toMatchObject({ id: 'a' })
   expect(tracked).toEqual([])
+})
+
+test('cancelling or signing out while saving the session never leaves the user signed in', async () => {
+  const signing = account.signIn().catch((error: Error) => error.message)
+  await waitOpened(1)
+  let signOutTask: Promise<void> | null = null
+  onEncrypt = () => {
+    onEncrypt = null
+    signOutTask = account.signOut()
+  }
+  const response = await comeBack()
+  expect(response.status).toBe(400)
+  await signOutTask
+  expect(await signing).toBe(account.CANCELLED)
+  expect(account.accountState().signedIn).toBe(false)
+  expect(await account.savedSession()).toBeNull()
 })

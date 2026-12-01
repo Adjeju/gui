@@ -91,16 +91,28 @@ export async function savedSession(): Promise<string | null> {
   }
 }
 
-async function saveSession(token: string) {
+let sessionEpoch = 0
+
+async function saveSession(token: string, shouldCommit?: () => boolean): Promise<boolean> {
   await mkdir(app.getPath('userData'), { recursive: true, mode: 0o700 })
   const temporary = `${sessionFile()}.${randomUUID()}`
+  const epoch = ++sessionEpoch
+  let committed = false
   try {
     await writeFile(temporary, safeStorage.encryptString(token), { mode: 0o600 })
-    await replaceFile(temporary, sessionFile())
+    committed = await replaceFile(temporary, sessionFile(), {
+      shouldCommit: () => epoch === sessionEpoch && (shouldCommit?.() ?? true),
+    })
   } finally {
     await rm(temporary, { force: true })
   }
+  if (!committed) return false
+  if (epoch !== sessionEpoch || (shouldCommit && !shouldCommit())) {
+    if (epoch === sessionEpoch) await forgetSession()
+    return false
+  }
   accountEvents.emit('change')
+  return true
 }
 
 async function forgetSession() {
@@ -246,7 +258,13 @@ async function onLoopback(attempt: Attempt, req: IncomingMessage, res: ServerRes
       { code },
     )
     if (current !== attempt) throw new Error('This sign-in ended.')
-    if (session) await saveSession(session)
+    if (session) {
+      const saved = await saveSession(session, () => current === attempt)
+      if (!saved || current !== attempt) {
+        if (saved) await forgetSession()
+        throw new Error('This sign-in ended.')
+      }
+    }
     landing(
       res,
       200,
