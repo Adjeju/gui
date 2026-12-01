@@ -1,5 +1,7 @@
 import { stat } from 'node:fs/promises'
-import { join, relative, sep } from 'node:path'
+import { isAbsolute, join, relative, sep } from 'node:path'
+import { IS_WINDOWS } from '../shared/platform'
+import { findGit } from './executables'
 import { execFile } from './process'
 
 /**
@@ -29,7 +31,7 @@ const BASE = ['--literal-pathspecs', '-c', 'core.fsmonitor=false']
 export function canvasPath(top: string, root: string): string | null {
   const rel = relative(top, root)
   if (rel === '') return '.'
-  if (rel === '..' || rel.startsWith(`..${sep}`) || rel.startsWith('/')) return null
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null
   return rel.split(sep).join('/')
 }
 
@@ -88,11 +90,16 @@ export class CanvasGit {
 
   private async git(cwd: string, args: string[]): Promise<GitResult> {
     const env: NodeJS.ProcessEnv = { ...(await this.env()), GIT_TERMINAL_PROMPT: '0' }
-    for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR'])
-      delete env[key]
+    for (const key of Object.keys(env)) {
+      const name = IS_WINDOWS ? key.toUpperCase() : key
+      if (['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR'].includes(name))
+        delete env[key]
+    }
+    const git = await findGit(env)
+    if (!git) return { code: 1, out: 'git was not found on PATH' }
     return new Promise((done) => {
       execFile(
-        'git',
+        git,
         args,
         { cwd, env, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 120_000 },
         (error, stdout, stderr) => {

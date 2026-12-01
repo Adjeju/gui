@@ -5,17 +5,20 @@ import {
   dirname,
   isAbsolute,
   join,
+  posix,
   relative,
   resolve as resolvePath,
   sep,
+  win32,
 } from 'node:path'
+import { IS_WINDOWS } from '../shared/platform'
 
 /** Where a request's paths may be approved without asking; see `projectEditPath`. */
 export interface EditScope {
   /** The project root as the agent was given it */
   root: string
   realRoot: string
-  /** Real home folder: its dotfiles and dot-folders, and ~/Library, always ask. */
+  /** Real home folder: its dotfiles and dot-folders, ~/Library and ~/AppData always ask. */
   home: string
   /** Other real folders whose files always ask, like Gui's own data */
   protectedDirs: string[]
@@ -43,6 +46,64 @@ function within(dir: string, path: string) {
  * named `~` there.
  */
 export const isFromHome = (path: string) => path.trimStart().startsWith('~')
+
+/**
+ * Names Windows rewrites behind the caller's back: NTFS alternate data streams (`foo:bar`,
+ * `package.json::$DATA`), trailing dots or spaces that Win32 strips (`package.json.`,
+ * `package.json `), and 8.3 short names (`PACKAG~1.JSO`, `SCRIPT~1`, `GITHUB~1`). Any of
+ * these can alias a sensitive file or protected folder, so Ask mode asks before touching one.
+ */
+export function hasWindowsAlias(rel: string) {
+  return rel
+    .split(/[\\/]/)
+    .some((segment) => segment.includes(':') || /[. ]$/.test(segment) || /~\d/.test(segment))
+}
+
+/**
+ * `path` relative to `root`, using `/` separators, or null when it points outside `root` (or is
+ * `root` itself). Only for labels and sensitivity marks: it doesn't follow symlinks (see
+ * `projectEditPath`).
+ */
+export function projectRelativePath(
+  root: string,
+  path: string,
+  windows = IS_WINDOWS,
+): string | null {
+  if (isFromHome(path)) return null
+  const p = windows ? win32 : posix
+  const rel = p.relative(root, p.resolve(root, path))
+  const outside =
+    rel === '..' ||
+    rel.startsWith(`..${p.sep}`) ||
+    (windows && rel.startsWith('../')) ||
+    p.isAbsolute(rel)
+  if (rel === '' || outside) return null
+  return windows ? rel.replaceAll('\\', '/') : rel
+}
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * Tool titles often embed absolute paths; strip the project root prefix so they read relative to
+ * the project. On Windows, matches both `\` and `/` separators and either drive-letter case.
+ */
+export function relativizeText(root: string, text: string, windows = IS_WINDOWS): string {
+  if (!windows) {
+    if (root === '/') return text
+    const prefix = root.endsWith('/') ? root : `${root}/`
+    return text.split(prefix).join('')
+  }
+  const trimmed = root.replace(/[\\/]+$/, '')
+  if (!trimmed) return text
+  const parts = trimmed.split(/[\\/]/)
+  const head = parts[0]
+  const first =
+    head && /^[a-zA-Z]:$/.test(head)
+      ? `[${head[0].toLowerCase()}${head[0].toUpperCase()}]:`
+      : escapeRegExp(head ?? '')
+  const pattern = `${[first, ...parts.slice(1).map(escapeRegExp)].join('[\\\\/]')}[\\\\/]`
+  return text.replace(new RegExp(pattern, 'g'), '')
+}
 
 const isMissing = (error: unknown) =>
   typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT'
@@ -84,7 +145,7 @@ export async function projectEditPath(
   const rel = [scope.root, scope.realRoot]
     .map((root) => relative(root, target))
     .find((candidate) => (candidate !== '' || folders) && !isOutside(candidate))
-  if (rel === undefined) return null
+  if (rel === undefined || hasWindowsAlias(rel)) return null
 
   // Walks down from the real root; what doesn't exist yet can't be a link.
   const parts = rel === '' ? [] : rel.split(sep)
@@ -106,17 +167,23 @@ export async function projectEditPath(
     if (stats.isFile() && stats.nlink > 1) return null
   }
 
-  // Where it really lands, as macOS resolves it (realpath also settles letter case).
+  // Where it really lands, as the OS resolves it (realpath settles letter case and Windows 8.3
+  // short names). Check the resolved path rather than only the spelled one.
   const real = await realLocation(join(scope.realRoot, rel)).catch(() => null)
-  if (real === null || within(scope.realRoot, real) === null) return null
+  const realRel = real === null ? null : within(scope.realRoot, real)
+  if (real === null || realRel === null || (realRel === '' && !folders)) return null
+  if (hasWindowsAlias(realRel)) return null
   if (scope.protectedDirs.some((dir) => within(dir, real) !== null)) return null
-  // ~/Library and home dotfiles only matter when the project is the home folder (or one
-  // above it): projects in iCloud Drive or Dropbox live under ~/Library themselves.
+  // ~/Library, ~/AppData and home dotfiles only matter when the project is the home folder (or
+  // one above it): projects in iCloud Drive or Dropbox live under ~/Library themselves.
   if (within(scope.realRoot, scope.home) !== null) {
-    if (within(join(scope.home, 'Library'), real) !== null) return null
-    if (within(scope.home, real)?.startsWith('.')) return null
+    const fromHome = within(scope.home, real)
+    if (fromHome !== null) {
+      const top = fromHome.split(sep)[0]?.toLowerCase()
+      if (top === 'library' || top === 'appdata' || fromHome.startsWith('.')) return null
+    }
   }
   // Separated by `/` on Windows too: auto-approve.ts's SENSITIVE_PATH reads it that way, so
   // `scripts\deploy.sh` and `src\.env` still ask.
-  return rel.split(sep).join('/')
+  return realRel.split(sep).join('/')
 }

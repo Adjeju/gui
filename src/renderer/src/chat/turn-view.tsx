@@ -57,6 +57,7 @@ import { duration } from '../lib/time'
 import { Button, IconButton, Kbd, PRESS, Spinner, TextButton, Toggle, withCode } from '../lib/ui'
 import { shortName } from './images'
 import { Markdown } from './markdown'
+import { fileNames, permissionQuestion } from './permission-labels'
 import { pickLabel, pickName } from './picks'
 import { IMAGE_PIECE, PICK_NUMBER, PICK_PIECE, PIECE } from './prompt-editor'
 import { RecordingClip } from './recording-clip'
@@ -739,17 +740,6 @@ const TOOL_ICONS: Record<string, typeof Wrench> = {
   preview: Eye,
 }
 
-/** A path's file name, without the line number Gui adds to locations. */
-const fileName = (location: string) => location.replace(/:\d+$/, '').split('/').at(-1) ?? location
-
-/** "Hero.tsx", "Hero.tsx and 2 more"; null without paths. `leftOut`: paths the list doesn't keep. */
-function fileNames(locations: string[], leftOut = 0) {
-  const first = locations[0]
-  if (!first) return null
-  const more = locations.length - 1 + leftOut
-  return more > 0 ? `${fileName(first)} and ${more} more` : fileName(first)
-}
-
 /**
  * What a step did, in words a designer reads at a glance. Commands, queries and URLs are
  * the step's detail, shown only in the expanded list. Gui's own tools, and kinds it can't
@@ -1036,35 +1026,6 @@ function optionLabel(option: PermissionChoice) {
 
 function byOptionOrder(a: PermissionChoice, b: PermissionChoice) {
   return (OPTION_ORDER[a.kind] ?? 2) - (OPTION_ORDER[b.kind] ?? 2)
-}
-
-/** Gui shows paths outside the project in full (or from ~); those inside, relative. */
-const isOutside = (location: string) => location.startsWith('/') || location.startsWith('~')
-
-/** The agent's request as a question: "Run a command?", "Edit package.json?". */
-function permissionQuestion(toolKind: string, locations: string[]) {
-  const files = fileNames(locations)
-  const outside = locations.some(isOutside)
-  const onFiles = (verb: string) =>
-    outside ? `${verb} a file outside the project?` : files ? `${verb} ${files}?` : `${verb} files?`
-  switch (toolKind) {
-    case 'edit':
-      return onFiles('Edit')
-    case 'delete':
-      return onFiles('Delete')
-    case 'move':
-      return onFiles('Move')
-    case 'read':
-      return onFiles('Read')
-    case 'search':
-      return outside ? 'Search outside the project?' : 'Search the project?'
-    case 'execute':
-      return 'Run a command?'
-    case 'fetch':
-      return 'Access the web?'
-    default:
-      return 'Use a tool?'
-  }
 }
 
 /** What exactly it would run or touch: the command, the paths, the address. */

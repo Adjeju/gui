@@ -1,10 +1,13 @@
 import { describe, expect, test } from 'bun:test'
-import { windowsNames } from '../src/main/executables'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { delimiter, isAbsolute, join } from 'node:path'
+import { findGit, windowsNames } from '../src/main/executables'
 import { childEnv, scrubInheritedEnv } from '../src/main/process'
 import { batchCommandLine, cmdArgument, envValue, quoteArgument } from '../src/main/windows-cmd'
 import { descendantsIn, leaderIn, parseNetstat, parseParents } from '../src/main/windows-processes'
 
-// The Windows code's pure parts, run on every platform. tests/windows-integration.ts runs the
+// The Windows code's pure parts, run on every platform. scripts/windows-checks.ts runs the
 // real thing on a Windows runner (.github/workflows/windows.yml).
 
 describe('Windows command lookup', () => {
@@ -30,6 +33,25 @@ describe('Windows command lookup', () => {
   test('no PATHEXT falls back to the default', () => {
     expect(windowsNames('git', undefined)).toEqual(['git.com', 'git.exe', 'git.bat', 'git.cmd'])
   })
+
+  test('findGit resolves git to an absolute path and ignores relative PATH entries', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gui-find-git-'))
+    try {
+      const bin = join(root, 'bin')
+      mkdirSync(bin)
+      const name = process.platform === 'win32' ? 'git.exe' : 'git'
+      const fake = join(bin, name)
+      writeFileSync(fake, '#!/bin/sh\n')
+      chmodSync(fake, 0o755)
+
+      const found = await findGit({ PATH: ['.', '', './bin', bin].join(delimiter) })
+      expect(found).toBe(fake)
+      expect(isAbsolute(found ?? '')).toBe(true)
+      expect(await findGit({ PATH: ['.', '', './bin'].join(delimiter) })).toBeNull()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('Windows environment names', () => {
@@ -39,15 +61,32 @@ describe('Windows environment names', () => {
       { PATH: 'C:\\bin' },
       { windows: true, browser: 'none' },
     )
-    expect(env).toEqual({ PATH: 'C:\\bin', BROWSER: 'none' })
+    expect(env).toEqual({
+      PATH: 'C:\\bin',
+      BROWSER: 'none',
+      NoDefaultCurrentDirectoryInExePath: '1',
+    })
   })
 
   test('an extra variable replaces every spelling of it', () => {
     const env = childEnv({ Browser: 'chrome', path: 'a' }, {}, { windows: true, browser: 'none' })
-    expect(env).toEqual({ path: 'a', BROWSER: 'none' })
+    expect(env).toEqual({
+      path: 'a',
+      BROWSER: 'none',
+      NoDefaultCurrentDirectoryInExePath: '1',
+    })
   })
 
-  test('Unix keeps case apart', () => {
+  test('sets NoDefaultCurrentDirectoryInExePath=1 on Windows, replacing any prior spelling', () => {
+    const env = childEnv(
+      { Path: 'C:\\Windows', nodefaultcurrentdirectoryinexepath: '0' },
+      {},
+      { windows: true },
+    )
+    expect(env).toEqual({ Path: 'C:\\Windows', NoDefaultCurrentDirectoryInExePath: '1' })
+  })
+
+  test('Unix keeps case apart and does not add NoDefaultCurrentDirectoryInExePath', () => {
     const env = childEnv(
       { Path: 'x', electron_run_as_node: '1' },
       { PATH: 'y' },
@@ -90,6 +129,12 @@ describe('batch file arguments', () => {
 
   test('the whole command line', () => {
     expect(batchCommandLine('C:\\Program Files\\nodejs\\npm.cmd', ['run', 'dev'])).toEqual([
+      '/d',
+      '/s',
+      '/c',
+      '"C:\\Program^ Files\\nodejs\\npm.cmd ^^^"run^^^" ^^^"dev^^^""',
+    ])
+    expect(batchCommandLine('C:/Program Files/nodejs/npm.cmd', ['run', 'dev'])).toEqual([
       '/d',
       '/s',
       '/c',

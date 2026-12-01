@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { developerTools } from './developer-tools'
+import { findGit } from './executables'
 import { execFile } from './process'
 import { getShellEnv } from './shell-env'
 
@@ -49,9 +50,11 @@ export async function cloneRepo(repo: RepoRef, parent: string): Promise<string> 
   // No prompt for credentials: there's no terminal to answer it, so a private repo fails
   // fast instead of hanging. The user's git credential helper still applies.
   const env = { ...(await getShellEnv()), GIT_TERMINAL_PROMPT: '0' }
+  const git = await findGit(env)
+  if (!git) throw new Error(`Couldn't clone ${repo.name}: git was not found on PATH.`)
   await new Promise<void>((ok, fail) => {
     execFile(
-      'git',
+      git,
       ['clone', '--', repo.url, dest],
       { env, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 },
       (error, _stdout, stderr) => {

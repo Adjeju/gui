@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { PermissionOption, RequestPermissionRequest } from '@agentclientprotocol/sdk'
-import { type EditScope, projectEditPath } from '../src/main/chat-paths'
+import { type EditScope, projectEditPath, projectRelativePath } from '../src/main/chat-paths'
 import type { AgentId } from '../src/shared/types'
 
 // What Gui answers a permission request with on its own, and what it leaves to the user.
@@ -289,7 +289,30 @@ describe('Ask: an edit to a sensitive file asks', () => {
         'packages.lock.json',
       ],
     ],
-    ['scripts', ['scripts/release.ts', 'bin/cli.js', 'deploy.sh', 'tools/setup.bash', 'env.zsh']],
+    [
+      'scripts',
+      [
+        'scripts/release.ts',
+        'bin/cli.js',
+        'deploy.sh',
+        'tools/setup.bash',
+        'env.zsh',
+        'deploy.cmd',
+        'tools/setup.bat',
+        'install.ps1',
+      ],
+    ],
+    [
+      'Windows path aliases',
+      [
+        'package.json::$DATA',
+        'package.json.',
+        'package.json ',
+        'PACKAG~1.JSO',
+        'SCRIPT~1/x.js',
+        'GITHUB~1/workflows/x.yml',
+      ],
+    ],
     ['package.json', ['package.json', 'apps/web/package.json', 'PACKAGE.JSON']],
     [
       'manifests and workspaces',
@@ -428,6 +451,15 @@ describe('Ask: an edit to a sensitive file asks', () => {
     expect(SENSITIVE_PATH.test(path)).toBe(false)
     expect(await decide(edit(path), 'ask')).toBe('once')
   })
+
+  test.each(['src\\.env', 'src\\package.json', 'scripts\\x.ts', 'C:\\proj\\src\\.env'])(
+    'Windows separators are normalized before sensitivity checks: %s',
+    (path) => {
+      const rel = projectRelativePath('C:\\proj', path, true)
+      expect(rel).not.toBeNull()
+      expect(SENSITIVE_PATH.test(rel ?? '')).toBe(true)
+    },
+  )
 })
 
 describe('flaggedCaution: the agent itself says a person should decide', () => {

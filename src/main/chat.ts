@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, relative, resolve as resolvePath } from 'node:path'
+import { isAbsolute, relative } from 'node:path'
 import type {
   ContentBlock,
   RequestPermissionRequest,
@@ -67,7 +67,13 @@ import {
   pickerFields,
   withChoices,
 } from './chat-models'
-import { type EditScope, isFromHome, isOutside, projectEditPath } from './chat-paths'
+import {
+  type EditScope,
+  isOutside,
+  projectEditPath,
+  projectRelativePath,
+  relativizeText,
+} from './chat-paths'
 import { GUI_TOOL_LABELS, previewTool } from './chat-tools'
 import type { Checkpoints } from './checkpoints'
 import { type DetailedError, describeError, TimeoutError } from './errors'
@@ -2746,13 +2752,11 @@ export class ChatController extends EventEmitter<ChatEvents> {
   }
 
   /**
-   * The path relative to the project root, or null when it points outside the project.
-   * Only for labels: it doesn't follow symlinks (see `projectEditPath`).
+   * The path relative to the project root (with `/` separators), or null when it points outside
+   * the project. Only for labels: it doesn't follow symlinks (see `projectEditPath`).
    */
   private projectPath(path: string) {
-    if (isFromHome(path)) return null
-    const rel = relative(this.root, resolvePath(this.root, path))
-    return rel !== '' && !isOutside(rel) ? rel : null
+    return projectRelativePath(this.root, path)
   }
 
   private resolvePendingPermissions(record: TurnRecord) {
@@ -2917,7 +2921,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
 
   /** Tool titles often embed absolute paths; show them relative to the project. */
   private relativize(text: string) {
-    return text.split(`${this.root}/`).join('')
+    return relativizeText(this.root, text)
   }
 
   /**
@@ -2939,7 +2943,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
 
   private displayPath(path: string, line?: number | null) {
     const rel = isAbsolute(path) ? relative(this.root, path) : path
-    const shown = rel.startsWith('..') ? path : rel
+    const shown = isOutside(rel) ? path : rel
     return line ? `${shown}:${line}` : shown
   }
 

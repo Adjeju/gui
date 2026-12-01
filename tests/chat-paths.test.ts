@@ -11,7 +11,14 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
-import { type EditScope, isOutside, projectEditPath } from '../src/main/chat-paths'
+import {
+  type EditScope,
+  hasWindowsAlias,
+  isOutside,
+  projectEditPath,
+  projectRelativePath,
+  relativizeText,
+} from '../src/main/chat-paths'
 import { execFileSync } from '../src/main/process'
 
 // Where a path the agent names lands, as chat.ts asks before it answers a permission request
@@ -69,6 +76,8 @@ beforeAll(() => {
   write(join(base, 'home/Library/Preferences/app.plist'))
   write(join(base, 'home/Library/Application Support/Gui/prefs.json'))
   write(join(base, 'home/Library/Mobile Documents/site/index.html'))
+  write(join(base, 'home/AppData/Roaming/Gui/prefs.json'))
+  write(join(base, 'home/AppData/Local/Temp/note.txt'))
   write(join(base, 'home/Documents/site/index.html'))
   scope = { root: proj, realRoot: proj, home: join(base, 'home'), protectedDirs: [] }
 })
@@ -125,13 +134,19 @@ describe('projectEditPath: a change is approved only on a plain file inside the 
     ['src/deep/er/new.tsx', 'src/deep/er/new.tsx', "in folders that don't exist yet"],
     ['..notes.md', '..notes.md', 'a name that only starts with two dots'],
     ['package.json', 'package.json', 'a sensitive file is still inside (auto-approve asks)'],
-    ['SRC/app.tsx', 'SRC/app.tsx', 'other letter case: kept as the agent wrote it'],
     ['src/a~b.tsx', 'src/a~b.tsx', 'a ~ inside a name'],
     ['./~/notes.md', '~/notes.md', 'a folder named ~, when the path does not start with it'],
     ['$/proj/~/notes.md', '~/notes.md', 'the same folder, absolute'],
   ]
   test.each(inside)('%p → %p (%s)', async (path, lands) => {
     expect(await projectEditPath(at(path), scope)).toBe(lands)
+  })
+
+  test('resolves to the real path on disk rather than only the spelled path', async () => {
+    const sameCase = existsSync(join(proj, 'SRC'))
+    expect(await projectEditPath('SRC/app.tsx', scope)).toBe(
+      sameCase ? 'src/app.tsx' : 'SRC/app.tsx',
+    )
   })
 
   const asks: Array<[path: string, why: string]> = [
@@ -170,6 +185,16 @@ describe('projectEditPath: a change is approved only on a plain file inside the 
     ['~other/notes.md', "from ~name: someone else's home folder"],
     ['~notes.md', 'any name that starts with ~'],
     [' ~/notes.md', 'from ~, after a space'],
+    // Windows NTFS alternate data streams, trailing dots/spaces, and 8.3 short names.
+    ['package.json::$DATA', 'NTFS alternate data stream'],
+    ['src/app.tsx:hidden', 'alternate data stream on a source file'],
+    ['package.json.', 'trailing dot stripped by Win32'],
+    ['package.json ', 'trailing space stripped by Win32'],
+    ['dir./app.tsx', 'trailing dot on a folder segment'],
+    ['dir /app.tsx', 'trailing space on a folder segment'],
+    ['PACKAG~1.JSO', 'Windows 8.3 short name for package.json'],
+    ['SCRIPT~1/x.js', 'Windows 8.3 short folder name'],
+    ['GITHUB~1/workflows/x.yml', 'Windows 8.3 short name for .github'],
   ]
   test.each(asks)('%p asks (%s)', async (path) => {
     expect(await projectEditPath(at(path), scope)).toBeNull()
@@ -256,8 +281,13 @@ describe('projectEditPath: when the project is the home folder, or holds it', ()
     ['$/home', '.config/new/settings.json', null, 'a new file in a new dot-folder'],
     ['$/home', 'Library/Preferences/app.plist', null, '~/Library'],
     ['$/home', 'Library/Application Support/Gui/prefs.json', null, "Gui's data in ~/Library"],
+    ['$/home', 'AppData/Roaming/Gui/prefs.json', null, '~/AppData/Roaming'],
+    ['$/home', 'AppData/Local/Temp/note.txt', null, '~/AppData/Local'],
+    ['$/home', 'AppData/new.json', null, 'a new file in ~/AppData'],
+    ['$/home', 'appdata/Roaming/new.json', null, '~/AppData in another letter case'],
     ['$', 'home/.zshrc', null, 'a dotfile, from a project above the home folder'],
     ['$', 'home/Library/Preferences/app.plist', null, '~/Library, from above'],
+    ['$', 'home/AppData/Roaming/Gui/prefs.json', null, '~/AppData, from above'],
     ['$', 'home/Documents/site/index.html', 'home/Documents/site/index.html', 'the rest'],
     // iCloud Drive and Dropbox keep projects under ~/Library: those are ordinary projects.
     ['$/home/Library/Mobile Documents/site', 'index.html', 'index.html', 'a project in ~/Library'],
@@ -273,6 +303,54 @@ describe('projectEditPath: when the project is the home folder, or holds it', ()
     const homeScope: EditScope = { ...scope, root: home, realRoot: home }
     expect(await projectEditPath('.ssh', homeScope, true)).toBeNull()
     expect(await projectEditPath('Library', homeScope, true)).toBeNull()
+    expect(await projectEditPath('AppData', homeScope, true)).toBeNull()
     expect(await projectEditPath('Documents', homeScope, true)).toBe('Documents')
+  })
+})
+
+describe('Windows path helpers for labels and aliases', () => {
+  test('hasWindowsAlias flags ADS, trailing dots/spaces, and 8.3 short names', () => {
+    expect(hasWindowsAlias('package.json::$DATA')).toBe(true)
+    expect(hasWindowsAlias('package.json.')).toBe(true)
+    expect(hasWindowsAlias('package.json ')).toBe(true)
+    expect(hasWindowsAlias('PACKAG~1.JSO')).toBe(true)
+    expect(hasWindowsAlias('SCRIPT~1/x.js')).toBe(true)
+    expect(hasWindowsAlias('GITHUB~1\\workflows\\x.yml')).toBe(true)
+    expect(hasWindowsAlias('src/app.tsx')).toBe(false)
+    expect(hasWindowsAlias('src/a~b.tsx')).toBe(false)
+    expect(hasWindowsAlias('src/my file.tsx')).toBe(false)
+  })
+
+  test('projectRelativePath normalizes Windows separators to /', () => {
+    expect(projectRelativePath('C:\\proj', 'src\\.env', true)).toBe('src/.env')
+    expect(projectRelativePath('C:\\proj', 'src\\package.json', true)).toBe('src/package.json')
+    expect(projectRelativePath('C:\\proj', 'C:\\proj\\scripts\\x.ts', true)).toBe('scripts/x.ts')
+    expect(projectRelativePath('C:\\proj', 'c:\\proj\\scripts\\x.ts', true)).toBe('scripts/x.ts')
+    expect(projectRelativePath('C:\\proj', 'D:\\other\\x.ts', true)).toBeNull()
+    expect(projectRelativePath('C:\\proj', '\\\\server\\share\\x.ts', true)).toBeNull()
+    expect(projectRelativePath('C:\\proj', '~\\notes.md', true)).toBeNull()
+    expect(projectRelativePath('/proj', '/proj/src/.env', false)).toBe('src/.env')
+    expect(projectRelativePath('/proj', '/other/src/.env', false)).toBeNull()
+  })
+
+  test('relativizeText strips Windows roots across separators and drive-letter case', () => {
+    expect(
+      relativizeText('C:\\Users\\me\\proj', 'Edit C:\\Users\\me\\proj\\src\\app.tsx', true),
+    ).toBe('Edit src\\app.tsx')
+    expect(
+      relativizeText('C:\\Users\\me\\proj', 'Edit c:\\Users\\me\\proj\\src\\app.tsx', true),
+    ).toBe('Edit src\\app.tsx')
+    expect(relativizeText('C:\\Users\\me\\proj', 'Edit C:/Users/me/proj/src/app.tsx', true)).toBe(
+      'Edit src/app.tsx',
+    )
+    expect(relativizeText('C:\\Users\\me\\proj', 'Edit c:/Users/me/proj/src/app.tsx', true)).toBe(
+      'Edit src/app.tsx',
+    )
+    expect(
+      relativizeText('C:\\Users\\me\\proj', 'Edit C:\\Users\\me\\proj-other\\a.ts', true),
+    ).toBe('Edit C:\\Users\\me\\proj-other\\a.ts')
+    expect(relativizeText('/Users/me/proj', 'Edit /Users/me/proj/src/app.tsx', false)).toBe(
+      'Edit src/app.tsx',
+    )
   })
 })

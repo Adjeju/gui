@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 
 // Gui's own Node.js lives under userData; here, nowhere it's installed.
 const userData = join(tmpdir(), 'gui-shell-env-no-user-data')
@@ -39,7 +39,18 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true })
 })
 
-// Windows has no login shell (shell-env.ts reads process.env directly); tests/windows.test.ts covers it.
+describe('PATH filtering', () => {
+  test('drops relative and empty PATH entries while keeping absolute ones', async () => {
+    const bin = join(home, 'bin')
+    await mkdir(bin, { recursive: true })
+    process.env.GUI_PATH = ['.', '', './node_modules/.bin', bin].join(delimiter)
+    const loader = shellEnvLoader(async () => shellOutput({}), home)
+    const env = await loader.get()
+    expect(env.PATH?.split(delimiter)).toEqual([bin])
+  })
+})
+
+// Windows has no login shell (shell-env.ts reads process.env directly instead of spawning $SHELL).
 describe.skipIf(process.platform === 'win32')("the login shell's environment", () => {
   test('a shell that answers in time is used, read once, with no retry', async () => {
     const shell = fakeShell()

@@ -204,6 +204,8 @@ import {
   windowEvents,
 } from './window'
 
+// Windows: keep cmd.exe and libuv from searching the current directory before PATH.
+if (IS_WINDOWS) process.env.NoDefaultCurrentDirectoryInExePath = '1'
 app.setName('Gui')
 keepInBackground()
 

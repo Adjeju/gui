@@ -138,12 +138,16 @@ describe('the Node.js the project would run', () => {
     },
   )
 
+  test("Gui's bin goes first after the profile, through the env, and only when chosen", () => {
+    expect(withPathFirst('npm run dev', null)).toBe('npm run dev')
+    expect(withPathFirst('npm run dev', '/x')).toBe(
+      'export PATH="$GUI_PATH_FIRST:$PATH"; npm run dev',
+    )
+  })
+
   test.skipIf(process.platform === 'win32')(
-    "Gui's bin goes first after the profile, through the env, and only when chosen",
+    'withPathFirst prepends GUI_PATH_FIRST in a POSIX shell',
     async () => {
-      expect(withPathFirst('npm run dev', null)).toBe('npm run dev')
-      const line = withPathFirst('npm run dev', '/x')
-      expect(line).toBe('export PATH="$GUI_PATH_FIRST:$PATH"; npm run dev')
       const { execFileSync } = await import('../src/main/process')
       const out = execFileSync('/bin/sh', ['-c', withPathFirst('echo "$PATH"', 'set')], {
         env: { PATH: '/usr/bin:/bin', GUI_PATH_FIRST: "/it's here" },

@@ -3,6 +3,7 @@ import { access, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { IS_WINDOWS } from '../shared/platform'
+import { envValue } from './windows-cmd'
 
 async function isExecutableFile(path: string) {
   try {
@@ -52,6 +53,11 @@ export async function findExecutable(command: string, path: string | undefined) 
     }
   }
   return null
+}
+
+/** Resolves `git` to an absolute path on PATH so Windows never runs a `git` in cwd. */
+export function findGit(env: NodeJS.ProcessEnv) {
+  return findExecutable('git', IS_WINDOWS ? envValue(env, 'PATH') : env.PATH)
 }
 
 /** Another name an agent's CLI may be installed under, which other CLIs may use too. */

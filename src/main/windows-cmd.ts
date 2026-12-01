@@ -38,7 +38,8 @@ export function cmdArgument(arg: string, reads = 2) {
  * file `file` with exactly `args`.
  */
 export function batchCommandLine(file: string, args: readonly string[]): string[] {
-  const command = file.replace(CMD_META, '^$1')
+  // cmd.exe takes `/` in a command name as a switch delimiter, so normalize to `\`.
+  const command = file.replaceAll('/', '\\').replace(CMD_META, '^$1')
   const line = [command, ...args.map((arg) => cmdArgument(arg))].join(' ')
   return ['/d', '/s', '/c', `"${line}"`]
 }

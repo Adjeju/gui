@@ -32,7 +32,7 @@ const NAMED_FILES =
  */
 const SENSITIVE_NAMES = [
   // Scripts.
-  '[^/]*\\.(sh|bash|zsh)',
+  '[^/]*\\.(sh|bash|zsh|cmd|bat|ps1)',
   // Config: named as config (vite.config.ts, babel.config.json), a TypeScript or JavaScript
   // project's own, and the formats only config is written in.
   `[^/]*\\.config(\\.(${CODE_FILE}|${JSON_FILE}|${YAML_FILE}))?`,
@@ -71,11 +71,12 @@ const SENSITIVE_NAMES = [
 /**
  * Files that can change how code runs (build/tool config, dependencies, CI, hooks,
  * dotfiles): Ask mode asks before editing one, though it approves other project edits, and
- * the permission card marks them. Anything in a dotfile or dot-folder, a name in `SENSITIVE_NAMES`, and what's in
- * `node_modules`, `scripts` or `bin`. Letter case doesn't matter.
+ * the permission card marks them. Anything in a dotfile or dot-folder, a name in `SENSITIVE_NAMES`,
+ * what's in `node_modules`, `scripts` or `bin`, and Windows path aliases (NTFS streams `:`,
+ * trailing dots/spaces, and 8.3 short names `~1`). Letter case doesn't matter.
  */
 export const SENSITIVE_PATH = new RegExp(
-  `(^|/)\\.|(^|/)(${SENSITIVE_NAMES.join('|')})$|(^|/)(node_modules|scripts|bin)/`,
+  `(^|/)\\.|(^|/)(${SENSITIVE_NAMES.join('|')})$|(^|/)(node_modules|scripts|bin)/|:|[. ](?=/|$)|~\\d`,
   'i',
 )
 

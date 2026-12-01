@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { app } from 'electron'
 import type { GitHubProfile, GitHubRepository, GitHubState } from '../shared/github'
+import { IS_WINDOWS } from '../shared/platform'
 import { asRepoToken, type RepoToken } from '../shared/tokens'
 import {
   AccountError,
@@ -15,6 +16,7 @@ import {
 import { parseRepo } from './clone'
 import { openExternal } from './desktop-open'
 import { developerTools } from './developer-tools'
+import { findGit } from './executables'
 import { execFile } from './process'
 import { ScopedRequestCache } from './scoped-request-cache'
 import {
@@ -113,12 +115,7 @@ esac
       GIT_TERMINAL_PROMPT: '0',
       GUI_GIT_TOKEN: token,
     }
-    for (const name of Object.keys(env)) if (/^GIT_(TRACE|CONFIG)/.test(name)) delete env[name]
-    // Without the user's global and system config, nothing there (an insteadOf that turns
-    // github.com into SSH or another host, a credential helper) redirects the token's use.
-    env.GIT_CONFIG_GLOBAL = '/dev/null'
-    env.GIT_CONFIG_NOSYSTEM = '1'
-    for (const name of [
+    const stripped = new Set([
       'GIT_DIR',
       'GIT_WORK_TREE',
       'GIT_INDEX_FILE',
@@ -126,7 +123,14 @@ esac
       'GIT_OBJECT_DIRECTORY',
       'GIT_ALTERNATE_OBJECT_DIRECTORIES',
     ])
-      delete env[name]
+    for (const name of Object.keys(env)) {
+      const normalized = IS_WINDOWS ? name.toUpperCase() : name
+      if (/^GIT_(TRACE|CONFIG)/.test(normalized) || stripped.has(normalized)) delete env[name]
+    }
+    // Without the user's global and system config, nothing there (an insteadOf that turns
+    // github.com into SSH or another host, a credential helper) redirects the token's use.
+    env.GIT_CONFIG_GLOBAL = '/dev/null'
+    env.GIT_CONFIG_NOSYSTEM = '1'
     return await action(env)
   } finally {
     await rm(credentials, { recursive: true, force: true })
@@ -160,24 +164,29 @@ async function authenticatedGit(
   cwd?: string,
 ) {
   await developerTools.requireGit()
-  await access.run(
-    () =>
-      new Promise<void>((resolve, reject) => {
-        execFile(
-          'git',
-          ['-c', 'credential.helper=', ...args],
-          { env, cwd, timeout: 10 * 60_000, maxBuffer: 8 * 1024 * 1024 },
-          (error) =>
-            error
-              ? reject(
-                  new Error(
-                    "GitHub couldn't complete this git operation. Check repository access and try again.",
-                  ),
-                )
-              : resolve(),
-        )
-      }),
-  )
+  await access.run(async () => {
+    const git = await findGit(env)
+    if (!git) {
+      throw new Error(
+        "GitHub couldn't complete this git operation. Check repository access and try again.",
+      )
+    }
+    await new Promise<void>((resolve, reject) => {
+      execFile(
+        git,
+        ['-c', 'credential.helper=', ...args],
+        { env, cwd, timeout: 10 * 60_000, maxBuffer: 8 * 1024 * 1024 },
+        (error) =>
+          error
+            ? reject(
+                new Error(
+                  "GitHub couldn't complete this git operation. Check repository access and try again.",
+                ),
+              )
+            : resolve(),
+      )
+    })
+  })
 }
 export async function cloneGitHub(id: number, parent: string): Promise<string> {
   const access = await credentials.fresh(id)

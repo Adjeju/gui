@@ -14,6 +14,9 @@ import { type IPty, type IPtyForkOptions, spawn as nodeSpawnPty } from 'node-pty
 import { IS_WINDOWS } from '../shared/platform'
 import { batchCommandLine, comSpec, isBatchFile } from './windows-cmd'
 
+// Windows: keep libuv and cmd.exe from searching cwd before PATH for bare commands.
+if (IS_WINDOWS) process.env.NoDefaultCurrentDirectoryInExePath = '1'
+
 export type {
   ChildProcess,
   ExecFileException,
@@ -118,6 +121,8 @@ export function childEnv(
   }
   for (const [key, value] of Object.entries(extra)) set(key, value)
   if (options.browser === 'none') set('BROWSER', 'none')
+  // Windows: keep cmd.exe and libuv from resolving bare commands out of the project's cwd.
+  if (windows) set('NoDefaultCurrentDirectoryInExePath', '1')
   return env
 }
 

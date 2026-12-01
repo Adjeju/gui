@@ -135,10 +135,12 @@ function windowsEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
   let path: string | undefined
   for (const [key, value] of Object.entries(base)) {
-    if (key.toUpperCase() === 'PATH') path ??= value
-    else env[key] = value
+    const upper = key.toUpperCase()
+    if (upper === 'PATH') path ??= value
+    else if (upper !== 'NODEFAULTCURRENTDIRECTORYINEXEPATH') env[key] = value
   }
   if (path !== undefined) env.PATH = path
+  env.NoDefaultCurrentDirectoryInExePath = '1'
   return env
 }
 

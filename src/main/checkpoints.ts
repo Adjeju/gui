@@ -3,7 +3,9 @@ import { realpathSync } from 'node:fs'
 import { lstat, mkdir, realpath, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { MAX_CHECKPOINT_FILE_BYTES } from '../shared/bounded'
+import { IS_WINDOWS } from '../shared/platform'
 import { developerTools } from './developer-tools'
+import { findGit } from './executables'
 import { endInput, execFile } from './process'
 import { mayHoldSecrets } from './secret-files'
 
@@ -128,6 +130,7 @@ export class Checkpoints {
   private readonly env: Promise<NodeJS.ProcessEnv>
   private readonly options: CheckpointOptions
   private repo: Repo | null = null
+  private gitBin: string | null = null
 
   constructor(
     projectRoot: string,
@@ -609,10 +612,14 @@ export class Checkpoints {
       `core.hooksPath=${join(repo.gitDir, 'no-hooks')}`,
       ...args,
     )
-    const options = { cwd: repo.root, env: await this.env, maxBuffer: MAX_BUFFER }
+    const env = await this.env
+    this.gitBin ??= await findGit(env)
+    const git = this.gitBin
+    if (!git) throw new Error(`git ${args[0] ?? ''} failed: git was not found on PATH`)
+    const options = { cwd: repo.root, env, maxBuffer: MAX_BUFFER }
     return new Promise((ok, fail) => {
       const child = execFile(
-        'git',
+        git,
         argv,
         { ...options, encoding: 'utf8' },
         (error, stdout, stderr) => {
@@ -638,7 +645,10 @@ function gitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   // No optional locks: to see whether a nested repository changed, git runs `git status` in
   // it, which would otherwise rewrite that repository's own index.
   const out: NodeJS.ProcessEnv = { ...env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' }
-  for (const key of STRIPPED_ENV) delete out[key]
+  for (const key of Object.keys(out)) {
+    const name = IS_WINDOWS ? key.toUpperCase() : key
+    if (STRIPPED_ENV.includes(name)) delete out[key]
+  }
   return out
 }
 

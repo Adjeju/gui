@@ -89,6 +89,15 @@ describe('child process env', () => {
     const env = childEnv({ PATH: '/usr/bin' }, {}, { browser: false })
     expect(env.BROWSER).toBeUndefined()
   })
+
+  test('Windows children always set NoDefaultCurrentDirectoryInExePath=1', () => {
+    expect(
+      childEnv({ Path: 'C:\\Windows' }, {}, { windows: true }).NoDefaultCurrentDirectoryInExePath,
+    ).toBe('1')
+    expect(
+      childEnv({ PATH: '/usr/bin' }, {}, { windows: false }).NoDefaultCurrentDirectoryInExePath,
+    ).toBeUndefined()
+  })
 })
 
 describe('endInput', () => {
