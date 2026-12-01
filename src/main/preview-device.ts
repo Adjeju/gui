@@ -30,6 +30,8 @@ export interface PreviewDeviceHost {
   phoneShown(): boolean
   /** True when the app currently has a URL to show on the phone (`phoneUrl() !== null`). */
   hasPhoneUrl(): boolean
+  /** True when the project is an Expo app running in Expo Go on the phone. */
+  isExpo?(): boolean
   /** Switches the preview target; `remember = false` avoids overwriting the saved project pref. */
   setTarget(target: PreviewTarget, remember: boolean): void
 }
@@ -57,18 +59,22 @@ export async function switchPreviewDevice(
       return 'The preview is on the web page.'
     }
     const { device } = resources
+    const expo = Boolean(host.isExpo?.())
     if (device && !device.over && device.state.status === 'running') {
       return describeRunningPhone(currentTarget, device.state, device.identity, {
         switched: false,
         shown: host.phoneShown(),
         openingPage: device.openingPage,
+        expo,
       })
     }
     if (device && (device.state.status === 'checking' || device.state.status === 'starting')) {
+      const doing =
+        device.state.status === 'starting' && device.state.doing ? ` — ${device.state.doing}` : ''
       const serverNote = host.hasPhoneUrl()
         ? ''
         : " Its screen won't be shown until the app's dev server is running (check dev_server_logs)."
-      return `The preview is on ${DEVICE_NAMES[currentTarget]} (${device.state.status}).${serverNote}`
+      return `The preview is on ${DEVICE_NAMES[currentTarget]} (${device.state.status}${doing}).${serverNote}`
     }
     if (device && (device.state.status === 'failed' || device.state.status === 'needs_setup')) {
       return `The preview is on ${DEVICE_NAMES[currentTarget]} (${device.state.status}): ${device.state.message}`
@@ -88,6 +94,7 @@ export async function switchPreviewDevice(
     throw new Error(host.unavailableReason(target) ?? 'That device is not available here.')
   }
   host.closeWebsite()
+  const expo = Boolean(host.isExpo?.())
   const alreadyOnTarget = host.currentTarget() === target
   const existing = resources.device
   if (
@@ -101,6 +108,7 @@ export async function switchPreviewDevice(
       switched: false,
       shown: host.phoneShown(),
       openingPage: false,
+      expo,
     })
   }
   host.setTarget(target, false)
@@ -122,12 +130,15 @@ export async function switchPreviewDevice(
         switched: !alreadyOnTarget,
         shown: host.phoneShown(),
         openingPage: true,
+        expo,
       })
     }
+    const doing =
+      device.state.status === 'starting' && device.state.doing ? ` (${device.state.doing})` : ''
     const serverNote = host.hasPhoneUrl()
       ? ''
       : " Its screen won't be shown until the app's dev server is running (check dev_server_logs)."
-    return `The ${DEVICE_NAMES[target]} is still starting.${serverNote} Call preview_device again without a target to check.`
+    return `The ${DEVICE_NAMES[target]} is still starting${doing}.${serverNote} Call preview_device again without a target to check.`
   }
   if (state.status === 'failed' || state.status === 'needs_setup') {
     const current = device.state
@@ -142,6 +153,7 @@ export async function switchPreviewDevice(
       switched: !alreadyOnTarget,
       shown: host.phoneShown(),
       openingPage: device.openingPage,
+      expo,
     })
   }
   throw new Error('The device did not finish starting.')
@@ -159,7 +171,7 @@ export function describeRunningPhone(
   kind: DeviceKind,
   state: RunningDevice,
   identity: DeviceIdentity | null,
-  options: { switched: boolean; shown: boolean; openingPage: boolean },
+  options: { switched: boolean; shown: boolean; openingPage: boolean; expo?: boolean },
 ) {
   const { width, height } = pointsFromDevice(
     deviceRect(0, 0, state.screen.width, state.screen.height),
@@ -171,14 +183,17 @@ export function describeRunningPhone(
     : `The preview is on ${DEVICE_NAMES[kind]} (${state.name}, ${size}).`
   const sim = identity ? ` Simulator: "${identity.name}" (UDID: ${identity.udid}).` : ''
   const udidNote = identity ? ` ${UDID_LIFETIME_NOTE}` : ''
+  const appHost = options.expo ? 'Expo Go' : 'Safari'
+  const appKind = options.expo ? 'the Expo app in Expo Go' : 'the web app in Safari'
   if (!options.shown) {
     return `${lead}${sim} The ${DEVICE_NAMES[kind]} is running, but its screen isn't shown until the app's dev server is running (check dev_server_logs).${udidNote}`
   }
   if (options.openingPage) {
-    return `${lead}${sim} Gui is still opening the app in Safari — check with preview_screenshot or preview_device shortly.${udidNote}`
+    return `${lead}${sim} Gui is still opening the app in ${appHost} — check with preview_screenshot or preview_device shortly.${udidNote}`
   }
+  const expoNote = options.expo ? ' The Expo app is running in Expo Go.' : ''
   if (!identity) {
-    return `${lead} A dev-server restart or preview_reload reopens the web app in Safari.`
+    return `${lead}${expoNote} A dev-server restart or preview_reload reopens ${appKind}.`
   }
-  return `${lead}${sim} You can install and launch a native iOS app on this simulator with xcrun simctl and Gui will stream its screen; a dev-server restart or preview_reload reopens the web app in Safari over it.${udidNote}`
+  return `${lead}${sim}${expoNote} You can install and launch a native iOS app on this simulator with xcrun simctl and Gui will stream its screen; a dev-server restart or preview_reload reopens ${appKind} over it.${udidNote}`
 }

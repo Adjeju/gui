@@ -2561,6 +2561,7 @@ export class ProjectTab implements ChatPanelOwner {
         },
         phoneShown: () => this.phoneShown,
         hasPhoneUrl: () => this.phoneUrl() !== null,
+        isExpo: () => Boolean(this.state.project?.expo),
         setTarget: (next, remember) => this.setPreviewTarget(next, remember),
       },
       target,

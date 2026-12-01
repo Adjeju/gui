@@ -363,6 +363,11 @@ test('the prompt says the preview is a phone, and an area is of its screen', () 
   expect(describeViewport({ ...screen, simulator: { name: 'Gui iPhone', udid: 'ABC-123' } })).toBe(
     'The user is viewing the preview on an iPhone (393×852 points), not as a web page. Simulator: "Gui iPhone" (UDID ABC-123).',
   )
+  expect(
+    describeViewport({ ...screen, simulator: { name: 'Gui iPhone', udid: 'ABC-123' }, expo: true }),
+  ).toBe(
+    'The user is viewing the preview on an iPhone (393×852 points), not as a web page. Simulator: "Gui iPhone" (UDID ABC-123). It\'s their Expo app running natively in Expo Go, where the phone\'s preview tools work the same.',
+  )
   expect(describeViewport({ ...screen, width: 0, height: 0 })).toContain("isn't up now")
   const area = describeRegion({
     kind: 'region',

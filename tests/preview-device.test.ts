@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import type { DeviceDriver } from '../src/main/device/driver'
 import { FakeDevice, type FakeStage } from '../src/main/device/fake'
-import { showDevice } from '../src/main/device/session'
+import { type OpenApp, showDevice } from '../src/main/device/session'
 import { type PreviewDeviceHost, switchPreviewDevice } from '../src/main/preview-device'
 import { ProjectResources } from '../src/main/project-resources'
 import type { DeviceKind, PreviewTarget } from '../src/shared/device'
@@ -28,6 +28,8 @@ interface HarnessOptions {
   unavailable?: (kind: DeviceKind) => string | null
   phoneUrl?: string | null
   websiteUrl?: string | null
+  isExpo?: boolean
+  open?: OpenApp
   makeDriver?: () => DeviceDriver
 }
 
@@ -67,6 +69,7 @@ function harness(options: HarnessOptions = {}) {
     phoneShown: () =>
       target !== 'web' && resources.device?.state.status === 'running' && phoneUrl !== null,
     hasPhoneUrl: () => phoneUrl !== null,
+    isExpo: () => Boolean(options.isExpo),
     setTarget: (next, remember) => {
       setTargetCalls.push({ target: next, remember })
       if (next === 'web') {
@@ -84,6 +87,7 @@ function harness(options: HarnessOptions = {}) {
           makeDriver(),
           () => {},
           () => {},
+          options.open,
         )
         session.setUrl(phoneUrl)
       }
@@ -390,5 +394,67 @@ describe('switchPreviewDevice', () => {
     await expect(switchPreviewDevice(canvas.host, 'iphone', 5_000)).rejects.toThrow(
       'A phone preview is only available in a project.',
     )
+  })
+
+  test('Expo project: waits through Expo Go download and launch, reports status/UDID, and switches to web cleanly', async () => {
+    const driver = fake()
+    let finishDownload!: () => void
+    let finishLaunch!: () => void
+    let startedDownload = false
+    let startedLaunch = false
+    const app = { id: 'host.exp.Exponent', version: '58.0.7', path: '/tmp/Expo.app', refused: '' }
+    const open: OpenApp = async (url, phone) => {
+      phone.busy('Getting Expo Go… 50%')
+      startedDownload = true
+      await new Promise<void>((resolve) => {
+        finishDownload = resolve
+      })
+      const ready = await phone.ready()
+      if (!ready) return
+      startedLaunch = true
+      await new Promise<void>((resolve) => {
+        finishLaunch = resolve
+      })
+      await ready.launch(app, ['--initialUrl', url])
+    }
+
+    const h = harness({ isExpo: true, open, makeDriver: () => driver })
+    let settled = false
+    const switching = switchPreviewDevice(h.host, 'iphone', 5_000).then((msg) => {
+      settled = true
+      return msg
+    })
+
+    await until(() => startedDownload)
+    // Query while downloading reports the Expo Go progress without cancelling startup.
+    const duringDownload = await switchPreviewDevice(h.host, undefined, 5_000)
+    expect(duringDownload).toContain('starting')
+    expect(duringDownload).toContain('Getting Expo Go… 50%')
+
+    // Timeout during download also reports progress and keeps the session alive.
+    const timedOut = await switchPreviewDevice(h.host, 'iphone', 20)
+    expect(timedOut).toContain('still starting')
+    expect(timedOut).toContain('Getting Expo Go… 50%')
+    expect(h.resources.device?.over).toBe(false)
+
+    finishDownload()
+    await until(() => startedLaunch)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(settled).toBe(false)
+
+    finishLaunch()
+    const reply = await switching
+    expect(reply).toContain('Switched the preview to iPhone')
+    expect(reply).toContain('Fake iPhone')
+    expect(reply).toContain('FAKE-UDID')
+    expect(reply).toContain('Expo Go')
+    expect(reply).not.toContain('Safari')
+    expect(driver.launched).toHaveLength(1)
+
+    // Switching to web works cleanly without overwriting prefs.
+    const toWeb = await switchPreviewDevice(h.host, 'web', 5_000)
+    expect(toWeb).toBe('Switched the preview back to the web page.')
+    expect(h.target).toBe('web')
+    expect(h.setTargetCalls.every((call) => call.remember === false)).toBe(true)
   })
 })
