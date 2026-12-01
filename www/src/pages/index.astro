@@ -1,6 +1,4 @@
 ---
-import agents from '../assets/agents.png'
-import agentsDark from '../assets/agents-dark.png'
 import canvas from '../assets/canvas.png'
 import canvasDark from '../assets/canvas-dark.png'
 import heroCloseDiffDark from '../assets/hero/hero-close-diff-dark.png'
@@ -11,13 +9,12 @@ import heroFloatingDoneDark from '../assets/hero/hero-floating-done-dark.png'
 import heroFloatingDoneLight from '../assets/hero/hero-floating-done-light.png'
 import heroIphoneDark from '../assets/hero/hero-iphone-dark.png'
 import heroIphoneLight from '../assets/hero/hero-iphone-light.png'
-import mobile from '../assets/mobile.png'
-import mobileDark from '../assets/mobile-dark.png'
 import ShapeLogo from '../assets/shape-logo.svg'
 import Demo from '../components/Demo.astro'
 import HeroGallery, { type HeroSlide } from '../components/HeroGallery.astro'
 import Shot from '../components/Shot.astro'
 import StepUI from '../components/StepUI.astro'
+import Versions from '../components/Versions.astro'
 import Base from '../layouts/Base.astro'
 
 // The copy on this page is written in ASD-STE100 Simplified Technical English.
@@ -43,14 +40,6 @@ const agentNames = [
   'fx',
   'jcode',
   'Antigravity CLI',
-]
-
-const tools = [
-  'In design mode, select an element or drag around an area of the page. Hold Shift to select more than one.',
-  'Paste or drag a reference image into the chat. The agent sees it.',
-  'Send more messages while the agent works. They wait in a queue.',
-  'Copy or save a screenshot of the page, or attach it to the chat.',
-  'Hide all of Gui except the page, with focus mode.',
 ]
 
 // Each step is drawn with Gui's own interface (StepUI), in the session of the "Try it now" demo.
@@ -86,7 +75,11 @@ const steps = [
 const questions = [
   {
     q: 'What does Gui cost?',
-    a: 'Gui is free to use. It connects to your own AI coding agent. You pay your agent provider under your existing account and plan; Gui adds no AI usage charges. Gui is open source under the Apache 2.0 license.',
+    a: 'Gui is free to use and open source under the Apache 2.0 license. It connects to your own AI coding agent under your existing account and plan. You pay your agent provider directly; Gui adds no AI usage charges.',
+  },
+  {
+    q: 'What do I need to start?',
+    a: 'A Gui account and an AI coding agent. Gui can install Claude Code or Codex and help you sign in. You can also start with New canvas without a project.',
   },
   {
     q: 'Which AI model does Gui use?',
@@ -94,7 +87,11 @@ const questions = [
   },
   {
     q: 'Which apps can I change?',
-    a: 'Gui shows each web app that runs on a local dev server. It finds the source file of each element for React apps (Vite and Next.js) and Astro sites.',
+    a: 'Gui shows each web app that runs on a local dev server, and Expo apps (SDK 54 or later) on a Mac with Xcode. It finds the source file of each element for React (Vite and Next.js), Astro, and Expo.',
+  },
+  {
+    q: 'How does Gui open my project?',
+    a: 'Open a project folder. Gui installs missing dependencies, starts the dev server, and shows your real app with real data and real states. In a monorepo, Gui asks which app to show. You do not have to configure Gui.',
   },
   {
     q: 'Can I undo a change?',
@@ -106,7 +103,7 @@ const questions = [
   },
   {
     q: 'Does Gui listen to my microphone all the time?',
-    a: 'No. Gui uses the microphone only while you record with Narrate on. Your Mac makes the transcript, so your voice does not go to a server. Your web app cannot use the microphone.',
+    a: 'No. Gui uses the microphone only while you use Record with Voice. Your Mac makes the transcript, so your voice does not go to a server. Your web app cannot use the microphone.',
   },
   {
     q: 'Which computer do I need?',
@@ -330,44 +327,39 @@ const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
     </ol>
   </section>
 
-  <section id="cost">
-    <h2>Cost and setup</h2>
-    <p>Gui is free to use. Connect your own AI coding agent and use your existing account and plan. You pay the agent provider directly; Gui adds no AI usage charges.</p>
-    <p>Gui needs a Gui account and an AI coding agent. Gui can install Claude Code or Codex and help you sign in. You can start with New canvas without a project.</p>
+  <section>
+    <h2>Compare versions</h2>
+    <p>Ask for 10 versions. Look at each one in your app. Keep one.</p>
   </section>
+
+  <figure>
+    <Versions />
+    <figcaption>Each version is code in your project.</figcaption>
+  </figure>
 
   <section>
-    <h2>Your app is the workspace</h2>
+    <h2>On the iPhone</h2>
     <p>
-      In most agent apps, the browser is a panel next to the chat. In Gui, your app fills the
-      window and the chat floats on it. You look at the design, not at the code.
+      Open an Expo project. Gui starts Metro and opens your app on an iPhone simulator. Click a
+      view to select its component and its line of code.
     </p>
-    <p>
-      Open a project folder. Gui installs the dependencies, starts the dev server, and shows the
-      real page, with real data and real states. In a monorepo, Gui asks which app to show. You do
-      not have to configure Gui.
-    </p>
-  </section>
-
-  <section>
-    <h2>Show the agent how it moves</h2>
-    <p>
-      Some changes are difficult to write, for example an animation. Record the page, and speak
-      while you point at the problem. Gui writes down what you said. You can correct the text
-      before you send it.
-    </p>
-    <p>
-      The agent gets the clip, your words, and the position of your pointer when you spoke. It
-      can examine each frame of the animation.
+    <p>Web apps open in the phone’s Safari. There, drag over an area.</p>
+    <p class="note">
+      Needs a Mac with macOS 14 or later, Xcode, and Expo SDK 54 or later.{' '}
+      <a href="/docs#iphone">Read the iPhone docs</a>.
     </p>
   </section>
 
-  <figure class="narrow">
-    <StepUI
-      kind="narrate"
-      label="The composer shows Recording 1, 14.2 seconds, narrated. The message is what the user said: This card slides in too fast. And here, at the end, the shadow comes in after the card stops."
+  <figure class="wide">
+    <Shot
+      light={heroIphoneLight}
+      dark={heroIphoneDark}
+      widths={[960, 1440, 2176]}
+      sizes={wide}
+      framed
+      alt="Gui showing an app inside a live iPhone simulator preview beside the docked Claude Code sidebar."
     />
-    <figcaption>Gui puts what you said in the message.</figcaption>
+    <figcaption>Your app runs in a live iPhone simulator beside the chat, with no extra window.</figcaption>
   </figure>
 
   <section>
@@ -386,36 +378,31 @@ const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
   <figure class="narrow">
     <StepUI
       kind="check"
-      label="The user asked: Put the three plans in one row. The agent edited Plans.tsx, made screenshots at 1440 by 900 and 390 by 844, and edited the file again. It replied: The plans are in one row. They did not fit on a phone, so they stack there. Two small screenshots show the row at 1440 wide and the stack at 390 wide."
+      label="The preview address bar shows Checking Mobile with a soft glow around the preview. The user asked: Put the three plans in one row. The agent edited Plans.tsx, made screenshots at 1440 by 900 and 390 by 844, and replied: The plans are in one row. They did not fit on a phone, so they stack there. Two small screenshots show the row at 1440 wide and the stack at 390 wide."
     />
     <figcaption>The agent found a problem at the phone size and fixed it before it replied.</figcaption>
   </figure>
 
-  <figure class="wide">
-    <Shot
-      light={mobile}
-      dark={mobileDark}
-      widths={[960, 1440, 2880]}
-      sizes={wide}
-      framed
-      alt="The same website in the Mobile frame of Gui, at 390 × 844 pixels. The chat is open next to the frame."
-    />
-    <figcaption>Examine the page at the size of a phone. The chat stays open.</figcaption>
-  </figure>
-
   <section>
-    <h2>Compare versions of an element</h2>
+    <h2>Show the agent how it moves</h2>
     <p>
-      Select an element and ask for options, for example “show me 10 ways to make this better”.
-      The agent writes each version into your code. A small bar on the page shows one version at a
-      time, and the original is one of them.
+      Some changes are difficult to write, for example an animation. Record the page, and speak
+      while you point at the problem. Gui writes down what you said. You can correct the text
+      before you send it.
     </p>
     <p>
-      Each version is real code, with your CSS and your components. Click Use this to keep a
-      version, and the agent removes the others. Or discard all of them, and Gui puts your files
-      back.
+      The agent gets the clip, your words, and the position of your pointer when you spoke. The
+      agent can also play the animation and watch each frame.
     </p>
   </section>
+
+  <figure class="narrow">
+    <StepUI
+      kind="narrate"
+      label="The composer shows Recording 1, 14.2 seconds, narrated. The message is what the user said: This card slides in too fast. And here, at the end, the shadow comes in after the card stops."
+    />
+    <figcaption>Gui puts what you said in the message.</figcaption>
+  </figure>
 
   <section>
     <h2>Design on a canvas</h2>
@@ -444,15 +431,32 @@ const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
   </figure>
 
   <section>
-    <h2>For designers</h2>
+    <h2>You decide what it does</h2>
     <p>
-      You know how the interface must look. Gui lets you make that change in the product, not
-      in a handoff file. You do not have to write code.
+      Auto lets the agent work without a stop. Ask shows you each command first. In both, Undo puts
+      your files back.
     </p>
-    <ul class="list">
-      {tools.map((tool) => <li>{tool}</li>)}
-    </ul>
+    <p class="note">
+      Auto is on by default. Commands do not run in a sandbox. Some agents use their own settings.
+    </p>
   </section>
+
+  <div class="wide pair">
+    <figure>
+      <StepUI
+        kind="ask"
+        label="The chat is in Ask mode. A permission card asks Run a command? for bun test, with Don't allow and Allow buttons and their keyboard shortcuts."
+      />
+      <figcaption>In Ask mode, each command waits for your approval.</figcaption>
+    </figure>
+    <figure>
+      <StepUI
+        kind="undo"
+        label="An undone message in the chat is dimmed, and its result card shows 1 file changed, an Undone badge, and a Redo button."
+      />
+      <figcaption>Undo puts your files back. Redo brings the change back.</figcaption>
+    </figure>
+  </div>
 
   <section>
     <h2>Bring your own agent</h2>
@@ -471,18 +475,18 @@ const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
         rel="noopener"><abbr title="Agent Client Protocol">ACP</abbr></a
       >. To change the agent, select a different agent in the chat header.
     </p>
+    <p>
+      Or stay in your terminal. Claude Code, Codex and Cursor can use Gui’s preview and canvases.{' '}
+      <a href="/docs#other-agents">Set up other agents</a>.
+    </p>
   </section>
 
   <figure class="narrow">
-    <Shot
-      light={agents}
-      dark={agentsDark}
-      widths={[760, 1520]}
-      sizes="(min-width: 42rem) 38rem, calc(100vw - 3rem)"
-      framed
-      alt="The Agents settings in Gui. Claude Code, Codex, Grok Build, OpenCode, Pi, and Muse Code show the status Ready. Kiro, Amp, and Devin are not installed."
+    <StepUI
+      kind="terminal"
+      label="A terminal session running Claude Code. The user typed: make this bigger. Claude Code called gui_selection and received 1 Heading, Hero.tsx line 12, then edited Hero.tsx."
     />
-    <figcaption>Gui finds each agent on your computer and shows its status.</figcaption>
+    <figcaption>Select an element in Gui, then tell your terminal agent what to change.</figcaption>
   </figure>
 
   <section>
@@ -1059,15 +1063,25 @@ const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
   .narrow {
     max-width: 38rem;
   }
+  .steps,
+  .pair {
+    display: grid;
+    gap: var(--s-5) var(--s-4);
+  }
   .steps {
     list-style: none;
     padding: 0;
     margin-top: var(--s-4);
-    display: grid;
-    gap: var(--s-5) var(--s-4);
+  }
+  .pair {
+    margin-top: var(--s-5);
+  }
+  .pair figure {
+    margin-top: 0;
   }
   @media (min-width: 40rem) {
-    .steps {
+    .steps,
+    .pair {
       grid-template-columns: 1fr 1fr;
     }
   }
@@ -1110,19 +1124,10 @@ const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
   section ul + * {
     margin-top: var(--s-3);
   }
-  .list,
   .agents {
     list-style: none;
     padding: 0;
   }
-  .list li {
-    padding: var(--s-2) 0;
-    border-top: 1px solid var(--rule);
-  }
-  .list li:last-child {
-    border-bottom: 1px solid var(--rule);
-  }
-  .list li::before,
   .agents li::before {
     content: '+\2009';
     color: var(--muted);

@@ -6,6 +6,7 @@
   --canvas: #ececec;
   --surface: #f7f7f7;
   --raised: #ffffff;
+  --overlay: #ffffff;
   --line: rgb(0 0 0 / 0.08);
   --line-strong: rgb(0 0 0 / 0.14);
   --fill: rgb(0 0 0 / 0.06);
@@ -20,8 +21,11 @@
   --accent-soft: rgb(0 102 255 / 0.1);
   --accent-text: #0054d6;
   --success: #0f6e35;
+  --warning: #8a5300;
+  --warning-soft: rgb(138 83 0 / 0.1);
   --danger: #b91c1c;
   --elevation-control: 0 1px 1px rgb(0 0 0 / 0.04);
+  --elevation-popover: 0 8px 24px rgb(0 0 0 / 0.14), 0 1px 3px rgb(0 0 0 / 0.08);
   --elevation-panel: 0 4px 14px rgb(0 0 0 / 0.16);
   /* Dividers are hairlines, as in the app: one device pixel. */
   --hairline: 1px;
@@ -34,6 +38,7 @@
     --canvas: #0e0e0f;
     --surface: #18181a;
     --raised: #202023;
+    --overlay: #2a2a2d;
     --line: rgb(255 255 255 / 0.08);
     --line-strong: rgb(255 255 255 / 0.15);
     --fill: rgb(255 255 255 / 0.08);
@@ -48,8 +53,11 @@
     --accent-soft: rgb(92 157 255 / 0.16);
     --accent-text: #99c0ff;
     --success: #4ade80;
+    --warning: #fcaa2b;
+    --warning-soft: rgb(252 170 43 / 0.16);
     --danger: #fb9894;
     --elevation-control: 0 1px 1px rgb(0 0 0 / 0.3);
+    --elevation-popover: 0 8px 24px rgb(0 0 0 / 0.5), 0 1px 3px rgb(0 0 0 / 0.3);
     --elevation-panel: 0 4px 14px rgb(0 0 0 / 0.55);
   }
 }

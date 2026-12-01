@@ -123,7 +123,7 @@ const fallback = await getImage({ src: wallpaper, width: 1920, format: 'jpg', qu
         <textarea data-input rows="1" placeholder="Try: Make this bold" aria-label="Message" aria-describedby="demo-input-help" maxlength="1000"></textarea>
         <div class="composer-foot">
           <span class="tool" aria-hidden="true"><Fragment set:html={svg('paperclip')} /></span>
-          <span class="tool is-auto" aria-hidden="true"><Fragment set:html={svg('shieldCheck')} /></span>
+          <span class="mode is-auto" aria-hidden="true"><span class="mode-dot"></span>Auto</span>
           <span class="grow"></span>
           <span class="model" aria-hidden="true">Sonnet 5.5 <Fragment set:html={svg('chevronDown', 12)} /></span>
           <button class="send" type="submit" data-send aria-label="Send" disabled>
@@ -783,9 +783,30 @@ const fallback = await getImage({ src: wallpaper, width: 1920, format: 'jpg', qu
     padding: 0 8px 8px;
     color: var(--c-muted);
   }
-  .demo .composer-foot .tool.is-auto {
-    background: var(--fill);
-    color: var(--c-fg);
+  .demo .composer-foot .mode {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    color: var(--subtle);
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .demo .composer-foot .mode.is-auto {
+    padding: 0 10px 0 8px;
+    border-color: color-mix(in srgb, var(--warning) 25%, transparent);
+    background: var(--warning-soft);
+    color: var(--warning);
+  }
+  .demo .composer-foot .mode-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--warning);
   }
   .demo .model {
     display: flex;

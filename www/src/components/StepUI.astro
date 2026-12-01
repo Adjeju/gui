@@ -7,7 +7,16 @@ import { svg } from './demo/icons'
 // 532 × 399 and scales with its card (--u is one of those pixels), as a picture would, but stays
 // sharp and follows the visitor's appearance.
 interface Props {
-  kind: 'select' | 'describe' | 'watch' | 'compare' | 'narrate' | 'check'
+  kind:
+    | 'select'
+    | 'describe'
+    | 'watch'
+    | 'compare'
+    | 'narrate'
+    | 'check'
+    | 'ask'
+    | 'undo'
+    | 'terminal'
   /** What the stage shows, for screen readers */
   label: string
 }
@@ -19,8 +28,12 @@ const prompt = 'Make this semi-bold.'
 const head = (live: boolean) =>
   `<header class="head"><span class="dot${live ? ' is-live' : ''}"></span><b>Claude Code</b>${svg('chevronDown', 12)}<span class="grow"></span>${svg('newChat')}${svg('panelRight')}${svg('more')}</header>`
 const stopButton = `<span class="send is-stop">${svg('stop')}</span>`
-const foot = (running: boolean) =>
-  `<div class="foot"><span class="tool">${svg('paperclip')}</span><span class="tool is-auto">${svg('shieldCheck')}</span><span class="grow"></span><span class="model">Sonnet 5.5 ${svg('chevronDown', 12)}</span><span class="send${running ? ' is-off' : ''}">${svg('arrowUp')}</span>${running ? stopButton : ''}</div>`
+const modePill = (mode: 'auto' | 'ask') =>
+  mode === 'auto'
+    ? '<span class="mode is-auto"><span class="mode-dot"></span>Auto</span>'
+    : '<span class="mode">Ask</span>'
+const foot = (running: boolean, mode: 'auto' | 'ask' = 'auto') =>
+  `<div class="foot"><span class="tool">${svg('paperclip')}</span>${modePill(mode)}<span class="grow"></span><span class="model">Sonnet 5.5 ${svg('chevronDown', 12)}</span><span class="send${running ? ' is-off' : ''}">${svg('arrowUp')}</span>${running ? stopButton : ''}</div>`
 // What the app calls a picked element: its kind, then its source file and line
 const picked = { name: 'Text', text: 'real app', where: 'index.astro:24' }
 ---
@@ -184,59 +197,192 @@ const picked = { name: 'Text', text: 'real app', where: 'index.astro:24' }
 
     {
       kind === 'check' && (
+        <div class="check-scene">
+          <div class="preview-bar">
+            <span class="preview-url">
+              <span class="dot is-live" />
+              <code>http://localhost:5173/</code>
+              <span class="presence">
+                <span class="spinner" />
+                Checking Mobile
+              </span>
+            </span>
+          </div>
+          <div class="check-body">
+            <div class="panel">
+              <Fragment set:html={head(true)} />
+              <div class="transcript">
+                <div class="you">
+                  <span class="chip">
+                    <Fragment set:html={svg('pointer', 11)} />
+                    <b>Plans</b> <code>Plans.tsx:12</code>
+                  </span>
+                  <p>Put the three plans in one row.</p>
+                </div>
+                <div class="step is-done">
+                  <span class="step-icon" set:html={svg('check', 12)} />
+                  Edit <code>src/components/Plans.tsx</code>
+                  <span class="diffstat">
+                    <span class="plus">+6</span> <span class="minus">−2</span>
+                  </span>
+                </div>
+                <div class="step is-done">
+                  <span class="step-icon" set:html={svg('check', 12)} />
+                  Screenshot at 1440 × 900
+                </div>
+                <div class="step is-done">
+                  <span class="step-icon" set:html={svg('check', 12)} />
+                  Screenshot at 390 × 844
+                </div>
+                <div class="card">
+                  <p class="reply">The plans are in one row. They did not fit on a phone, so they stack there.</p>
+                  <div class="sizes">
+                    <figure>
+                      <span class="nums">1440</span> wide
+                      <div class="mini mini-row">
+                        <i />
+                        <i />
+                        <i />
+                      </div>
+                    </figure>
+                    <figure>
+                      <span class="nums">390</span> wide
+                      <div class="mini mini-stack">
+                        <i />
+                        <i />
+                        <i />
+                      </div>
+                    </figure>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )
+    }
+
+    {
+      kind === 'ask' && (
+        <div class="panel">
+          <Fragment set:html={head(true)} />
+          <div class="transcript">
+            <div class="you">
+              <p>Run the test suite after updating the header.</p>
+            </div>
+            <div class="step is-done">
+              <span class="step-icon" set:html={svg('check', 12)} />
+              Edit <code>src/components/Header.tsx</code>
+              <span class="diffstat">
+                <span class="plus">+8</span> <span class="minus">−2</span>
+              </span>
+            </div>
+            <div class="card perm">
+              <p class="perm-q">Run a command?</p>
+              <pre class="perm-cmd">bun test</pre>
+              <div class="perm-actions">
+                <span class="button">
+                  Don’t allow <kbd>⌘⌫</kbd>
+                </span>
+                <span class="button is-primary">
+                  Allow <kbd>⌘↩</kbd>
+                </span>
+              </div>
+            </div>
+          </div>
+          <div class="composer">
+            <p class="placeholder">Queue a message…</p>
+            <Fragment set:html={foot(true, 'ask')} />
+          </div>
+        </div>
+      )
+    }
+
+    {
+      kind === 'undo' && (
         <div class="panel">
           <Fragment set:html={head(true)} />
           <div class="transcript">
             <div class="you">
               <span class="chip">
                 <Fragment set:html={svg('pointer', 11)} />
-                <b>Plans</b> <code>Plans.tsx:12</code>
+                <b>Header</b> <code>Header.tsx:8</code>
               </span>
-              <p>Put the three plans in one row.</p>
+              <p>Make the header sticky and taller.</p>
             </div>
-            <div class="step is-done">
-              <span class="step-icon" set:html={svg('check', 12)} />
-              Edit <code>src/components/Plans.tsx</code>
-              <span class="diffstat">
-                <span class="plus">+6</span> <span class="minus">−2</span>
-              </span>
-            </div>
-            <div class="step is-done">
-              <span class="step-icon" set:html={svg('check', 12)} />
-              Screenshot at 1440 × 900
-            </div>
-            <div class="step is-done">
-              <span class="step-icon" set:html={svg('check', 12)} />
-              Screenshot at 390 × 844
-            </div>
-            <div class="step is-done">
-              <span class="step-icon" set:html={svg('check', 12)} />
-              Edit <code>src/components/Plans.tsx</code>
-              <span class="diffstat">
-                <span class="plus">+2</span> <span class="minus">−0</span>
-              </span>
+            <div class="undone-body">
+              <div class="step is-done">
+                <span class="step-icon" set:html={svg('check', 12)} />
+                Edit <code>src/components/Header.tsx</code>
+                <span class="diffstat">
+                  <span class="plus">+6</span> <span class="minus">−2</span>
+                </span>
+              </div>
+              <p class="reply">
+                I made the header sticky at the top and increased its height to 72px.
+              </p>
             </div>
             <div class="card">
-              <p class="reply">The plans are in one row. They did not fit on a phone, so they stack there.</p>
-              <div class="sizes">
-                <figure>
-                  <span class="nums">1440</span> wide
-                  <div class="mini mini-row">
-                    <i />
-                    <i />
-                    <i />
-                  </div>
-                </figure>
-                <figure>
-                  <span class="nums">390</span> wide
-                  <div class="mini mini-stack">
-                    <i />
-                    <i />
-                    <i />
-                  </div>
-                </figure>
+              <div class="card-foot">
+                <Fragment set:html={svg('chevronRight', 12)} />1 file changed
+                <span class="diffstat">
+                  <span class="plus">+6</span> <span class="minus">−2</span>
+                </span>
+                <span class="buttons">
+                  <span class="badge">Undone</span>
+                  <span class="button">
+                    <Fragment set:html={svg('redo')} />
+                    Redo
+                  </span>
+                </span>
               </div>
             </div>
+          </div>
+          <div class="composer">
+            <p class="placeholder">Describe a change…</p>
+            <Fragment set:html={foot(false)} />
+          </div>
+        </div>
+      )
+    }
+
+    {
+      kind === 'terminal' && (
+        <div class="term">
+          <header class="term-head">
+            <span class="term-dots">
+              <i />
+              <i />
+              <i />
+            </span>
+            <span class="term-title">claude — my-app</span>
+          </header>
+          <div class="term-body">
+            <p class="term-prompt">
+              <span class="term-gt">&gt;</span> make this bigger
+            </p>
+            <div class="term-tool">
+              <p class="term-call">
+                <span class="term-dot is-accent" />
+                <b>gui_selection</b>
+              </p>
+              <p class="term-out">
+                <span class="term-branch">↳</span>
+                <span class="term-badge">1</span>
+                <b>Heading</b>
+                <span class="term-dim">· Hero.tsx:12</span>
+              </p>
+            </div>
+            <div class="term-tool">
+              <p class="term-call">
+                <span class="term-dot is-ok" />
+                <b>Edit</b> <span class="term-dim">src/components/Hero.tsx</span>
+                <span class="diffstat">
+                  <span class="plus">+2</span> <span class="minus">−1</span>
+                </span>
+              </p>
+            </div>
+            <p class="term-reply">Increased the heading in Hero.tsx from 32px to 40px.</p>
           </div>
         </div>
       )
@@ -514,9 +660,30 @@ const picked = { name: 'Text', text: 'real app', where: 'index.astro:24' }
     height: 2.15em;
     border-radius: 0.46em;
   }
-  .panel :global(.tool.is-auto) {
-    background: var(--fill);
-    color: var(--c-fg);
+  .panel :global(.mode) {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.46em;
+    height: 2.15em;
+    padding: 0 0.62em;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    color: var(--subtle);
+    font-size: 0.923em;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .panel :global(.mode.is-auto) {
+    padding: 0 0.77em 0 0.62em;
+    border-color: color-mix(in srgb, var(--warning) 25%, transparent);
+    background: var(--warning-soft);
+    color: var(--warning);
+  }
+  .panel :global(.mode-dot) {
+    width: 0.46em;
+    height: 0.46em;
+    border-radius: 50%;
+    background: var(--warning);
   }
   .panel :global(.model) {
     display: flex;
@@ -733,12 +900,111 @@ const picked = { name: 'Text', text: 'real app', where: 'index.astro:24' }
     height: 0.7em;
   }
 
-  /* 6. The agent's own screenshots, at two sizes */
+  /* 6. The agent's own screenshots, with alpha.34 steady presence pill + soft ambient glow */
+  .check-scene {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+  }
+  .preview-bar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: calc(var(--u) * 40);
+    padding: 0 calc(var(--u) * 14);
+    background: var(--surface);
+    background-image: linear-gradient(
+      to top,
+      color-mix(in srgb, var(--accent) 12%, transparent),
+      transparent calc(var(--u) * 16)
+    );
+    border-bottom: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+  .preview-url {
+    display: flex;
+    align-items: center;
+    gap: 0.55em;
+    width: calc(var(--u) * 372);
+    height: calc(var(--u) * 26);
+    padding: 0 0.46em 0 0.77em;
+    border-radius: calc(var(--u) * 6);
+    background: var(--fill);
+    color: var(--c-muted);
+    font-size: 0.923em;
+  }
+  .preview-url code {
+    color: var(--c-fg);
+    font-size: 0.92em;
+  }
+  .preview-url .dot {
+    width: 0.46em;
+    height: 0.46em;
+    border-radius: 50%;
+    background: var(--success);
+  }
+  .presence {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.36em;
+    height: calc(var(--u) * 20);
+    padding: 0 0.5em;
+    border-radius: calc(var(--u) * 4);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-size: 0.88em;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .presence .spinner {
+    width: 0.82em;
+    height: 0.82em;
+    border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+    border-top-color: var(--accent-text);
+  }
+  .check-body {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    place-items: center;
+    background-image:
+      linear-gradient(
+        to bottom,
+        color-mix(in srgb, var(--accent) 18%, transparent),
+        color-mix(in srgb, var(--accent) 5%, transparent) calc(var(--u) * 16),
+        transparent calc(var(--u) * 38)
+      ),
+      linear-gradient(
+        to top,
+        color-mix(in srgb, var(--accent) 16%, transparent),
+        color-mix(in srgb, var(--accent) 4%, transparent) calc(var(--u) * 16),
+        transparent calc(var(--u) * 38)
+      ),
+      linear-gradient(
+        to right,
+        color-mix(in srgb, var(--accent) 16%, transparent),
+        color-mix(in srgb, var(--accent) 4%, transparent) calc(var(--u) * 16),
+        transparent calc(var(--u) * 38)
+      ),
+      linear-gradient(
+        to left,
+        color-mix(in srgb, var(--accent) 16%, transparent),
+        color-mix(in srgb, var(--accent) 4%, transparent) calc(var(--u) * 16),
+        transparent calc(var(--u) * 38)
+      );
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent);
+  }
+  [data-kind='check'] .panel {
+    height: calc(var(--u) * 320);
+  }
   [data-kind='check'] .transcript {
-    gap: 0.62em;
+    gap: 0.54em;
+    padding: 0.77em 0.92em;
   }
   [data-kind='check'] .reply {
-    margin-bottom: 0.62em;
+    margin-bottom: 0.54em;
   }
   .sizes {
     display: grid;
@@ -770,6 +1036,176 @@ const picked = { name: 'Text', text: 'real app', where: 'index.astro:24' }
     width: 2.6em;
   }
 
+  /* 7. Ask mode permission card */
+  .perm {
+    display: flex;
+    flex-direction: column;
+    gap: 0.62em;
+  }
+  .perm-q {
+    color: var(--c-fg);
+    font-weight: 600;
+  }
+  .perm-cmd {
+    margin: 0;
+    padding: 0.46em 0.62em;
+    border-radius: 0.46em;
+    background: var(--fill);
+    color: var(--c-fg);
+    font-family: var(--font-mono);
+    font-size: 0.923em;
+    line-height: 1.35;
+  }
+  .perm-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.46em;
+  }
+  .perm-actions .button {
+    margin-left: 0;
+  }
+  .perm-actions kbd {
+    margin-left: 0.25em;
+    font-family: var(--font-ui);
+    font-size: 0.9em;
+    font-weight: 400;
+    opacity: 0.72;
+  }
+
+  /* 8. Undone turn + Redo */
+  .undone-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.62em;
+    opacity: 0.7;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    height: 1.85em;
+    padding: 0 0.55em;
+    border-radius: 0.36em;
+    background: var(--fill);
+    color: var(--c-muted);
+    font-size: 0.846em;
+    font-weight: 500;
+  }
+
+  /* 9. Terminal MCP connection */
+  .term {
+    display: flex;
+    flex-direction: column;
+    width: calc(var(--u) * 412);
+    height: calc(var(--u) * 304);
+    overflow: hidden;
+    border-radius: calc(var(--u) * 12);
+    background: var(--raised);
+    box-shadow:
+      inset 0 0 0 1px var(--line-strong),
+      var(--elevation-panel);
+  }
+  .term-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 0.62em;
+    height: 2.54em;
+    padding: 0 0.92em;
+    background: var(--surface);
+    border-bottom: var(--hairline) solid var(--line);
+    color: var(--c-muted);
+    font-size: 0.923em;
+  }
+  .term-dots {
+    display: flex;
+    gap: 0.42em;
+  }
+  .term-dots i {
+    width: 0.68em;
+    height: 0.68em;
+    border-radius: 50%;
+    background: var(--line-strong);
+  }
+  .term-title {
+    margin: 0 auto;
+    padding-right: 2.5em;
+    font-family: var(--font-mono);
+    font-size: 0.92em;
+  }
+  .term-body {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 0.92em;
+    padding: 1.15em 1.23em;
+    font-family: var(--font-mono);
+    font-size: 0.923em;
+    line-height: 1.45;
+  }
+  .term-prompt {
+    color: var(--c-fg);
+  }
+  .term-gt {
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+  .term-tool {
+    display: flex;
+    flex-direction: column;
+    gap: 0.31em;
+  }
+  .term-call {
+    display: flex;
+    align-items: center;
+    gap: 0.54em;
+    color: var(--c-fg);
+  }
+  .term-dot {
+    flex: none;
+    width: 0.54em;
+    height: 0.54em;
+    border-radius: 50%;
+    background: var(--subtle);
+  }
+  .term-dot.is-accent {
+    background: var(--accent);
+  }
+  .term-dot.is-ok {
+    background: var(--success);
+  }
+  .term-out {
+    display: flex;
+    align-items: center;
+    gap: 0.46em;
+    padding-left: 1.08em;
+    color: var(--c-fg);
+  }
+  .term-branch {
+    color: var(--subtle);
+  }
+  .term-badge {
+    display: inline-grid;
+    place-items: center;
+    min-width: 1.38em;
+    height: 1.38em;
+    padding: 0 0.28em;
+    border-radius: 0.3em;
+    background: var(--accent);
+    color: var(--accent-fg);
+    font-family: var(--font-ui);
+    font-size: 0.85em;
+    font-weight: 600;
+    line-height: 1;
+  }
+  .term-dim {
+    color: var(--c-muted);
+  }
+  .term-reply {
+    color: var(--c-muted);
+    font-family: var(--font-ui);
+    font-size: 1.08em;
+  }
+
   .button {
     display: inline-flex;
     align-items: center;
@@ -784,6 +1220,11 @@ const picked = { name: 'Text', text: 'real app', where: 'index.astro:24' }
       var(--elevation-control);
     color: var(--c-fg);
     font-weight: 500;
+  }
+  .button.is-primary {
+    background: var(--accent);
+    box-shadow: none;
+    color: var(--accent-fg);
   }
   .button.is-quiet {
     background: none;
