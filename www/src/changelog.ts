@@ -11,6 +11,15 @@ export interface Release {
 
 export const releases: Release[] = [
   {
+    version: '0.1.0-alpha.34',
+    date: '2026-11-30',
+    changes: [
+      'Expo projects open on the iPhone by themselves on a Mac with Xcode. Gui starts Metro, downloads Expo Go once for your project’s SDK version, and opens your app in it. In design mode, click a view to select its component, file and line, just like on a web page. Works with Expo SDK 54 and later.',
+      'New project on macOS now offers Mobile app, a minimal Expo starter in light and dark.',
+      'While an agent is inspecting or interacting with the preview, Gui shows a steady quiet status in the toolbar and a soft ambient glow around the preview (including on the iPhone) instead of flashing overlays between calls, with a cleaner pointer and off-screen screenshots that don’t jump your scroll.',
+    ],
+  },
+  {
     version: '0.1.0-alpha.33',
     date: '2026-11-30',
     changes: [
