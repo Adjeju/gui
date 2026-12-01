@@ -1,9 +1,9 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { findAgentCommand } from '../src/main/executables'
-import { CAN_SYMLINK_FILES } from './symlinks'
+import { linkDirSync } from './symlinks'
 
 const root = mkdtempSync(join(tmpdir(), 'gui-executables-'))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
@@ -11,27 +11,42 @@ afterAll(() => rmSync(root, { recursive: true, force: true }))
 /** Windows finds a command by its extension (`agent` → `agent.exe`). */
 const EXE = process.platform === 'win32' ? '.exe' : ''
 
-/** A bin directory whose commands are symlinks to programs at the given paths. */
-function bin(name: string, links: Record<string, string>) {
-  const dir = join(root, name, 'bin')
+/** Writes a runnable placeholder command in `dir`. */
+function putCommand(dir: string, command: string) {
   mkdirSync(dir, { recursive: true })
-  for (const [command, target] of Object.entries(links)) {
-    const program = join(root, name, target)
-    mkdirSync(join(program, '..'), { recursive: true })
-    writeFileSync(program, '#!/bin/sh\n')
-    chmodSync(program, 0o755)
-    symlinkSync(program, join(dir, `${command}${EXE}`))
-  }
+  const file = join(dir, `${command}${EXE}`)
+  writeFileSync(file, '#!/bin/sh\n')
+  chmodSync(file, 0o755)
+  return file
+}
+
+/** A bin directory containing plain executable files. */
+function plainBin(name: string, commands: string[]) {
+  const dir = join(root, name, 'bin')
+  for (const command of commands) putCommand(dir, command)
+  return dir
+}
+
+/**
+ * A bin directory linked (directory symlink on POSIX, NTFS junction on Windows) to a target
+ * folder so `realpath` resolves through the link on non-elevated Windows too.
+ */
+function linkedBin(name: string, targetDir: string, commands: string[]) {
+  const target = join(root, name, targetDir)
+  for (const command of commands) putCommand(target, command)
+  const dir = join(root, name, 'bin')
+  mkdirSync(join(root, name), { recursive: true })
+  linkDirSync(target, dir)
   return dir
 }
 
 // As Cursor's installer lays it out, and Grok's own `agent`.
-const CURSOR = 'share/cursor-agent/versions/2026.11.05/cursor-agent'
+const CURSOR_DIR = 'share/cursor-agent/versions/2026.11.05'
 const cursor = { command: 'agent', owner: /cursor/i }
 
-describe.skipIf(!CAN_SYMLINK_FILES)('findAgentCommand', () => {
+describe('findAgentCommand', () => {
   test('prefers cursor-agent, which only Cursor installs', async () => {
-    const dir = bin('both', { agent: CURSOR, 'cursor-agent': CURSOR })
+    const dir = plainBin('both', ['agent', 'cursor-agent'])
     expect(await findAgentCommand('cursor-agent', cursor, dir)).toEqual({
       command: 'cursor-agent',
       path: join(dir, `cursor-agent${EXE}`),
@@ -39,7 +54,7 @@ describe.skipIf(!CAN_SYMLINK_FILES)('findAgentCommand', () => {
   })
 
   test('falls back to agent when it is Cursor’s', async () => {
-    const dir = bin('agent-only', { agent: CURSOR })
+    const dir = linkedBin('agent-only', CURSOR_DIR, ['agent'])
     expect(await findAgentCommand('cursor-agent', cursor, dir)).toEqual({
       command: 'agent',
       path: join(dir, `agent${EXE}`),
@@ -47,7 +62,7 @@ describe.skipIf(!CAN_SYMLINK_FILES)('findAgentCommand', () => {
   })
 
   test('another CLI’s agent is not Cursor', async () => {
-    const dir = bin('grok', { agent: 'downloads/grok-1.0.50-macos-aarch64' })
+    const dir = plainBin('grok', ['agent'])
     expect(await findAgentCommand('cursor-agent', cursor, dir)).toBeNull()
     expect(await findAgentCommand('cursor-agent', undefined, dir)).toBeNull()
   })

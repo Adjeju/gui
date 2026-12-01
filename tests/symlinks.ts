@@ -25,6 +25,12 @@ function probeFileSymlinks(): boolean {
 
 export const CAN_SYMLINK_FILES = probeFileSymlinks()
 
+if (process.env.CI && process.env.CI !== '0' && process.env.CI !== 'false' && !CAN_SYMLINK_FILES) {
+  throw new Error(
+    'Expected file symlink support in CI so planted-link security tests are never skipped.',
+  )
+}
+
 /**
  * Links directory `path` to `target`. On Windows, creates a directory junction (which works
  * without elevation and still exercises real reparse-point resolution) with an absolute target
