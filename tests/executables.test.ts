@@ -1,9 +1,9 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { findAgentCommand } from '../src/main/executables'
-import { linkDirSync } from './symlinks'
+import { CAN_SYMLINK_FILES, linkDirSync } from './symlinks'
 
 const root = mkdtempSync(join(tmpdir(), 'gui-executables-'))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
@@ -40,8 +40,23 @@ function linkedBin(name: string, targetDir: string, commands: string[]) {
   return dir
 }
 
-// As Cursor's installer lays it out, and Grok's own `agent`.
+/** A bin directory whose commands are file symlinks to programs at the given relative paths. */
+function symlinkedBin(name: string, links: Record<string, string>) {
+  const dir = join(root, name, 'bin')
+  mkdirSync(dir, { recursive: true })
+  for (const [command, target] of Object.entries(links)) {
+    const program = join(root, name, target)
+    mkdirSync(join(program, '..'), { recursive: true })
+    writeFileSync(program, '#!/bin/sh\n')
+    chmodSync(program, 0o755)
+    symlinkSync(program, join(dir, `${command}${EXE}`))
+  }
+  return dir
+}
+
+// Cursor's versioned install layout, and the fallback rule for its `agent` command.
 const CURSOR_DIR = 'share/cursor-agent/versions/2026.11.05'
+const CURSOR_BIN = `${CURSOR_DIR}/cursor-agent`
 const cursor = { command: 'agent', owner: /cursor/i }
 
 describe('findAgentCommand', () => {
@@ -60,6 +75,21 @@ describe('findAgentCommand', () => {
       path: join(dir, `agent${EXE}`),
     })
   })
+
+  test.skipIf(!CAN_SYMLINK_FILES)(
+    'falls back to agent for Cursor’s file-symlink layout (bin/agent → …/cursor-agent)',
+    async () => {
+      const dir = symlinkedBin('cursor-file-symlink', { agent: CURSOR_BIN })
+      expect(await findAgentCommand('cursor-agent', cursor, dir)).toEqual({
+        command: 'agent',
+        path: join(dir, `agent${EXE}`),
+      })
+      const grok = symlinkedBin('grok-file-symlink', {
+        agent: 'downloads/grok-1.0.50-macos-aarch64',
+      })
+      expect(await findAgentCommand('cursor-agent', cursor, grok)).toBeNull()
+    },
+  )
 
   test('another CLI’s agent is not Cursor', async () => {
     const dir = plainBin('grok', ['agent'])
