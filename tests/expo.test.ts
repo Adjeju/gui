@@ -315,7 +315,10 @@ class Expo {
   kept = async () => (await readdir(this.folder)).sort()
 }
 
-describe('Expo Go’s copies', () => {
+// Built with the real tools, and unpacked by the real tar: macOS's.
+const onMac = process.platform === 'darwin'
+
+describe.skipIf(!onMac)('Expo Go’s copies', () => {
   test('downloaded with its progress, kept, and not asked for again', async () => {
     const expo = new Expo()
     const go = new ExpoGo(await expo.open())
@@ -611,12 +614,7 @@ describe('Expo Go’s copies', () => {
   })
 })
 
-// Built with the real tools, and unpacked by the real tar: macOS's.
-const bsdtar = await run('/usr/bin/tar', ['--version']).then(
-  (said) => said.includes('bsdtar'),
-  () => false,
-)
-describe.skipIf(!bsdtar)('a hostile archive', () => {
+describe.skipIf(!onMac)('a hostile archive', () => {
   const tar = (...args: string[]) => run('/usr/bin/tar', args)
 
   async function refused(bytes: Buffer) {

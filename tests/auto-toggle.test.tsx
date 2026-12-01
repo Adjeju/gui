@@ -6,7 +6,7 @@ import type { ChatMeta } from '../src/shared/types'
 // The renderer's modules reach for `window.gui` as they load; provide a minimal stand-in.
 const realWindow = globalThis.window
 globalThis.window = {
-  gui: { setAutoApprove: () => {} },
+  gui: { setAutoApprove: () => {}, getSymbols: () => Promise.resolve({}) },
 } as unknown as Window & typeof globalThis
 afterAll(() => {
   globalThis.window = realWindow
