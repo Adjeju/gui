@@ -1,5 +1,5 @@
 import { MAX_DEVICE_FRAMES_IN_FLIGHT } from '../../shared/bounded'
-import { DEVICE_UNDRAWN, type DeviceFrame } from '../../shared/device'
+import { DEVICE_NEED_KEY, DEVICE_UNDRAWN, type DeviceFrame } from '../../shared/device'
 
 /** Main's end of the port a renderer draws frames from: Electron's MessagePortMain. */
 export interface FramePort {
@@ -37,8 +37,13 @@ export class FramePipe {
     private readonly ended: () => void = () => {},
   ) {
     port.on('message', (event) => {
-      if (event?.data !== DEVICE_UNDRAWN) this.drawn()
-      else if (!this.closed) this.undrawn()
+      if (event?.data === DEVICE_UNDRAWN) {
+        if (!this.closed) this.undrawn()
+      } else if (event?.data === DEVICE_NEED_KEY) {
+        this.requestKey()
+      } else {
+        this.drawn()
+      }
     })
     port.on('close', () => this.over())
     port.start()
@@ -79,6 +84,13 @@ export class FramePipe {
   private post(frame: DeviceFrame) {
     this.inFlight++
     this.port.postMessage({ ...frame, data: own(frame.data) })
+  }
+
+  private requestKey() {
+    if (this.closed) return
+    this.needsKey = true
+    this.asked = true
+    this.refresh()
   }
 
   private drawn() {

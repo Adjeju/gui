@@ -7,7 +7,7 @@ const HELD_MS = 100
 
 /**
  * Draws a phone's frames on a canvas, newest only. An H.264 stream that can't be decoded is
- * tried once more from its next key frame, which comes within seconds; failing again before
+ * tried once more from its next key frame, requested right away; failing again before
  * anything is drawn, it's given up.
  */
 export class FramePainter {
@@ -25,10 +25,11 @@ export class FramePainter {
   private failed = false
   private closed = false
 
-  /** `gaveUp` is called once, and nothing is drawn after it. */
+  /** `gaveUp` is called once, and nothing is drawn after it. `needKey` asks for a key frame. */
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly gaveUp: () => void,
+    private readonly needKey: () => void = () => {},
   ) {
     this.context = canvas.getContext('2d', { alpha: false })
   }
@@ -132,6 +133,7 @@ export class FramePainter {
     } else {
       this.failed = true
       this.drop()
+      this.needKey()
     }
   }
 

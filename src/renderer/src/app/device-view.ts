@@ -68,18 +68,22 @@ export const POINTER = 0
 /** The wheel at rest this long is the finger lifting. */
 export const WHEEL_PAUSE_MS = 100
 /** A scroll shorter than this many points is nothing: the phone would take it for a tap. */
-const TAP_SLOP = 16
+const TAP_SLOP = 8
 /** Where a drag may start, as shares of the screen: from its edges, swipes are the system's. */
 const EDGE = 0.1
 
 /**
  * The wheel as a finger: down at the cursor, along with the scrolling, up once it pauses. A
- * finger that reaches the screen's edge lifts and starts again from the cursor.
+ * finger that reaches the screen's edge lifts and starts again from the opposite side of the
+ * safe zone along the scroll direction.
  */
 export class WheelDrag {
   private from: DevicePoint | null = null
   private at: DevicePoint | null = null
   private down = false
+  /** Which axes hit the screen edge on the last lift, so the next grab starts across the screen. */
+  private regrabX = false
+  private regrabY = false
   private timer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
@@ -92,10 +96,27 @@ export class WheelDrag {
     if (this.timer) clearTimeout(this.timer)
     this.timer = setTimeout(() => this.end(), WHEEL_PAUSE_MS)
     const { width, height } = this.device.screen
-    this.from ??= devicePoint(
-      Math.round(clamp(cursor.x, width * EDGE, width * (1 - EDGE))),
-      Math.round(clamp(cursor.y, height * EDGE, height * (1 - EDGE))),
-    )
+    if (!this.from) {
+      const minX = Math.round(clamp(width * EDGE, 0, width - 1))
+      const maxX = Math.round(clamp(width * (1 - EDGE), 0, width - 1))
+      const minY = Math.round(clamp(height * EDGE, 0, height - 1))
+      const maxY = Math.round(clamp(height * (1 - EDGE), 0, height - 1))
+      const x =
+        this.regrabX && delta.x !== 0
+          ? delta.x > 0
+            ? maxX
+            : minX
+          : Math.round(clamp(cursor.x, minX, maxX))
+      const y =
+        this.regrabY && delta.y !== 0
+          ? delta.y > 0
+            ? maxY
+            : minY
+          : Math.round(clamp(cursor.y, minY, maxY))
+      this.from = devicePoint(x, y)
+      this.regrabX = false
+      this.regrabY = false
+    }
     const last = this.at ?? this.from
     // The content follows the finger, so it goes the other way.
     const x = last.x - delta.x
@@ -112,7 +133,13 @@ export class WheelDrag {
       this.touch('down', this.from)
     }
     this.touch('move', next)
-    if (x < 0 || y < 0 || x > width - 1 || y > height - 1) this.lift()
+    const hitX = next.x <= 0 || next.x >= width - 1
+    const hitY = next.y <= 0 || next.y >= height - 1
+    if (hitX || hitY) {
+      this.lift()
+      this.regrabX = hitX
+      this.regrabY = hitY
+    }
   }
 
   /** The finger lifts now: the wheel paused, or the mouse was pressed. */
@@ -127,6 +154,8 @@ export class WheelDrag {
     this.down = false
     this.from = null
     this.at = null
+    this.regrabX = false
+    this.regrabY = false
   }
 
   private touch(phase: 'down' | 'move' | 'up', at: DevicePoint) {

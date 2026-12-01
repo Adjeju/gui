@@ -23,8 +23,9 @@ import type { DevicePoint } from './coords'
  * Answer every frame with one message once it's drawn (or failed to draw): main keeps only
  * MAX_DEVICE_FRAMES_IN_FLIGHT unanswered and drops what comes meanwhile. The first frame is
  * always whole, an H.264 stream resumes on a key frame after a drop, and the port closes when
- * its session ends. Watching again replaces the port before it. A page that can't draw the
- * stream posts DEVICE_UNDRAWN, which fails the session.
+ * its session ends. Watching again replaces the port before it. A page whose decoder needs a
+ * fresh key frame posts DEVICE_NEED_KEY; one that can't draw the stream posts DEVICE_UNDRAWN,
+ * which fails the session.
  */
 
 export const DEVICE_KINDS = ['iphone', 'android'] as const
@@ -136,5 +137,7 @@ export function isDeviceInput(value: unknown): value is DeviceInput {
 
 /** The message the preload hands a page its frames' port with. */
 export const DEVICE_PORT = 'gui:device-port'
+/** What a page posts on that port when its decoder reset and needs a key frame to resume. */
+export const DEVICE_NEED_KEY = 'need-key'
 /** What a page posts on that port when the phone's stream can't be drawn on this computer. */
 export const DEVICE_UNDRAWN = 'undrawn'

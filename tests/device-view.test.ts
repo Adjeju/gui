@@ -97,26 +97,91 @@ describe('the wheel as a finger', () => {
     expect(sent.at(-1)).toBe('up 600,1000')
   })
 
-  test('a scroll too short to be one isn’t a tap', async () => {
+  test('a scroll too short to be one isn’t a tap, and low-slop scrolls respond right away', async () => {
     const { wheel, sent } = drag()
-    wheel.wheel(devicePoint(500, 1000), devicePoint(0, 20))
+    // 5 pt (10 px at 2x) is below the 8 pt tap slop.
+    wheel.wheel(devicePoint(500, 1000), devicePoint(0, 10))
     expect(sent).toEqual([])
-    // With the rest of it, it is one.
-    wheel.wheel(devicePoint(500, 1000), devicePoint(0, 20))
-    expect(sent).toEqual(['down 500,1000', 'move 500,960'])
+    // Accumulated to 10 pt (20 px at 2x), it starts immediately.
+    wheel.wheel(devicePoint(500, 1000), devicePoint(0, 10))
+    expect(sent).toEqual(['down 500,1000', 'move 500,980'])
     await paused()
+    // A single 10 pt (20 px) scroll starts right away without needing a second event.
     wheel.wheel(devicePoint(500, 1000), devicePoint(0, 20))
+    expect(sent.slice(3)).toEqual(['down 500,1000', 'move 500,980'])
     await paused()
-    expect(sent).toHaveLength(3)
+    // Another sub-slop scroll that pauses never taps.
+    wheel.wheel(devicePoint(500, 1000), devicePoint(0, 10))
+    await paused()
+    expect(sent).toHaveLength(6)
   })
 
-  test('it starts clear of the edges, and at one lifts to start again', () => {
+  test('it starts clear of the edges, and at one lifts to re-grab from the opposite safe side', async () => {
     const { wheel, sent } = drag()
     wheel.wheel(devicePoint(5, 1999), devicePoint(0, 1900))
     expect(sent).toEqual(['down 100,1800', 'move 100,0', 'up 100,0'])
     wheel.wheel(devicePoint(5, 1999), devicePoint(0, 100))
     expect(sent.slice(3)).toEqual(['down 100,1800', 'move 100,1700'])
     wheel.end()
+
+    // Cursor near the top scrolling down: after hitting y=0, re-grabs at y=1800 (opposite safe edge).
+    const vertical = drag()
+    vertical.wheel.wheel(devicePoint(500, 300), devicePoint(0, 400))
+    expect(vertical.sent).toEqual(['down 500,300', 'move 500,0', 'up 500,0'])
+    vertical.wheel.wheel(devicePoint(500, 300), devicePoint(0, 100))
+    expect(vertical.sent.slice(3)).toEqual(['down 500,1800', 'move 500,1700'])
+    // After pausing, a new scroll starts at the cursor again.
+    await paused()
+    vertical.wheel.wheel(devicePoint(500, 300), devicePoint(0, 100))
+    expect(vertical.sent.slice(6)).toEqual(['down 500,300', 'move 500,200'])
+    vertical.wheel.end()
+
+    // Cursor near the bottom scrolling up: after hitting y=1999, re-grabs at y=200.
+    const up = drag()
+    up.wheel.wheel(devicePoint(500, 1700), devicePoint(0, -400))
+    expect(up.sent).toEqual(['down 500,1700', 'move 500,1999', 'up 500,1999'])
+    up.wheel.wheel(devicePoint(500, 1700), devicePoint(0, -100))
+    expect(up.sent.slice(3)).toEqual(['down 500,200', 'move 500,300'])
+    up.wheel.end()
+
+    // Horizontal scroll hitting the left edge re-grabs at the right safe edge while keeping y.
+    const horizontal = drag()
+    horizontal.wheel.wheel(devicePoint(200, 600), devicePoint(300, 0))
+    expect(horizontal.sent).toEqual(['down 200,600', 'move 0,600', 'up 0,600'])
+    horizontal.wheel.wheel(devicePoint(200, 600), devicePoint(100, 0))
+    expect(horizontal.sent.slice(3)).toEqual(['down 900,600', 'move 800,600'])
+    horizontal.wheel.end()
+  })
+
+  test('every touch stays on screen and every drag starts inside the safe zone', () => {
+    const events: { phase: string; x: number; y: number }[] = []
+    const wheel = new WheelDrag(screen, (input: DeviceInput) => {
+      if (input.kind === 'touch') events.push({ phase: input.phase, x: input.at.x, y: input.at.y })
+    })
+    for (const [cx, cy, dx, dy] of [
+      [0, 0, 500, 500],
+      [999, 1999, -500, -500],
+      [10, 1990, 0, 2500],
+      [10, 1990, 0, 2500],
+      [990, 10, -2000, 0],
+      [990, 10, -2000, 0],
+    ] as const) {
+      wheel.wheel(devicePoint(cx, cy), devicePoint(dx, dy))
+    }
+    wheel.end()
+    expect(events.length).toBeGreaterThan(0)
+    for (const { phase, x, y } of events) {
+      expect(x).toBeGreaterThanOrEqual(0)
+      expect(x).toBeLessThanOrEqual(screen.screen.width - 1)
+      expect(y).toBeGreaterThanOrEqual(0)
+      expect(y).toBeLessThanOrEqual(screen.screen.height - 1)
+      if (phase === 'down') {
+        expect(x).toBeGreaterThanOrEqual(screen.screen.width * 0.1)
+        expect(x).toBeLessThanOrEqual(screen.screen.width * 0.9)
+        expect(y).toBeGreaterThanOrEqual(screen.screen.height * 0.1)
+        expect(y).toBeLessThanOrEqual(screen.screen.height * 0.9)
+      }
+    }
   })
 })
 
@@ -176,8 +241,13 @@ describe('the phone’s frames', () => {
       getContext: () => ({ drawImage: (frame: unknown) => drawn.push(frame) }),
     }
     let givenUp = 0
-    const painter = new FramePainter(canvas as unknown as HTMLCanvasElement, () => givenUp++)
-    return { drawn, canvas, painter, givenUp: () => givenUp }
+    let neededKey = 0
+    const painter = new FramePainter(
+      canvas as unknown as HTMLCanvasElement,
+      () => givenUp++,
+      () => neededKey++,
+    )
+    return { drawn, canvas, painter, givenUp: () => givenUp, neededKey: () => neededKey }
   }
 
   test('a frame is answered once it’s drawn, at its own size', async () => {
@@ -224,10 +294,11 @@ describe('the phone’s frames', () => {
     await done
   }
 
-  test('after an error it drops until a key frame, and goes on if that’s drawn', async () => {
-    const { painter: p, drawn, givenUp } = painter()
+  test('after an error it asks for a key frame, drops until one comes, and goes on if drawn', async () => {
+    const { painter: p, drawn, givenUp, neededKey } = painter()
     for (let turn = 1; turn <= 2; turn++) {
       await broken(p)
+      expect(neededKey()).toBe(turn)
       const made = Decoder.made.length
       await p.draw(delta)
       expect(Decoder.made).toHaveLength(made)
@@ -242,11 +313,13 @@ describe('the phone’s frames', () => {
   })
 
   test('failing again before anything is drawn, it gives up, once', async () => {
-    const { painter: p, givenUp } = painter()
+    const { painter: p, givenUp, neededKey } = painter()
     await broken(p)
     expect(givenUp()).toBe(0)
+    expect(neededKey()).toBe(1)
     await broken(p)
     expect(givenUp()).toBe(1)
+    expect(neededKey()).toBe(1)
     await p.draw(key())
     expect(Decoder.made).toHaveLength(2)
     expect(givenUp()).toBe(1)

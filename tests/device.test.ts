@@ -8,6 +8,7 @@ import { ProjectResources } from '../src/main/project-resources'
 import { MAX_DEVICE_FRAMES_IN_FLIGHT, MAX_DEVICE_TEXT } from '../src/shared/bounded'
 import { devicePoint } from '../src/shared/coords'
 import {
+  DEVICE_NEED_KEY,
   DEVICE_UNDRAWN,
   type DeviceFrame,
   type DeviceState,
@@ -55,6 +56,9 @@ class TestPort implements FramePort {
   }
   drawn() {
     this.heard.get('message')?.({ data: null })
+  }
+  needKey() {
+    this.heard.get('message')?.({ data: DEVICE_NEED_KEY })
   }
   undrawn() {
     this.heard.get('message')?.({ data: DEVICE_UNDRAWN })
@@ -499,6 +503,38 @@ describe('frames to a renderer', () => {
     pipe.send(key)
     pipe.send(delta)
     expect(port.sent.slice(full)).toEqual([key, delta])
+  })
+
+  test('DEVICE_NEED_KEY asks for a key frame right away and holds deltas until it arrives', () => {
+    const port = new TestPort()
+    let asked = 0
+    let failed = 0
+    const pipe = new FramePipe(
+      port,
+      () => asked++,
+      () => failed++,
+    )
+    expect(asked).toBe(1)
+    pipe.send(key)
+    port.drawn()
+    pipe.send(delta)
+    expect(port.sent).toEqual([key, delta])
+
+    // Decoder error asks for a key frame without counting as a frame ack or failing.
+    port.needKey()
+    expect(asked).toBe(2)
+    expect(failed).toBe(0)
+    pipe.send(delta)
+    expect(port.sent).toHaveLength(2)
+
+    // The failed frame's own ack does not double-request a key frame.
+    port.drawn()
+    expect(asked).toBe(2)
+
+    // Stream resumes cleanly on the next key frame.
+    pipe.send(key)
+    pipe.send(delta)
+    expect(port.sent.slice(2)).toEqual([key, delta])
   })
 
   test('sends only a frame’s own bytes of a larger buffer', () => {

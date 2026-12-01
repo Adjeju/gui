@@ -63,12 +63,14 @@ const SETUP = 1
 const KEY = 2
 const DELTA = 3
 const MAIN_SCREEN = 1
-const FPS = 60
-const BITRATE = 6_000_000
-/** The encoder's own key frames come every 5 to 6 seconds; a decoder in trouble waits for one. */
-const KEY_EVERY_MS = 2000
+const FPS = 120
+const BITRATE = 20_000_000
+/** Toggled with 0 on refresh() to force a key frame without rebuilding the encoder session. */
+const MAX_DIM_TOGGLE = 4096
 /** Keys sent before the keyboard of a field just tapped is up may be lost. */
-const KEYBOARD_UP_MS = 1000
+const KEYBOARD_UP_MS = 400
+/** Travel beyond this many device pixels is a drag or scroll, not a tap opening the keyboard. */
+const TAP_SLOP_PX = 15
 /**
  * A key is sent in a moment, but a phone takes about 10 ms over each: sent faster, they pile up
  * in it, where a touch overtakes them.
@@ -106,7 +108,7 @@ export class Phone {
   private hid: Hid | null = null
   private screen: { width: number; height: number } | null = null
   private setup: H264Setup | null = null
-  private bitrate = BITRATE
+  private maxDimension = 0
   private readonly fingers = new Fingers()
   /** Touches and keys, one after another, in the order they came. */
   private queue: Promise<unknown> = Promise.resolve()
@@ -116,7 +118,9 @@ export class Phone {
   private homes = 0
   /** Characters in the queue */
   private typing = 0
-  /** When the last finger lifted, and the last key was sent */
+  /** Where a single-finger gesture began, while it still looks like a tap. */
+  private tapStart: { x: number; y: number } | null = null
+  /** When the last tap lifted, and the last key was sent */
   private touched = 0
   private keyed = 0
   /** How long this gesture waited in the queue: the rest of it keeps its pace. */
@@ -137,7 +141,6 @@ export class Phone {
       // Right after it boots, a phone has no screen yet.
       await retry(() => this.capture.start())
       await this.capture.subscribe(AVCC, (...frame) => this.frame(...frame))
-      setInterval(() => this.refresh(), KEY_EVERY_MS)
     } catch (error) {
       return this.send({ is: 'failed', stage: 'screen', detail: said(error) })
     }
@@ -154,10 +157,12 @@ export class Phone {
     }
   }
 
-  /** A key frame: the encoder has no call for one, but starts over for another bitrate. */
+  /** A key frame: toggling maxDimension requests one without rebuilding the VideoToolbox session. */
   refresh() {
-    this.bitrate = this.bitrate === BITRATE ? BITRATE + 1 : BITRATE
-    this.capture.updateStreamSettings(FPS, 0.7, 0, FPS, this.bitrate).catch(() => undefined)
+    this.maxDimension = this.maxDimension === 0 ? MAX_DIM_TOGGLE : 0
+    this.capture
+      .updateStreamSettings(FPS, 0.7, this.maxDimension, FPS, BITRATE)
+      .catch(() => undefined)
   }
 
   async screenshot(id: number) {
@@ -215,10 +220,31 @@ export class Phone {
     if (phase === 'begin') {
       await this.keysLanded()
       this.late = Date.now() - came
+      this.tapStart = points.length === 1 ? (points[0] ?? null) : null
     }
     const early = came + this.late - Date.now()
     if (early > 0) await wait(early)
-    if (phase === 'end') this.touched = Date.now()
+    const [first, second] = points
+    if (phase === 'move' && this.tapStart) {
+      if (
+        !first ||
+        second ||
+        Math.hypot(first.x - this.tapStart.x, first.y - this.tapStart.y) > TAP_SLOP_PX
+      ) {
+        this.tapStart = null
+      }
+    }
+    if (phase === 'end') {
+      if (
+        this.tapStart &&
+        first &&
+        !second &&
+        Math.hypot(first.x - this.tapStart.x, first.y - this.tapStart.y) <= TAP_SLOP_PX
+      ) {
+        this.touched = Date.now()
+      }
+      this.tapStart = null
+    }
     const { width, height } = screen
     const [a, b] = points.map(({ x, y }) => ({ x: x / width, y: y / height }))
     if (a && b) await this.answered(hid.multiTouch(phase, a.x, a.y, b.x, b.y, width, height))

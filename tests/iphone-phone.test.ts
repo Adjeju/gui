@@ -15,6 +15,8 @@ const packet = (kind: number, held: number[]) => new Uint8Array([0, 0, 0, 0, kin
 function phone({ untouchable = 0, keyMs = 1, answerMs = 5000 } = {}) {
   const did: { what: string; at: number }[] = []
   const said: FromHelper[] = []
+  const captureArgs: unknown[][] = []
+  const streamUpdates: unknown[][] = []
   const note = (what: string) => did.push({ what, at: Date.now() })
   const fails = new Set<string>()
   const hangs = new Set<string>()
@@ -22,11 +24,16 @@ function phone({ untouchable = 0, keyMs = 1, answerMs = 5000 } = {}) {
   let draw!: (data: Uint8Array, width: number, height: number) => Promise<void>
   const native = {
     SimCapture: class {
+      constructor(...args: unknown[]) {
+        captureArgs.push(args)
+      }
       async start() {}
       async subscribe(_codec: number, frame: typeof draw) {
         draw = frame
       }
-      async updateStreamSettings() {}
+      async updateStreamSettings(...args: unknown[]) {
+        streamUpdates.push(args)
+      }
       async screenshot() {
         return new Uint8Array([9])
       }
@@ -56,6 +63,8 @@ function phone({ untouchable = 0, keyMs = 1, answerMs = 5000 } = {}) {
   return {
     on,
     said,
+    captureArgs,
+    streamUpdates,
     fails,
     hangs,
     /** What reached the simulator, forgotten */
@@ -141,10 +150,69 @@ describe('order', () => {
     ])
     const at = (what: string) => times.find((each) => each.what === what)?.at ?? 0
     // The keyboard has time to come up, once; and the tap that waited is still a tap.
-    expect(at('down a') - at('end 10,0')).toBeGreaterThanOrEqual(990)
+    expect(at('down a') - at('end 10,0')).toBeGreaterThanOrEqual(390)
     // The keys have time to land before the finger does.
     expect(at('begin 90,0') - at('up shift')).toBeGreaterThanOrEqual(290)
     expect(at('end 90,0') - at('begin 90,0')).toBeGreaterThanOrEqual(50)
+  })
+
+  test('stream uses 120 fps / 20 Mbps and refresh toggles maxDimension on demand only', async () => {
+    const one = phone()
+    await one.up()
+    expect(one.captureArgs).toEqual([['udid', 120, 0.7, 0, 120, 20_000_000, 0]])
+    expect(one.streamUpdates).toEqual([])
+    one.on.refresh()
+    one.on.refresh()
+    expect(one.streamUpdates).toEqual([
+      [120, 0.7, 4096, 120, 20_000_000],
+      [120, 0.7, 0, 120, 20_000_000],
+    ])
+  })
+
+  test('scrolls, drags and pinches do not stall typing, while taps with small jitter still wait', async () => {
+    const one = phone()
+    await one.up()
+
+    // Scroll/drag: typing starts immediately with no keyboard-up delay.
+    one.touch('down', 50, 100)
+    one.touch('move', 50, 40)
+    one.touch('up', 50, 40)
+    one.type('a')
+    expect(await one.settled()).toBe(true)
+    const drag = one.times()
+    const dragAt = (what: string) => drag.find((each) => each.what === what)?.at ?? 0
+    expect(dragAt('down a') - dragAt('end 50,40')).toBeLessThan(150)
+
+    // Drag that moves away and returns to start is still a drag, not a tap.
+    one.touch('down', 50, 100)
+    one.touch('move', 50, 40)
+    one.touch('move', 50, 100)
+    one.touch('up', 50, 100)
+    one.type('b')
+    expect(await one.settled()).toBe(true)
+    const roundTrip = one.times()
+    const roundTripAt = (what: string) => roundTrip.find((each) => each.what === what)?.at ?? 0
+    expect(roundTripAt('down b') - roundTripAt('end 50,100')).toBeLessThan(150)
+
+    // Multi-touch gesture is not a tap.
+    one.touch('down', 20, 20, 0)
+    one.touch('down', 80, 20, 1)
+    one.touch('up', 20, 20, 0)
+    one.type('c')
+    expect(await one.settled()).toBe(true)
+    const pinch = one.times()
+    const pinchAt = (what: string) => pinch.find((each) => each.what === what)?.at ?? 0
+    expect(pinchAt('down c') - pinchAt('end 20,20 80,20')).toBeLessThan(150)
+
+    // A tap with small finger jitter still waits for the keyboard.
+    one.touch('down', 50, 100)
+    one.touch('move', 54, 103)
+    one.touch('up', 54, 103)
+    one.type('d')
+    expect(await one.settled()).toBe(true)
+    const tap = one.times()
+    const tapAt = (what: string) => tap.find((each) => each.what === what)?.at ?? 0
+    expect(tapAt('down d') - tapAt('end 54,103')).toBeGreaterThanOrEqual(390)
   })
 
   test('later taps don’t hold up what was typed before them', async () => {
