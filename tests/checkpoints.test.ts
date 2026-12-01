@@ -450,8 +450,33 @@ describe.skipIf(!gitRuns)('undo never writes outside the project', () => {
     const ran = await turn(points, root, { 'gen/new.ts': 'agent\n' })
     rmSync(join(root, 'gen'), { recursive: true })
     linkDirSync(outside, join(root, 'gen'))
-    await expect(points.restore(ran.before, ran.paths)).rejects.toThrow(/outside project root/)
+    await expect(points.restore(ran.before, ran.paths)).rejects.toThrow(/through link/)
     expect(get(outside, 'new.ts')).toBe('theirs\n')
+  })
+
+  test('a file the turn added is not removed through an in-project link that replaced its folder', async () => {
+    const root = project('link-remove-in-project', { 'b/x.ts': 'keep\n' })
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, { 'a/x.ts': 'agent\n' })
+    rmSync(join(root, 'a'), { recursive: true })
+    linkDirSync(join(root, 'b'), join(root, 'a'))
+    await expect(points.restore(ran.before, ran.paths)).rejects.toThrow(/through link/)
+    expect(get(root, 'b/x.ts')).toBe('keep\n')
+  })
+
+  test('a pre-existing directory link is left intact by snapshots and undo', async () => {
+    const root = project('preexisting-link', { 'src/app.ts': 'old\n' })
+    const outside = project('preexisting-link-outside', { 'x.md': 'before\n' })
+    linkDirSync(outside, join(root, 'content'))
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, {
+      'src/app.ts': 'agent\n',
+      'content/x.md': 'after\n',
+    })
+    await undo(points, [ran])
+    expect(get(root, 'src/app.ts')).toBe('old\n')
+    expect(lstatSync(join(root, 'content')).isSymbolicLink()).toBe(true)
+    expect(get(outside, 'x.md')).toBe('after\n')
   })
 
   test('a file the turn changed is not restored through one: the folder comes back', async () => {

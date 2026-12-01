@@ -154,18 +154,19 @@ export class Checkpoints {
   snapshot(message: string): Promise<string> {
     return this.enqueue(async () => {
       const repo = await this.ready()
-      const { secrets, large, noCommit } = await this.leftOut(repo)
+      const { secrets, large, noCommit, linkedDirs } = await this.leftOut(repo)
       const links = await this.links(repo)
-      const excluded = [...secrets, ...large, ...noCommit, ...links].map(
+      const excluded = [...secrets, ...large, ...noCommit, ...linkedDirs, ...links].map(
         (path) => `:(exclude,literal)${path}`,
       )
       await this.git(repo, ['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], {
         literal: false,
         input: ['.', ...excluded].join('\0'),
       })
-      await this.updateLinks(repo, links)
-      // Kept by an older Gui, or before the project stopped ignoring them: drop them from here on.
-      for (const batch of chunk(secrets)) {
+      await this.updateLinks(repo, links, linkedDirs)
+      // Kept by an older Gui, before the project stopped ignoring them, or behind a Windows
+      // directory junction: drop them from the shadow index without touching the working tree.
+      for (const batch of chunk([...secrets, ...linkedDirs])) {
         await this.git(repo, [
           'rm',
           '--cached',
@@ -389,21 +390,32 @@ export class Checkpoints {
 
   /**
    * What snapshots leave out of what git would add: files that may hold secrets (named
-   * anywhere in the project, tracked or not), new or changed files over the size limit, and
-   * folders holding a repository of their own that has no commit yet.
+   * anywhere in the project, tracked or not), new or changed files over the size limit,
+   * folders holding a repository of their own that has no commit yet, and (on Windows)
+   * directory junctions/symlinks that Git for Windows would otherwise walk into.
    */
   private async leftOut(
     repo: Repo,
-  ): Promise<{ secrets: string[]; large: string[]; noCommit: string[] }> {
+  ): Promise<{ secrets: string[]; large: string[]; noCommit: string[]; linkedDirs: string[] }> {
     const listed = (args: string[]) =>
       this.git(repo, ['ls-files', '-z', '--exclude-standard', ...args]).then(splitNul)
     const [all, changed] = await Promise.all([
       listed(['--cached', '--others']),
       listed(['--others', '--modified']),
     ])
-    const secrets = [...new Set(all.filter(mayHoldSecrets))]
+    // On POSIX, git records directory symlinks as 120000 link entries and never walks into
+    // them. On Windows, Git for Windows can traverse NTFS junctions as regular directories,
+    // which would both record external files and cause `restore` to remove a pre-existing
+    // junction. Detect linked directories via `lstat` on Windows and exclude them.
+    const linkedDirs = IS_WINDOWS ? await findLinkedDirs(repo.root, all) : []
+    const linkedSet = new Set(linkedDirs)
+    const secrets = [
+      ...new Set(all.filter((path) => mayHoldSecrets(path) && !isUnderAny(path, linkedSet))),
+    ]
     const large: string[] = []
-    const candidates = [...new Set(changed)].filter((path) => !mayHoldSecrets(path))
+    const candidates = [...new Set(changed)].filter(
+      (path) => !mayHoldSecrets(path) && !isUnderAny(path, linkedSet),
+    )
     for (let i = 0; i < candidates.length; i += 64) {
       const batch = candidates.slice(i, i + 64)
       const sizes = await Promise.all(
@@ -432,7 +444,7 @@ export class Checkpoints {
       )
       if (!addable) noCommit.push(dir)
     }
-    return { secrets, large, noCommit }
+    return { secrets, large, noCommit, linkedDirs }
   }
 
   /**
@@ -454,9 +466,11 @@ export class Checkpoints {
    * commit yet keeps the link it had. A folder with no repository any more (deleted, or
    * replaced by files) has nothing in it for git to run, so `add` takes it as usual.
    */
-  private async updateLinks(repo: Repo, links: string[]) {
+  private async updateLinks(repo: Repo, links: string[], linkedDirs: string[] = []) {
+    const linkedSet = new Set(linkedDirs)
     const gone: string[] = []
     for (const link of links) {
+      if (isUnderAny(link, linkedSet)) continue
       const gitDir = join(repo.root, link, '.git')
       const held = await lstat(gitDir).then(
         () => true,
@@ -681,18 +695,110 @@ function isInside(root: string, path: string): boolean {
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
 }
 
+function samePath(a: string, b: string): boolean {
+  const left = resolve(a)
+  const right = resolve(b)
+  return IS_WINDOWS ? left.toLowerCase() === right.toLowerCase() : left === right
+}
+
+function isUnderAny(path: string, dirs: ReadonlySet<string>): boolean {
+  if (dirs.size === 0) return false
+  let current = path.endsWith('/') ? path.slice(0, -1) : path
+  while (current && current !== '.') {
+    if (dirs.has(current)) return true
+    current = posix.dirname(current)
+  }
+  return false
+}
+
+function ancestorDirs(paths: string[]): string[] {
+  const dirs = new Set<string>()
+  for (const path of paths) {
+    let dir = path.endsWith('/') ? path.slice(0, -1) : posix.dirname(path)
+    while (dir && dir !== '.') {
+      if (dirs.has(dir)) break
+      dirs.add(dir)
+      dir = posix.dirname(dir)
+    }
+  }
+  return [...dirs]
+}
+
+/**
+ * Finds the outermost directory links (symlinks or Windows NTFS junctions) among the
+ * directories containing `paths`. Checked shallowest-first so descendants of a discovered
+ * link are skipped without extra `lstat` calls.
+ */
+async function findLinkedDirs(root: string, paths: string[]): Promise<string[]> {
+  const byDepth = new Map<number, string[]>()
+  for (const dir of ancestorDirs(paths)) {
+    const depth = dir.split('/').length
+    const bucket = byDepth.get(depth)
+    if (bucket) bucket.push(dir)
+    else byDepth.set(depth, [dir])
+  }
+  const linked: string[] = []
+  const linkedSet = new Set<string>()
+  for (const depth of [...byDepth.keys()].sort((a, b) => a - b)) {
+    const candidates = (byDepth.get(depth) ?? []).filter((dir) => !isUnderAny(dir, linkedSet))
+    for (let i = 0; i < candidates.length; i += 64) {
+      const batch = candidates.slice(i, i + 64)
+      const isLink = await Promise.all(
+        batch.map((dir) =>
+          lstatOrNull(join(root, dir)).then((info) => info?.isSymbolicLink() ?? false),
+        ),
+      )
+      batch.forEach((dir, j) => {
+        if (isLink[j]) {
+          linked.push(dir)
+          linkedSet.add(dir)
+        }
+      })
+    }
+  }
+  return linked
+}
+
+async function assertExpectedRealPath(
+  realRoot: string,
+  target: string,
+  parts: string[],
+  file: string,
+): Promise<void> {
+  const actual = await realpathOrNull(target)
+  if (actual === null) return
+  const expected = resolve(realRoot, ...parts)
+  if (!samePath(actual, expected)) {
+    throw new Error(`Path resolves outside expected directory: ${file}`)
+  }
+}
+
+/**
+ * Removes any symlink or Windows directory junction along `file` before `git checkout`, and
+ * verifies the deepest existing ancestor resolves to its expected path under `root` (catching
+ * Windows `\??\Volume{…}` mount points where `lstat().isSymbolicLink()` is false). Note: there
+ * is an unavoidable TOCTOU gap between clearing links here and the subsequent `git checkout`.
+ */
 async function clearLinksAlongPath(root: string, file: string): Promise<void> {
+  const realRoot = await realpath(root)
+  const parts = file.split('/')
   let current = root
-  for (const part of file.split('/')) {
-    current = join(current, part)
+  let deepestExisting = root
+  let deepestParts: string[] = []
+  for (let i = 0; i < parts.length; i++) {
+    current = join(current, parts[i])
     if (!isInside(root, current)) throw new Error(`Path escapes project root: ${file}`)
     const info = await lstatOrNull(current)
-    if (!info) return
+    if (!info) break
     if (info.isSymbolicLink()) {
+      await assertExpectedRealPath(realRoot, deepestExisting, deepestParts, file)
       await removeLink(current)
       return
     }
+    deepestExisting = current
+    deepestParts = parts.slice(0, i + 1)
   }
+  await assertExpectedRealPath(realRoot, deepestExisting, deepestParts, file)
 }
 
 /**
@@ -710,7 +816,12 @@ async function removeLink(path: string): Promise<void> {
         await rmdir(path)
         return
       } catch (rmdirError) {
-        if (hasCode(rmdirError, ['ENOENT'])) return
+        if (hasCode(rmdirError, ['ENOENT'])) {
+          // On Windows, `rmdir` fails with ENOENT on non-directory entries (such as a locked
+          // file symlink); only treat it as gone if `lstat` confirms nothing remains.
+          if ((await lstatOrNull(path)) === null) return
+          throw error
+        }
         throw rmdirError
       }
     }
@@ -719,17 +830,33 @@ async function removeLink(path: string): Promise<void> {
 }
 
 async function removeFile(root: string, file: string, keep: ReadonlySet<string>): Promise<void> {
+  const parts = file.split('/')
+  const ancestors = parts.slice(0, -1)
+  let current = root
+  for (const part of ancestors) {
+    current = join(current, part)
+    if (!isInside(root, current)) throw new Error(`Path escapes project root: ${file}`)
+    const info = await lstatOrNull(current)
+    if (!info) return // an ancestor dir is gone, so the file is too
+    if (info.isSymbolicLink()) {
+      throw new Error(`Refusing to remove file through link: ${file}`)
+    }
+    if (!info.isDirectory()) return // ancestor is a file, so child path does not exist
+  }
   const abs = join(root, file)
-  const parent = await realpathOrNull(dirname(abs))
-  if (parent === null) return // parent dir is gone, so the file is too
-  if (relative(root, parent) !== '' && !isInside(root, parent)) {
-    throw new Error(`Path resolves outside project root: ${file}`)
+  const parentDir = dirname(abs)
+  const realRoot = await realpath(root)
+  const realParent = await realpathOrNull(parentDir)
+  if (realParent === null) return // parent dir is gone, so the file is too
+  const expectedParent = resolve(realRoot, ...ancestors)
+  if (!samePath(realParent, expectedParent)) {
+    throw new Error(`Path resolves outside expected directory: ${file}`)
   }
   const info = await lstatOrNull(abs)
   if (!info) return
   if (info.isSymbolicLink()) await removeLink(abs)
   else await rm(abs, { force: true })
-  await pruneEmptyDirs(root, dirname(abs), keep)
+  await pruneEmptyDirs(root, parentDir, keep)
 }
 
 // Mirrors git: drop directories left empty by a deletion, stopping at the project root (and
