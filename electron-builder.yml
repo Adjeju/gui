@@ -154,8 +154,11 @@ linux:
   synopsis: Design real interfaces with your own AI agents
   # The .deb's Maintainer; otherwise package.json's author. Its homepage is package.json's.
   maintainer: Gui <hello@usegui.com>
-  # It's for Macs only, but installs on any arm64.
+  # Starts with package.json (already packaged) so electron-builder doesn't add "**/*" to an
+  # exclusions-only platform `files` list and leak repo files into app.asar.
   files:
+    - package.json
+    # It's for Macs only, but installs on any arm64.
     - "!**/node_modules/@expo/serve-sim/**"
   target:
     - target: AppImage
