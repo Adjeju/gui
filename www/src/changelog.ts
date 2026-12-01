@@ -11,6 +11,15 @@ export interface Release {
 
 export const releases: Release[] = [
   {
+    version: '0.1.0-alpha.35',
+    date: '2026-12-01',
+    changes: [
+      'Linux builds are back, bringing everything from alpha.33 and alpha.34 (including the Auto/Ask pill, steady agent preview status, and leaner Mac and Linux packages that no longer bundle extra repository files).',
+      'Undo never deletes or writes through a symlink inside a project, and cancelling or signing out while a browser sign-in finishes no longer leaves a session behind.',
+      'Laid the groundwork for Windows support (agents, terminals, dev servers, checkpoints, and an internal Windows installer build). Windows is still on the waitlist while signing and auto-updates are finished.',
+    ],
+  },
+  {
     version: '0.1.0-alpha.34',
     date: '2026-11-30',
     changes: [
