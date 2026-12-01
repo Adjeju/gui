@@ -448,6 +448,8 @@ export class ProjectTab implements ChatPanelOwner {
   readonly morph: PreviewMorph
   /** The viewport the agent's width checks show for a moment, in place of the user's */
   private readonly agentViewport: AgentViewport
+  /** Whether the temporary agent viewport was started by an external MCP agent */
+  private agentViewportOutside = false
   /** Whether an agent (Gui's chat or an outside MCP client) is actively using the preview */
   private readonly presence: PreviewPresence
   private readonly panel: ChatPanel
@@ -772,6 +774,7 @@ export class ProjectTab implements ChatPanelOwner {
       },
       onChange: (shown) => {
         if (this.disposed) return
+        if (shown === null) this.agentViewportOutside = false
         this.patchPreview({ agentViewport: shown !== null })
         this.syncPresenceHold()
       },
@@ -2716,6 +2719,7 @@ export class ProjectTab implements ChatPanelOwner {
       this.picker.endGuide()
     }
     if (!this.morphEligible()) return run()
+    this.agentViewportOutside = this.presence.outsideActive
     return this.agentViewport.check(viewportForWidth(width), () => {
       if (!current()) throw new Error('The project was closed')
       return run()
@@ -3321,7 +3325,7 @@ export class ProjectTab implements ChatPanelOwner {
     } else if (this.agentViewport.shown !== null) {
       this.presence.setHold({
         label: `Checking ${viewportSpec(this.agentViewport.shown).name}`,
-        outside: false,
+        outside: this.agentViewportOutside,
       })
     } else {
       this.presence.setHold(null)

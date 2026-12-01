@@ -321,6 +321,25 @@ describe('PreviewPresence', () => {
     expect(presence.outsideActive).toBe(false)
   })
 
+  test('external viewport check preserves outside attribution through the viewport hold', () => {
+    const { presence, advance } = setup()
+
+    const end = presence.begin({ label: 'Checking Mobile', silent: false, outside: true })
+    presence.setHold({ label: 'Checking Mobile', outside: presence.outsideActive })
+    expect(presence.current).toEqual({ label: 'Checking Mobile', outside: true })
+
+    end()
+    expect(presence.current).toEqual({ label: 'Checking Mobile', outside: true })
+    expect(presence.outsideActive).toBe(true)
+    advance(PRESENCE_HOLD_MS)
+    expect(presence.current).toEqual({ label: 'Checking Mobile', outside: true })
+    expect(presence.outsideActive).toBe(true)
+
+    presence.setHold(null)
+    expect(presence.current).toBeNull()
+    expect(presence.outsideActive).toBe(false)
+  })
+
   test('dispose cancels pending timers and clears state once', () => {
     const { presence, events, advance, pendingTimers } = setup()
 
