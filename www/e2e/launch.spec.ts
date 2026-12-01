@@ -109,10 +109,10 @@ test('launch mobile preview keeps text readable and actions fit a finger', async
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375)
 })
 
-test('launch reduced motion keeps the video, spinner, and working timer still', async ({
+test('launch reduced motion keeps the hero, spinner, and working timer still', async ({
   page,
 }) => {
-  await expect(page.locator('[data-hero-video]')).toHaveJSProperty('currentTime', 0)
+  await expect(page.locator('[data-hero-panel]').first()).toHaveCSS('transition-duration', '0s')
   await expect(page.locator('.spinner').first()).toHaveCSS('animation-name', 'none')
   const timer = page.locator('[data-timer]').first()
   await timer.scrollIntoViewIfNeeded()

@@ -3,13 +3,19 @@ import agents from '../assets/agents.png'
 import agentsDark from '../assets/agents-dark.png'
 import canvas from '../assets/canvas.png'
 import canvasDark from '../assets/canvas-dark.png'
-import heroStillDark from '../assets/hero-start-dark.png'
-import heroStillLight from '../assets/hero-start-light.png'
+import heroCloseDiffDark from '../assets/hero/hero-close-diff-dark.png'
+import heroCloseDiffLight from '../assets/hero/hero-close-diff-light.png'
+import heroCloseDockedDark from '../assets/hero/hero-close-docked-dark.png'
+import heroCloseDockedLight from '../assets/hero/hero-close-docked-light.png'
+import heroFloatingDoneDark from '../assets/hero/hero-floating-done-dark.png'
+import heroFloatingDoneLight from '../assets/hero/hero-floating-done-light.png'
+import heroIphoneDark from '../assets/hero/hero-iphone-dark.png'
+import heroIphoneLight from '../assets/hero/hero-iphone-light.png'
 import mobile from '../assets/mobile.png'
 import mobileDark from '../assets/mobile-dark.png'
 import ShapeLogo from '../assets/shape-logo.svg'
 import Demo from '../components/Demo.astro'
-import HeroVideo from '../components/HeroVideo.astro'
+import HeroGallery, { type HeroSlide } from '../components/HeroGallery.astro'
 import Shot from '../components/Shot.astro'
 import StepUI from '../components/StepUI.astro'
 import Base from '../layouts/Base.astro'
@@ -149,6 +155,41 @@ const structuredData = {
   ],
 }
 
+const heroSlides: readonly HeroSlide[] = [
+  {
+    id: 'overview',
+    label: 'Overview',
+    caption: 'Your real app fills the window and the chat floats over it.',
+    alt: 'Gui open on the Shape FS website with the floating chat showing a completed Claude Code edit on the agents chip, with before and after previews and an Undo button.',
+    light: heroFloatingDoneLight,
+    dark: heroFloatingDoneDark,
+  },
+  {
+    id: 'before-after',
+    label: 'Before & after',
+    caption: 'Compare the element before and after each edit, then keep it, follow up, or undo.',
+    alt: 'Close-up of Gui showing the updated agents chip next to the floating Claude Code chat with before and after previews and an Undo button.',
+    light: heroCloseDiffLight,
+    dark: heroCloseDiffDark,
+  },
+  {
+    id: 'docked',
+    label: 'Docked',
+    caption: 'Dock the chat on the side and attach the next element right in your message.',
+    alt: 'Close-up of Gui with the chat docked on the left showing a completed diff and a 1 Link marker in the composer next to the Start free trial button.',
+    light: heroCloseDockedLight,
+    dark: heroCloseDockedDark,
+  },
+  {
+    id: 'iphone',
+    label: 'iPhone',
+    caption: 'Open your app in a live iPhone simulator next to the chat.',
+    alt: 'Gui showing the Shape FS website inside a live iPhone 18 Pro simulator preview beside the docked Claude Code sidebar.',
+    light: heroIphoneLight,
+    dark: heroIphoneDark,
+  },
+]
+
 const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
 ---
 
@@ -272,17 +313,7 @@ const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
     </div>
   </dialog>
 
-  <figure class="wide">
-    <HeroVideo
-      light="/video/hero-light.mp4"
-      dark="/video/hero-dark.mp4"
-      stillLight={heroStillLight}
-      stillDark={heroStillDark}
-      sizes={wide}
-      alt="Gui shows a website and the chat. The user selected two words in the headline. Claude Code changed the yellow highlight to an underline. The chat shows the text before and after the change."
-    />
-    <figcaption>A real session with Claude Code. The video shows the agent’s work faster than real time.</figcaption>
-  </figure>
+  <HeroGallery slides={heroSlides} sizes={wide} />
 
   <section class="wide">
     <h2>How it works</h2>
