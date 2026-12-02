@@ -410,17 +410,20 @@ describe('device session', () => {
 
   test('an unexpected error never reaches the user or its reason', async () => {
     const logged = spyOn(console, 'error').mockImplementation(() => {})
-    const driver = fake()
-    driver.start = () => Promise.reject(new Error('/Users/me/secret failed'))
-    const { session } = show(opening(), driver)
-    await until(() => session.over)
-    expect(session.state).toEqual({
-      status: 'failed',
-      reason: 'other',
-      message: 'The phone couldn’t start.',
-    })
-    expect(logged).toHaveBeenCalledTimes(1)
-    logged.mockRestore()
+    try {
+      const driver = fake()
+      driver.start = () => Promise.reject(new Error('/Users/me/secret failed'))
+      const { session } = show(opening(), driver)
+      await until(() => session.over)
+      expect(session.state).toEqual({
+        status: 'failed',
+        reason: 'other',
+        message: 'The phone couldn’t start.',
+      })
+      expect(logged).toHaveBeenCalledTimes(1)
+    } finally {
+      logged.mockRestore()
+    }
   })
 
   test('identity is exposed only while live and started', async () => {

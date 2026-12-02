@@ -1,6 +1,20 @@
 import { describe, expect, spyOn, test } from 'bun:test'
 import { ProjectResources } from '../src/main/project-resources'
 
+const TEARDOWN_ERRORS = new Set([
+  '[gui] project resource teardown failed',
+  '[gui] project process teardown failed',
+  '[gui] final chat save failed',
+  '[gui] final canvas save failed',
+  '[gui] history retirement failed',
+])
+
+function teardownErrors(logged: { mock: { calls: unknown[][] } }) {
+  return logged.mock.calls.filter(
+    ([message]) => typeof message === 'string' && TEARDOWN_ERRORS.has(message),
+  )
+}
+
 function fixture() {
   const events: string[] = []
   const resources = new ProjectResources({
@@ -41,13 +55,15 @@ describe('project lifetime', () => {
 
   test('a failed canvas save is handled and does not strand remaining teardown', async () => {
     const { resources, events } = fixture()
-    resources.board = { dispose: () => Promise.reject(new Error('Canvas disk failed')) } as never
+    const error = new Error('Canvas disk failed')
+    resources.board = { dispose: () => Promise.reject(error) } as never
     resources.recordings = { dispose: () => events.push('recordings') } as never
     const logged = spyOn(console, 'error').mockImplementation(() => {})
+    logged.mockClear()
     try {
       await resources.dispose()
       expect(events).toEqual(['recordings'])
-      expect(logged).toHaveBeenCalledTimes(1)
+      expect(teardownErrors(logged)).toEqual([['[gui] final canvas save failed', error]])
     } finally {
       logged.mockRestore()
     }
@@ -151,18 +167,20 @@ describe('project lifetime', () => {
 
   test('a failing teardown still closes other resources', async () => {
     const { resources, events } = fixture()
+    const error = new Error('broken teardown')
     resources.claim('pending.json')
     resources.devServer = {
       dispose: () => {
-        throw new Error('broken teardown')
+        throw error
       },
     } as never
     resources.mcp = { close: () => events.push('mcp') } as never
     const logged = spyOn(console, 'error').mockImplementation(() => {})
+    logged.mockClear()
     try {
       await resources.dispose()
       expect(events).toEqual(['mcp', 'release:pending.json'])
-      expect(logged).toHaveBeenCalledTimes(1)
+      expect(teardownErrors(logged)).toEqual([['[gui] project resource teardown failed', error]])
     } finally {
       logged.mockRestore()
     }
@@ -185,15 +203,17 @@ describe('project lifetime', () => {
 
   test('failed final persistence still retires the claim and recordings', async () => {
     const { resources, events } = fixture()
+    const error = new Error('disk failed')
     resources.claim('chat.json')
     resources.attachHistory('/project', 'chat.json')
-    resources.chat = { dispose: () => Promise.reject(new Error('disk failed')) } as never
+    resources.chat = { dispose: () => Promise.reject(error) } as never
     resources.recordings = { dispose: () => events.push('recordings') } as never
     const logged = spyOn(console, 'error').mockImplementation(() => {})
+    logged.mockClear()
     try {
       await resources.dispose()
       expect(events).toEqual(['retire:/project:chat.json', 'recordings'])
-      expect(logged).toHaveBeenCalledTimes(1)
+      expect(teardownErrors(logged)).toEqual([['[gui] final chat save failed', error]])
     } finally {
       logged.mockRestore()
     }

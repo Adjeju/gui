@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { diskFile } from '../src/main/coalesced-file'
+import { diskFile, type FileLayer } from '../src/main/coalesced-file'
 import { listOf, ModelCache, parseModelCache } from '../src/main/model-cache'
 import { MAX_CACHED_MODEL_AGENTS, MAX_CACHED_MODELS, MAX_MODEL_TEXT } from '../src/shared/bounded'
 import type { ModelSettings } from '../src/shared/types'
@@ -33,46 +33,61 @@ const models = (count: number, provider = false): ModelSettings => ({
 const NOW = Date.UTC(2026, 10, 17)
 const HOUR = 60 * 60_000
 const DAY = 24 * HOUR
-const open = (file: string) =>
-  new ModelCache(
-    () => file,
-    diskFile(() => file),
-  )
-
-function withFile(run: (file: string) => void | Promise<void>) {
+function withFile(
+  run: (file: string, open: () => ModelCache, settle: () => Promise<void>) => void | Promise<void>,
+) {
   const dir = mkdtempSync(join(tmpdir(), 'gui-model-cache-'))
-  return Promise.resolve(run(join(dir, 'agent-models.json'))).finally(() =>
-    rmSync(dir, { recursive: true, force: true }),
-  )
+  const file = join(dir, 'agent-models.json')
+  const pending = new Set<Promise<unknown>>()
+  const track = <T>(promise: Promise<T>): Promise<T> => {
+    pending.add(promise)
+    void promise.finally(() => pending.delete(promise))
+    return promise
+  }
+  const trackedDiskFile = (): FileLayer => {
+    const disk = diskFile(() => file)
+    return {
+      writeTemp: (text) => track(disk.writeTemp(text)),
+      replace: (tmp, stillCurrent) => track(Promise.resolve(disk.replace(tmp, stillCurrent))),
+      discard: (tmp) => track(disk.discard(tmp)),
+      writeSync: (text) => disk.writeSync(text),
+    }
+  }
+  const open = () => new ModelCache(() => file, trackedDiskFile())
+  // Wait for queued CoalescedFile microtasks and any in-flight disk work before deleting `dir`.
+  const settle = async () => {
+    let idle = 0
+    while (idle < 3) {
+      if (pending.size > 0) {
+        idle = 0
+        await Promise.allSettled([...pending])
+      } else {
+        idle++
+        await Promise.resolve()
+      }
+    }
+  }
+  return Promise.resolve(run(file, open, settle))
+    .finally(settle)
+    .finally(() => rmSync(dir, { recursive: true, force: true }))
 }
 
 test('a list is kept between launches, without its effort levels', () =>
-  withFile(async (file) => {
-    const cache = new ModelCache(
-      () => file,
-      diskFile(() => file),
-    )
+  withFile((file, open) => {
+    const cache = open()
     expect(cache.get('opencode')).toBeNull()
     cache.set('opencode', models(3), NOW)
     cache.set('fx', models(2, true), NOW)
     cache.flushSync()
-    const next = new ModelCache(
-      () => file,
-      diskFile(() => file),
-    )
+    const next = open()
     expect(next.get('opencode')).toEqual({ model: models(3).model, provider: null })
     expect(next.get('fx')?.provider?.value).toBe('gateway')
     expect(JSON.parse(readFileSync(file, 'utf8')).agents.opencode.effort).toBeUndefined()
-    // The write that started before the flush finishes (and is dropped) before the folder goes.
-    await new Promise((resolve) => setTimeout(resolve, 100))
   }))
 
 test('it keeps at most MAX_CACHED_MODELS per list and the newest MAX_CACHED_MODEL_AGENTS agents', () =>
-  withFile((file) => {
-    const cache = new ModelCache(
-      () => file,
-      diskFile(() => file),
-    )
+  withFile((_file, open) => {
+    const cache = open()
     cache.set('opencode', models(MAX_CACHED_MODELS + 50), NOW)
     expect(cache.get('opencode')?.model.options).toHaveLength(MAX_CACHED_MODELS)
     for (let i = 0; i <= MAX_CACHED_MODEL_AGENTS; i++)
@@ -83,14 +98,9 @@ test('it keeps at most MAX_CACHED_MODELS per list and the newest MAX_CACHED_MODE
   }))
 
 test('a damaged or foreign file reads as empty; bad entries are dropped', () =>
-  withFile((file) => {
+  withFile((file, open) => {
     writeFileSync(file, '{not json')
-    expect(
-      new ModelCache(
-        () => file,
-        diskFile(() => file),
-      ).get('opencode'),
-    ).toBeNull()
+    expect(open().get('opencode')).toBeNull()
     expect(parseModelCache({ version: 2, agents: {} }).size).toBe(0)
     const parsed = parseModelCache({
       version: 1,
@@ -123,51 +133,48 @@ test('a damaged or foreign file reads as empty; bad entries are dropped', () =>
 // a day.
 
 test('a list a check found less than a day ago is fresh; an older one is due', () =>
-  withFile(async (file) => {
-    const cache = open(file)
+  withFile((_file, open) => {
+    const cache = open()
     expect(cache.fresh('opencode', NOW, DAY)).toBe(false)
     cache.set('opencode', models(2), NOW)
     expect(cache.fresh('opencode', NOW + 23 * HOUR, DAY)).toBe(true)
     expect(cache.fresh('opencode', NOW + DAY, DAY)).toBe(false)
     cache.flushSync()
     // Kept between launches.
-    expect(open(file).fresh('opencode', NOW + HOUR, DAY)).toBe(true)
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(open().fresh('opencode', NOW + HOUR, DAY)).toBe(true)
   }))
 
 test('a time in the future (the clock was changed) is due', () =>
-  withFile(async (file) => {
-    const cache = open(file)
+  withFile((_file, open) => {
+    const cache = open()
     cache.set('opencode', models(2), NOW + HOUR)
     expect(cache.fresh('opencode', NOW, DAY)).toBe(false)
-    await new Promise((resolve) => setTimeout(resolve, 100))
   }))
 
 test('a file from before times were kept still lists its models, and they are due', () =>
-  withFile((file) => {
+  withFile((file, open) => {
     writeFileSync(file, JSON.stringify({ version: 1, agents: { opencode: listOf(models(2)) } }))
-    const cache = open(file)
+    const cache = open()
     expect(cache.get('opencode')).toEqual(listOf(models(2)))
     expect(cache.fresh('opencode', NOW, DAY)).toBe(false)
   }))
 
 test('the same list found again moves its time, in the file too', () =>
-  withFile(async (file) => {
-    const cache = open(file)
+  withFile(async (file, open, settle) => {
+    const cache = open()
     cache.set('opencode', models(2), NOW)
     cache.flushSync()
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await settle()
     cache.set('opencode', models(2), NOW + 2 * DAY)
     expect(cache.fresh('opencode', NOW + 2 * DAY + HOUR, DAY)).toBe(true)
     cache.flushSync()
     expect(JSON.parse(readFileSync(file, 'utf8')).agents.opencode.checkedAt).toBe(NOW + 2 * DAY)
-    expect(open(file).fresh('opencode', NOW + 2 * DAY + HOUR, DAY)).toBe(true)
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(open().fresh('opencode', NOW + 2 * DAY + HOUR, DAY)).toBe(true)
   }))
 
 test('an agent that can list none keeps only its time; one with a list keeps it and moves its time', () =>
-  withFile(async (file) => {
-    const cache = open(file)
+  withFile((_file, open) => {
+    const cache = open()
     cache.checkedWithout('kiro', NOW)
     expect(cache.get('kiro')).toBeNull()
     expect(cache.fresh('kiro', NOW + HOUR, DAY)).toBe(true)
@@ -176,11 +183,10 @@ test('an agent that can list none keeps only its time; one with a list keeps it 
     expect(cache.get('opencode')).toEqual(listOf(models(2)))
     expect(cache.fresh('opencode', NOW + HOUR, DAY)).toBe(true)
     cache.flushSync()
-    const next = open(file)
+    const next = open()
     expect(next.get('kiro')).toBeNull()
     expect(next.fresh('kiro', NOW + HOUR, DAY)).toBe(true)
     // Deleted (a check found it has no models): no list and no time.
     next.delete('opencode')
     expect(next.fresh('opencode', NOW, DAY)).toBe(false)
-    await new Promise((resolve) => setTimeout(resolve, 100))
   }))

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { placePreview } from '../src/main/viewport'
 import { FramePainter } from '../src/renderer/src/app/device-frames'
 import {
@@ -249,18 +249,30 @@ describe('the phone’s frames', () => {
       this.on.output({ timestamp, displayWidth: 10, displayHeight: 20, close() {} })
     }
   }
-  const scope = globalThis as Record<string, unknown>
-  scope.VideoDecoder = Decoder
-  scope.EncodedVideoChunk = class {
+  class Chunk {
     constructor(init: object) {
       Object.assign(this, init)
     }
   }
-  const errors = spyOn(console, 'error').mockImplementation(() => {})
+  const scope = globalThis as Record<string, unknown>
+  let previousDecoder: unknown
+  let previousChunk: unknown
+  let errors: ReturnType<typeof spyOn>
+  beforeEach(() => {
+    previousDecoder = scope.VideoDecoder
+    previousChunk = scope.EncodedVideoChunk
+    scope.VideoDecoder = Decoder
+    scope.EncodedVideoChunk = Chunk
+    errors = spyOn(console, 'error').mockImplementation(() => {})
+  })
   afterEach(() => {
     Decoder.made = []
     Decoder.supported = true
-    errors.mockClear()
+    errors.mockRestore()
+    if (previousDecoder === undefined) delete scope.VideoDecoder
+    else scope.VideoDecoder = previousDecoder
+    if (previousChunk === undefined) delete scope.EncodedVideoChunk
+    else scope.EncodedVideoChunk = previousChunk
   })
 
   const data = new Uint8Array([1])

@@ -32,7 +32,9 @@ import { CAN_SYMLINK_FILES, linkDirSync } from './symlinks'
 
 // Checkpoints asks `developerTools` whether git can run, and that reads the login shell's
 // environment through Electron (shell-env.ts). Here the environment is this process's.
+const actualShellEnv = { ...(await import('../src/main/shell-env')) }
 mock.module('../src/main/shell-env', () => ({
+  ...actualShellEnv,
   getShellEnv: async () => ({ PATH: process.env.PATH }),
   addToPath: async () => {},
 }))
@@ -70,6 +72,7 @@ beforeAll(() => {
 })
 
 afterAll(() => {
+  mock.module('../src/main/shell-env', () => actualShellEnv)
   rmSync(base, { recursive: true, force: true })
 })
 
