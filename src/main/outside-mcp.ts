@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createServer, type Server } from 'node:http'
+import { hostname } from 'node:os'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
@@ -22,7 +24,8 @@ import { describeSelection } from './prompt'
 // Gui's tools for agents outside Gui (Claude Code, Codex, Cursor in the user's terminal or
 // editor), the way a design app serves its canvas: one fixed address on loopback, a token the
 // user copies from Settings, and each call acting on whatever is open in the focused Gui
-// window. Off until the user turns it on (outside-agents.ts keeps the setting and the token).
+// window — or a specific open tab when `tabId` is passed. Off until the user turns it on
+// (outside-agents.ts keeps the setting and the token).
 
 /** Where other agents reach Gui: fixed, so the setup the user copies keeps working. */
 export const OUTSIDE_MCP_PORT = 29_417
@@ -88,8 +91,19 @@ export const OUTSIDE_TOOL_NAMES = [
 
 const OUTSIDE: ReadonlySet<string> = new Set(OUTSIDE_TOOL_NAMES)
 
-/** What the calls act on: the project or canvas open in the focused Gui window, as it is now. */
+const TAB_ID_SCHEMA = z
+  .string()
+  .min(1)
+  .max(128)
+  .optional()
+  .describe(
+    'Optional open tab id (from gui_list openTabs or gui_status) to target without changing focus; omit for the focused tab',
+  )
+
+/** What the calls act on: an open project or canvas tab in Gui, as it is now. */
 export interface OutsideTarget {
+  /** Stable id of the ProjectTab holding this opening */
+  tabId: string
   kind: 'canvas' | 'project'
   name: string
   /** Its folder */
@@ -110,12 +124,30 @@ export interface OutsideTarget {
   settled?: () => void
 }
 
+/** Summary of an open project or canvas tab, for gui_list's `openTabs`. */
+export interface OpenOutsideTab {
+  tabId: string
+  kind: 'canvas' | 'project'
+  name: string
+  root: string
+  focused: boolean
+}
+
+/** Machine identity reported by gui_status and gui_list. */
+export interface OutsideHostInfo {
+  host?: string
+  tailscaleHost?: string | null
+}
+
 export const NOTHING_OPEN =
   "Nothing is open in Gui's front window. gui_list lists Gui's projects and canvases; gui_open opens one."
 export const NOTHING_PICKED =
   "The user hasn't picked anything in Gui. To point at something, they turn on design mode in Gui's toolbar and click elements or drag out an area."
 export const CLOSED_MID_CALL =
   'The project or canvas closed in Gui while this ran. gui_status says what is open now; gui_open opens another.'
+
+export const noOpenTab = (tabId: string) =>
+  `No open tab with tabId "${tabId.replace(/\s+/g, ' ').slice(0, 128)}"; call gui_list to see open tabs or gui_open to open one.`
 
 /** A recent project or canvas, for gui_list. */
 export interface OutsidePlace {
@@ -141,34 +173,72 @@ const AVAILABLE = {
 
 const quoted = (name: string) => `“${name.replace(/\s+/g, ' ').slice(0, 120)}”`
 
-function wrongKind(tool: string, target: OutsideTarget) {
+function wrongKind(tool: string, target: OutsideTarget, targeted = false) {
   const needs = target.kind === 'canvas' ? 'a project' : 'a canvas'
-  return `${tool} works in ${needs}; the focused Gui window has the ${target.kind} ${quoted(target.name)} open.`
+  const where = targeted ? `tab ${target.tabId} has` : 'the focused Gui window has'
+  return `${tool} works in ${needs}; ${where} the ${target.kind} ${quoted(target.name)} open.`
 }
 
-/** Stands in for an opening's tools when there is none: the guard never lets a call reach it. */
-const nothing = new Proxy(
-  {},
-  {
-    get() {
-      throw new Error(NOTHING_OPEN)
+interface CallContext {
+  target: OutsideTarget
+  targeted: boolean
+}
+
+/** Per-tool-call target binding so tabId routing isolates each call's backends safely. */
+const callTarget = new AsyncLocalStorage<CallContext>()
+
+/** Routes backend property reads/calls to the active tool call's resolved target. */
+function activeBackend<K extends 'tools' | 'recordings' | 'board'>(
+  key: K,
+): NonNullable<OutsideTarget['backends'][K]> {
+  return new Proxy(
+    {},
+    {
+      get(_target, prop) {
+        const backend = callTarget.getStore()?.target.backends[key]
+        if (!backend) throw new Error(NOTHING_OPEN)
+        const value = Reflect.get(backend as object, prop, backend)
+        return typeof value === 'function' ? value.bind(backend) : value
+      },
     },
-  },
-) as never
+  ) as NonNullable<OutsideTarget['backends'][K]>
+}
 
 type Callback = (...args: unknown[]) => unknown
 
+function withTabIdSchema(config: unknown) {
+  if (!config || typeof config !== 'object') return config
+  const record = config as { inputSchema?: Record<string, unknown> }
+  const inputSchema =
+    record.inputSchema && typeof record.inputSchema === 'object'
+      ? { ...record.inputSchema, tabId: TAB_ID_SCHEMA }
+      : { tabId: TAB_ID_SCHEMA }
+  return { ...record, inputSchema }
+}
+
 /**
- * Runs `callback` for the opening the call came in for, and only while it lasts: an error
- * when nothing is open or the tool is for the other kind, and CLOSED_MID_CALL when the opening
- * closes before it answers (its work stops on its own, at its next `live` check).
+ * Runs `callback` for the opening the call targets (explicit `tabId` or focused tab), and
+ * only while it lasts: an error when nothing is open, the `tabId` isn't open, or the tool is
+ * for the other kind, and CLOSED_MID_CALL when the opening closes before it answers.
  */
-function guard(name: string, target: OutsideTarget | null, callback: Callback): Callback {
+function guard(
+  name: string,
+  resolveTarget: (tabId?: string) => OutsideTarget | null,
+  callback: Callback,
+): Callback {
   if (ANYWHERE.has(name)) return callback
-  return async (...args) => {
-    if (!target) return failure(NOTHING_OPEN)
-    if (!target.live()) return failure(CLOSED_MID_CALL)
-    if (!AVAILABLE[target.kind].has(name)) return failure(wrongKind(name, target))
+  return async (rawArgs?: unknown, ...rest: unknown[]) => {
+    const hasArgs = typeof rawArgs === 'object' && rawArgs !== null
+    const record = hasArgs ? (rawArgs as Record<string, unknown>) : undefined
+    const tabId = typeof record?.tabId === 'string' ? record.tabId : undefined
+    const targeted = tabId !== undefined
+    const target = resolveTarget(tabId)
+    if (!target) return failure(targeted ? noOpenTab(tabId) : NOTHING_OPEN)
+    if (!target.live() || target.closed.aborted) return failure(CLOSED_MID_CALL)
+    if (!AVAILABLE[target.kind].has(name)) return failure(wrongKind(name, target, targeted))
+    const forwardArgs = record
+      ? Object.fromEntries(Object.entries(record).filter(([key]) => key !== 'tabId'))
+      : rawArgs
     let stop = () => {}
     const closed = new Promise<null>((resolve) => {
       const onAbort = () => resolve(null)
@@ -177,9 +247,11 @@ function guard(name: string, target: OutsideTarget | null, callback: Callback): 
     })
     try {
       const result = await Promise.race([
-        Promise.resolve()
-          .then(() => callback(...args))
-          .catch(failure),
+        callTarget.run({ target, targeted }, () =>
+          Promise.resolve()
+            .then(() => (hasArgs ? callback(forwardArgs, ...rest) : callback(rawArgs, ...rest)))
+            .catch(failure),
+        ),
         closed,
       ])
       return result !== null && target.live() ? result : failure(CLOSED_MID_CALL)
@@ -190,8 +262,14 @@ function guard(name: string, target: OutsideTarget | null, callback: Callback): 
   }
 }
 
-/** Registers only the allowlisted tools on `server`, each guarded for `target`. */
-function allowlisted(server: McpServer, target: OutsideTarget | null): ToolServer {
+/**
+ * Registers only the allowlisted tools on `server`, injecting optional `tabId` and guarding
+ * every tab-scoped tool against its resolved target.
+ */
+function allowlisted(
+  server: McpServer,
+  resolveTarget: (tabId?: string) => OutsideTarget | null,
+): ToolServer {
   const register = server.registerTool.bind(server) as unknown as (
     name: string,
     config: unknown,
@@ -200,17 +278,29 @@ function allowlisted(server: McpServer, target: OutsideTarget | null): ToolServe
   return {
     registerTool: ((name: string, config: unknown, callback: Callback) =>
       OUTSIDE.has(name)
-        ? register(name, config, guard(name, target, callback))
+        ? register(
+            name,
+            ANYWHERE.has(name) ? config : withTabIdSchema(config),
+            guard(name, resolveTarget, callback),
+          )
         : undefined) as unknown as McpServer['registerTool'],
   }
 }
 
 /** gui_status: where the calls go now. */
-export function describeTarget(target: OutsideTarget) {
+export function describeTarget(
+  target: OutsideTarget,
+  info: OutsideHostInfo & { targeted?: boolean } = {},
+) {
+  const host = info.host ?? hostname()
+  const where = info.targeted ? 'open in Gui' : 'open in the focused Gui window'
   const lines = [
-    `Calls act on the ${target.kind} ${quoted(target.name)}, open in the focused Gui window.`,
+    `Calls act on the ${target.kind} ${quoted(target.name)}, ${where}.`,
+    `Tab: ${target.tabId}`,
     `Folder: ${target.root}`,
+    `Host: ${host}`,
   ]
+  if (info.tailscaleHost) lines.push(`Tailscale: ${info.tailscaleHost}`)
   if (target.kind === 'canvas')
     lines.push(
       'Each frame is one HTML page in frames/ (shared images in assets/, referenced as ../assets/name). canvas_list_frames lists them.',
@@ -219,57 +309,113 @@ export function describeTarget(target: OutsideTarget) {
   return lines.join('\n')
 }
 
-export const OUTSIDE_INSTRUCTIONS = `Gui is a ${IS_MAC ? 'Mac' : 'desktop'} app for designing real interfaces. These tools act on what is open in the focused Gui window: a canvas or a project. Call gui_status first to see which, and again when the user switches. With nothing open, gui_list lists Gui's projects and canvases and gui_open opens one.
+export const OUTSIDE_INSTRUCTIONS = `Gui is a ${IS_MAC ? 'Mac' : 'desktop'} app for designing real interfaces. These tools act on what is open in the focused Gui window: a canvas or a project. Call gui_status first to see which, and again when the user switches. With nothing open, gui_list lists Gui's projects, canvases, and open tabs, and gui_open opens one. Pass optional \`tabId\` (from gui_list or gui_status) to target a specific open tab without changing focus.
 A canvas is a board of frames; each frame is one HTML page (frames/<id>.html in the canvas folder). Place, size and remove frames with the canvas_ tools, and write their pages yourself.
 In a project, the preview shows the user's app from its dev server.
 When the user says "this" or "here", gui_selection gives what they picked in Gui's design mode.
 The user watches the preview as you act. Screenshot (canvas_screenshot, preview_screenshot) to check your work.`
 
-/** Gui's tools for other agents, for one request: acting on `target`, or on nothing. */
-export function buildOutsideServer(
-  { McpServer }: Sdk,
-  target: OutsideTarget | null,
-  opener: OutsideOpener,
-): McpServer {
+export interface OutsideBuildContext {
+  target: () => OutsideTarget | null
+  targetById?: (tabId: string) => OutsideTarget | null
+  openTargets?: () => readonly OpenOutsideTab[]
+  host?: () => string
+  tailscaleHost?: () => string | null
+  opener: OutsideOpener
+}
+
+/** Gui's tools for other agents, for one request, resolving the target per tool call. */
+export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildContext): McpServer {
   const server = new McpServer(
     { name: MCP_SERVER_NAME, version: '0.2.0' },
     { instructions: OUTSIDE_INSTRUCTIONS },
   )
-  const tools = allowlisted(server, target)
+  const hostInfo = (): OutsideHostInfo => ({
+    host: context.host?.() ?? hostname(),
+    tailscaleHost: context.tailscaleHost?.() ?? null,
+  })
+  const resolveTarget = (tabId?: string): OutsideTarget | null => {
+    if (tabId !== undefined) {
+      if (context.targetById) return context.targetById(tabId)
+      const focused = context.target()
+      return focused?.tabId === tabId ? focused : null
+    }
+    return context.target()
+  }
+  const tools = allowlisted(server, resolveTarget)
   tools.registerTool(
     STATUS_TOOL,
     {
       title: 'See what Gui has open',
       description:
-        'Which project or canvas the other Gui tools act on (the one in the focused Gui window): its name, whether it is a canvas or a project, its folder, and what the preview shows (a project: whether its dev server is up). Call it first.',
+        'Which project or canvas the other Gui tools act on (the one in the focused Gui window, or a specific `tabId`): its tab id, name, whether it is a canvas or a project, its folder, the machine host, and what the preview shows (a project: whether its dev server is up). Call it first.',
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
-    // The guard answers NOTHING_OPEN when there's no target.
-    async () => text(target ? describeTarget(target) : NOTHING_OPEN),
+    // The guard answers NOTHING_OPEN or noOpenTab when there's no target.
+    async () => {
+      const current = callTarget.getStore()
+      return text(
+        current
+          ? describeTarget(current.target, { ...hostInfo(), targeted: current.targeted })
+          : NOTHING_OPEN,
+      )
+    },
   )
   tools.registerTool(
     LIST_TOOL,
     {
       title: "List Gui's projects and canvases",
       description:
-        "Gui's recent canvases (id, name, folder) and projects (name, folder), and which one the other tools act on now (`current`, null with nothing open). Open one with gui_open.",
+        "Gui's recent canvases (id, name, folder) and projects (name, folder), which one the other tools act on now (`current`, null with nothing open), every currently open tab (`openTabs`, with `tabId` and `focused`), and the machine host. Open one with gui_open.",
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
     async () => {
       try {
-        const current = target?.live() ? target.root : null
-        const places = (await opener.list()).map((place) => ({
+        const focused = context.target()
+        const liveFocused = focused?.live() ? focused : null
+        const currentRoot = liveFocused ? liveFocused.root : null
+        const places = (await context.opener.list()).map((place) => ({
           ...place,
-          current: place.folder === current,
+          current: place.folder === currentRoot,
         }))
+        const openTabs = (
+          context.openTargets
+            ? context.openTargets()
+            : liveFocused
+              ? [
+                  {
+                    tabId: liveFocused.tabId,
+                    kind: liveFocused.kind,
+                    name: liveFocused.name,
+                    root: liveFocused.root,
+                    focused: true,
+                  },
+                ]
+              : []
+        ).map(({ tabId, kind, name, root, focused: isFocused }) => ({
+          tabId,
+          kind,
+          name,
+          folder: root,
+          focused: isFocused,
+        }))
+        const info = hostInfo()
         return untrusted(
           'gui_list',
           JSON.stringify({
-            current: target?.live()
-              ? { kind: target.kind, name: target.name, folder: target.root }
+            host: info.host,
+            ...(info.tailscaleHost ? { tailscaleHost: info.tailscaleHost } : {}),
+            current: liveFocused
+              ? {
+                  kind: liveFocused.kind,
+                  name: liveFocused.name,
+                  folder: liveFocused.root,
+                  tabId: liveFocused.tabId,
+                }
               : null,
+            openTabs,
             canvases: places.filter((place) => place.kind === 'canvas'),
             projects: places.filter((place) => place.kind === 'project'),
           }),
@@ -300,10 +446,10 @@ export function buildOutsideServer(
       if ((canvas === undefined) === (folder === undefined))
         return failure(new Error('Pass `canvas` or `folder`, one of them.'))
       try {
-        const opened = await opener.open(
+        const opened = await context.opener.open(
           canvas !== undefined ? { canvas } : { folder: folder ?? '' },
         )
-        return text(describeTarget(opened))
+        return text(describeTarget(opened, hostInfo()))
       } catch (error) {
         return failure(error)
       }
@@ -319,7 +465,7 @@ export function buildOutsideServer(
       annotations: { readOnlyHint: true },
     },
     async () => {
-      const selection = target?.selection() ?? []
+      const selection = callTarget.getStore()?.target.selection() ?? []
       if (!selection.length) return text(NOTHING_PICKED)
       // No message names the picks here (named: false), and the agent sees images.
       // describeSelection gives only text and images; ACP's blocks aren't MCP's type.
@@ -338,13 +484,15 @@ export function buildOutsideServer(
   // Project descriptions (a canvas's tools say where they differ); never preview_open_website.
   registerPreviewTools(
     tools,
-    target?.backends.tools ?? nothing,
-    target?.backends.recordings ?? nothing,
+    activeBackend('tools'),
+    activeBackend('recordings'),
     true,
     false,
-    (options) => target?.backends.onActivity?.({ ...options, outside: true }) ?? (() => {}),
+    (options) =>
+      callTarget.getStore()?.target.backends.onActivity?.({ ...options, outside: true }) ??
+      (() => {}),
   )
-  registerBoardTools(tools, target?.backends.board ?? nothing)
+  registerBoardTools(tools, activeBackend('board'))
   return server
 }
 
@@ -356,6 +504,16 @@ export interface OutsideServerOptions {
   signedIn: () => boolean
   /** The opening in the focused Gui window, looked up as each call comes in */
   target: () => OutsideTarget | null
+  /** Look up any open tab by its `tabId` without changing focus */
+  targetById?: (tabId: string) => OutsideTarget | null
+  /** Every currently open project or canvas tab across Gui's windows, for `gui_list` */
+  openTargets?: () => readonly OpenOutsideTab[]
+  /** Extra allowed `Host` header values (e.g. Tailscale DNS names), evaluated per request */
+  extraHosts?: () => readonly string[]
+  /** Detected Tailscale DNS name when Tailscale access is enabled, for `gui_status` / `gui_list` */
+  tailscaleHost?: () => string | null
+  /** Machine hostname override (defaults to `os.hostname()`) */
+  host?: () => string
   opener: OutsideOpener
 }
 
@@ -375,7 +533,7 @@ export async function startOutsideMcpServer(
   options: OutsideServerOptions,
 ): Promise<RunningOutsideServer> {
   const { port } = options
-  const allowedHosts = [`127.0.0.1:${port}`, `localhost:${port}`]
+  const baseAllowedHosts = [`127.0.0.1:${port}`, `localhost:${port}`]
   /** Calls not yet answered */
   let answering = 0
   const http: Server = createServer((req, res) => {
@@ -398,9 +556,22 @@ export async function startOutsideMcpServer(
         )
       return
     }
-    // Looked up as the call comes in, never kept: the next call finds what's focused then.
-    const target = options.target()
-    answerMcp(req, res, (sdk) => buildOutsideServer(sdk, target, options.opener), allowedHosts)
+    const extra = options.extraHosts?.() ?? []
+    const allowedHosts = extra.length ? [...baseAllowedHosts, ...extra] : baseAllowedHosts
+    answerMcp(
+      req,
+      res,
+      (sdk) =>
+        buildOutsideServer(sdk, {
+          target: options.target,
+          targetById: options.targetById,
+          openTargets: options.openTargets,
+          host: options.host,
+          tailscaleHost: options.tailscaleHost,
+          opener: options.opener,
+        }),
+      allowedHosts,
+    )
   })
 
   await new Promise<void>((resolve, reject) => {

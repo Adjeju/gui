@@ -103,6 +103,7 @@ export const Invoke = {
   clearRecent: 'settings:clear-recent',
   clearStorage: 'settings:clear-storage',
   setOutsideAgents: 'settings:outside-agents',
+  setOutsideAgentsTailscale: 'settings:outside-agents-tailscale',
   newOutsideToken: 'settings:outside-token',
   copyOutsideSetup: 'settings:outside-setup',
   boardChatCover: 'board:chat-cover',
@@ -913,10 +914,12 @@ export interface GuiApi {
   setNotifyWhenWaiting(on: boolean): void
   /** Agents outside Gui may use its tools; resolves once it listens (or failed to: see Settings) */
   setOutsideAgents(on: boolean): Promise<void>
+  /** Opt-in: allow this machine's detected Tailscale DNS name on the outside MCP server */
+  setOutsideAgentsTailscale(on: boolean): Promise<void>
   /** A new token for other agents; the old one stops working */
   newOutsideToken(): Promise<void>
-  /** Puts an agent's setup, token included, on the clipboard */
-  copyOutsideSetup(client: OutsideClient): Promise<void>
+  /** Puts an agent's setup, token included, on the clipboard (`remote`: Tailscale HTTPS URL) */
+  copyOutsideSetup(client: OutsideClient, remote?: boolean): Promise<void>
   /** An error in one of Gui's own windows, for a crash report (main decides whether to send it) */
   reportError(error: { message: string; stack?: string }): void
   /** Adds or replaces a custom agent; rejects with a message when the entry is invalid */

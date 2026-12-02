@@ -6,6 +6,8 @@ import {
   CLOSED_MID_CALL,
   NOTHING_OPEN,
   NOTHING_PICKED,
+  noOpenTab,
+  type OpenOutsideTab,
   OUTSIDE_MCP_PORT,
   OUTSIDE_TOOL_NAMES,
   type OutsideOpener,
@@ -15,7 +17,12 @@ import {
   startOutsideMcpServer,
 } from '../src/main/outside-mcp'
 import type { PreviewActivityOptions } from '../src/main/preview-presence'
-import { OUTSIDE_CLIENTS, outsideSetup } from '../src/shared/outside-setup'
+import {
+  OUTSIDE_CLIENTS,
+  outsideMcpUrl,
+  outsideSetup,
+  tailscaleServeCommand,
+} from '../src/shared/outside-setup'
 import type { Picked } from '../src/shared/types'
 
 // Agents outside Gui (Claude Code, Codex, Cursor) reach Gui's tools at one fixed loopback
@@ -36,6 +43,10 @@ async function freePort() {
 interface Harness {
   port: number
   target: OutsideTarget | null
+  tabs: OutsideTarget[]
+  extraHosts: string[]
+  tailscaleHost: string | null
+  host: string
   signedIn: boolean
   token: string | null
   opener: OutsideOpener
@@ -56,10 +67,19 @@ async function start(initial: Partial<Harness> = {}) {
   const harness: Harness = {
     port: await freePort(),
     target: null,
+    tabs: [],
+    extraHosts: [],
+    tailscaleHost: null,
+    host: 'test-mac.local',
     signedIn: true,
     token: TOKEN,
     opener: NO_OPENER,
     ...initial,
+  }
+  const allTabs = () => {
+    const list = [...harness.tabs]
+    if (harness.target && !list.includes(harness.target)) list.unshift(harness.target)
+    return list
   }
   servers.push(
     await startOutsideMcpServer({
@@ -67,6 +87,20 @@ async function start(initial: Partial<Harness> = {}) {
       token: () => harness.token,
       signedIn: () => harness.signedIn,
       target: () => harness.target,
+      targetById: (tabId) => allTabs().find((each) => each.tabId === tabId) ?? null,
+      openTargets: (): OpenOutsideTab[] =>
+        allTabs()
+          .filter((each) => each.live())
+          .map((each) => ({
+            tabId: each.tabId,
+            kind: each.kind,
+            name: each.name,
+            root: each.root,
+            focused: each === harness.target,
+          })),
+      extraHosts: () => harness.extraHosts,
+      tailscaleHost: () => harness.tailscaleHost,
+      host: () => harness.host,
       opener: {
         list: () => harness.opener.list(),
         open: (request) => harness.opener.open(request),
@@ -111,10 +145,12 @@ function opening(
   name: string,
   kind: 'canvas' | 'project',
   list: () => Promise<string> = async () => `frames of ${name}`,
+  tabId = `tab-${name.toLowerCase().replace(/\s+/g, '-')}`,
 ) {
   const closing = new AbortController()
   let live = true
   const target: OutsideTarget = {
+    tabId,
     kind,
     name,
     root: `/tmp/${name}`,
@@ -524,4 +560,277 @@ test('outside preview calls report activity with outside: true and end when done
     options: { label: 'Clicking', silent: false, outside: true },
     ended: true,
   })
+})
+
+function rawPostWithHost(port: number, hostHeader: string, token = TOKEN) {
+  return new Promise<number>((resolve, reject) => {
+    const req = httpRequest(
+      {
+        host: '127.0.0.1',
+        port,
+        path: '/mcp',
+        method: 'POST',
+        headers: {
+          host: hostHeader,
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+      },
+      (res) => {
+        res.resume()
+        resolve(res.statusCode ?? 0)
+      },
+    )
+    req.on('error', reject)
+    req.end(JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/list', params: {} }))
+  })
+}
+
+test('Tailscale Host allowlist accepts the detected *.ts.net host while enabled and rejects it once disabled', async () => {
+  const tsHost = 'bridger-mbp.tail1234.ts.net'
+  const harness = await start()
+
+  // Disabled by default: Tailscale host and evil host are both rejected with 403.
+  expect(await rawPostWithHost(harness.port, tsHost)).toBe(403)
+  expect(await rawPostWithHost(harness.port, `${tsHost}:${harness.port}`)).toBe(403)
+  expect(await rawPostWithHost(harness.port, 'evil.com')).toBe(403)
+
+  // Enabled: both bare hostname and host:port are accepted; evil.com is still 403.
+  harness.extraHosts = [tsHost, `${tsHost}:${harness.port}`]
+  expect(await rawPostWithHost(harness.port, tsHost)).toBe(200)
+  expect(await rawPostWithHost(harness.port, `${tsHost}:${harness.port}`)).toBe(200)
+  expect(await rawPostWithHost(harness.port, 'evil.com')).toBe(403)
+  expect(await rawPostWithHost(harness.port, `evil.com:${harness.port}`)).toBe(403)
+
+  // Disabled again: immediately stops allowing the Tailscale host.
+  harness.extraHosts = []
+  expect(await rawPostWithHost(harness.port, tsHost)).toBe(403)
+  expect(await rawPostWithHost(harness.port, `${tsHost}:${harness.port}`)).toBe(403)
+  // Loopback still works.
+  expect(await rawPostWithHost(harness.port, `127.0.0.1:${harness.port}`)).toBe(200)
+})
+
+test('outsideSetup and Tailscale helpers format remote HTTPS URLs and serve commands', () => {
+  const host = 'studio.tail99.ts.net'
+  expect(outsideMcpUrl(29_417)).toBe('http://127.0.0.1:29417/mcp')
+  expect(outsideMcpUrl(29_417, host)).toBe('https://studio.tail99.ts.net:29417/mcp')
+  expect(tailscaleServeCommand(29_417)).toBe(
+    'tailscale serve --bg --https=29417 http://127.0.0.1:29417',
+  )
+  expect(outsideSetup('claude', 29_417, 'TOKEN', host)).toBe(
+    'claude mcp add --transport http gui https://studio.tail99.ts.net:29417/mcp --header "Authorization: Bearer TOKEN"',
+  )
+  expect(outsideSetup('codex', 29_417, 'TOKEN', host)).toBe(
+    '[mcp_servers.gui]\nurl = "https://studio.tail99.ts.net:29417/mcp"\nhttp_headers = { Authorization = "Bearer TOKEN" }',
+  )
+  expect(JSON.parse(outsideSetup('cursor', 29_417, 'TOKEN', host))).toEqual({
+    mcpServers: {
+      gui: {
+        url: 'https://studio.tail99.ts.net:29417/mcp',
+        headers: { Authorization: 'Bearer TOKEN' },
+      },
+    },
+  })
+})
+
+test('gui_list reports openTabs with tabId and focused, and both gui_list and gui_status include host info', async () => {
+  const tabA = opening('Shop', 'project', undefined, 'tab-1')
+  const tabB = opening('Landing', 'canvas', undefined, 'tab-2')
+  const harness = await start({
+    target: tabA.target,
+    tabs: [tabA.target, tabB.target],
+    host: 'mac-studio.local',
+    tailscaleHost: null,
+  })
+
+  const statusLocal = await callTool(harness, STATUS_TOOL)
+  expect(statusLocal.isError).toBe(false)
+  expect(statusLocal.text).toContain('Tab: tab-1')
+  expect(statusLocal.text).toContain('Host: mac-studio.local')
+  expect(statusLocal.text).not.toContain('Tailscale:')
+
+  const listLocal = await callTool(harness, 'gui_list')
+  const jsonLocal = JSON.parse(
+    listLocal.text.slice(listLocal.text.indexOf('{'), listLocal.text.lastIndexOf('}') + 1),
+  )
+  expect(jsonLocal.host).toBe('mac-studio.local')
+  expect(jsonLocal.tailscaleHost).toBeUndefined()
+  expect(jsonLocal.current).toEqual({
+    kind: 'project',
+    name: 'Shop',
+    folder: '/tmp/Shop',
+    tabId: 'tab-1',
+  })
+  expect(jsonLocal.openTabs).toEqual([
+    { tabId: 'tab-1', kind: 'project', name: 'Shop', folder: '/tmp/Shop', focused: true },
+    { tabId: 'tab-2', kind: 'canvas', name: 'Landing', folder: '/tmp/Landing', focused: false },
+  ])
+
+  // With Tailscale enabled & detected, both gui_status and gui_list expose tailscaleHost.
+  harness.tailscaleHost = 'mac-studio.tail1234.ts.net'
+  const statusTs = await callTool(harness, STATUS_TOOL)
+  expect(statusTs.text).toContain('Tailscale: mac-studio.tail1234.ts.net')
+
+  const listTs = await callTool(harness, 'gui_list')
+  const jsonTs = JSON.parse(
+    listTs.text.slice(listTs.text.indexOf('{'), listTs.text.lastIndexOf('}') + 1),
+  )
+  expect(jsonTs.tailscaleHost).toBe('mac-studio.tail1234.ts.net')
+})
+
+test('tabId routes gui_status, gui_selection, preview_*, and canvas_* to background tabs without changing focus', async () => {
+  const tabA = opening('App A', 'project', undefined, 'tab-a')
+  const tabB = opening('Board B', 'canvas', async () => 'frames of Board B', 'tab-b')
+  const tabC = opening('App C', 'project', undefined, 'tab-c')
+
+  const activityA: PreviewActivityOptions[] = []
+  const activityC: PreviewActivityOptions[] = []
+  let waitArgsC: unknown = null
+
+  tabA.target.backends = {
+    ...tabA.target.backends,
+    tools: {
+      phone: () => null,
+      shown: () => ({
+        kind: 'app',
+        url: () => 'http://localhost:3001/',
+        takeNotice: () => null,
+        interactions: { snapshot: async () => ({ title: 'Snapshot A', elements: [] }) },
+      }),
+    } as never,
+    onActivity: (options) => {
+      activityA.push(options)
+      return () => {}
+    },
+  }
+  tabC.target.backends = {
+    ...tabC.target.backends,
+    tools: {
+      phone: () => null,
+      shown: () => ({
+        kind: 'app',
+        url: () => 'http://localhost:3003/',
+        takeNotice: () => null,
+        interactions: { snapshot: async () => ({ title: 'Snapshot C', elements: [] }) },
+        wait: async (options: unknown) => {
+          waitArgsC = options
+          return 'Waited.'
+        },
+      }),
+    } as never,
+    onActivity: (options) => {
+      activityC.push(options)
+      return () => {}
+    },
+  }
+
+  const pickB: Picked = {
+    kind: 'element',
+    id: 'pick-b',
+    url: 'http://localhost:4000/',
+    viewport: { width: 1280, height: 800 },
+    tag: 'h1',
+    selector: 'h1.hero',
+    text: 'Hero B',
+    attributes: {},
+    outerHTML: '<h1 class="hero">Hero B</h1>',
+    rect: { x: 0, y: 0, width: 300, height: 48 },
+    styles: { color: 'blue' },
+    componentStack: ['Hero'],
+    source: null,
+    screenshot: null,
+  }
+  tabB.target.selection = () => [pickB]
+
+  const harness = await start({
+    target: tabA.target,
+    tabs: [tabA.target, tabB.target, tabC.target],
+  })
+
+  // Verify tools/list exposes tabId on tab-scoped tools and omits it on gui_list / gui_open.
+  const listed = await post(harness, 'tools/list')
+  const tools = (await listed.json()).result.tools as {
+    name: string
+    inputSchema?: { properties?: Record<string, unknown> }
+  }[]
+  const byName = new Map(tools.map((tool) => [tool.name, tool]))
+  expect(byName.get('gui_status')?.inputSchema?.properties?.tabId).toBeDefined()
+  expect(byName.get('gui_selection')?.inputSchema?.properties?.tabId).toBeDefined()
+  expect(byName.get('preview_snapshot')?.inputSchema?.properties?.tabId).toBeDefined()
+  expect(byName.get('canvas_list_frames')?.inputSchema?.properties?.tabId).toBeDefined()
+  expect(byName.get('gui_list')?.inputSchema?.properties?.tabId).toBeUndefined()
+  expect(byName.get('gui_open')?.inputSchema?.properties?.tabId).toBeUndefined()
+
+  // Omitting tabId hits focused tab A.
+  expect((await callTool(harness, STATUS_TOOL)).text).toContain('Tab: tab-a')
+  expect((await callTool(harness, 'preview_snapshot')).text).toContain('Snapshot A')
+  expect(activityA).toHaveLength(1)
+  expect(activityC).toHaveLength(0)
+
+  // Targeting background canvas tab B hits B without changing focus.
+  const statusB = await callTool(harness, STATUS_TOOL, { tabId: 'tab-b' })
+  expect(statusB.isError).toBe(false)
+  expect(statusB.text).toContain('Tab: tab-b')
+  expect(statusB.text).toContain('canvas “Board B”')
+  expect(harness.target).toBe(tabA.target)
+
+  const selectionB = await callTool(harness, 'gui_selection', { tabId: 'tab-b' })
+  expect(selectionB.isError).toBe(false)
+  expect(selectionB.text).toContain('Hero B')
+  expect(await callTool(harness, 'gui_selection')).toEqual({
+    isError: false,
+    text: NOTHING_PICKED,
+  })
+
+  const framesB = await callTool(harness, 'canvas_list_frames', { tabId: 'tab-b' })
+  expect(framesB).toEqual({ isError: false, text: 'frames of Board B' })
+
+  // Targeting background project tab C hits C's preview backend and strips tabId from forwarded args.
+  const snapC = await callTool(harness, 'preview_snapshot', { tabId: 'tab-c' })
+  expect(snapC.isError).toBe(false)
+  expect(snapC.text).toContain('Snapshot C')
+  expect(activityA).toHaveLength(1)
+  expect(activityC).toHaveLength(1)
+
+  const waitC = await callTool(harness, 'preview_wait', { tabId: 'tab-c', ms: 250 })
+  expect(waitC.isError).toBe(false)
+  expect(waitArgsC).toEqual({ ms: 250 })
+
+  // Wrong-kind tool on a targeted tab reports that tab's kind and id.
+  const wrongOnC = await callTool(harness, 'canvas_list_frames', { tabId: 'tab-c' })
+  expect(wrongOnC.isError).toBe(true)
+  expect(wrongOnC.text).toContain('works in a canvas')
+  expect(wrongOnC.text).toContain('tab tab-c')
+
+  // Unknown tabId fails cleanly and NEVER falls back to focused tab A.
+  const missing = await callTool(harness, 'preview_snapshot', { tabId: 'tab-does-not-exist' })
+  expect(missing).toEqual({ isError: true, text: noOpenTab('tab-does-not-exist') })
+  expect(activityA).toHaveLength(1)
+
+  // Closing background tab B makes tabId: 'tab-b' fail cleanly without touching tab A.
+  tabB.close()
+  harness.tabs = [tabA.target, tabC.target]
+  expect(await callTool(harness, 'canvas_list_frames', { tabId: 'tab-b' })).toEqual({
+    isError: true,
+    text: noOpenTab('tab-b'),
+  })
+  // Focused tab A still works.
+  expect((await callTool(harness, STATUS_TOOL)).text).toContain('Tab: tab-a')
+})
+
+test('closing a background tab mid-call aborts only that call while focused tab stays healthy', async () => {
+  const tabA = opening('Focused', 'canvas', async () => 'frames of Focused', 'tab-a')
+  const tabB = opening('Slow B', 'canvas', () => new Promise<string>(() => {}), 'tab-b')
+  const harness = await start({ target: tabA.target, tabs: [tabA.target, tabB.target] })
+
+  const pendingB = callTool(harness, 'canvas_list_frames', { tabId: 'tab-b' })
+  await sleep(50)
+  // Focused tab A answers normally while B is in flight.
+  expect(await callTool(harness, 'canvas_list_frames')).toEqual({
+    isError: false,
+    text: 'frames of Focused',
+  })
+  tabB.close()
+  expect(await pendingB).toEqual({ isError: true, text: CLOSED_MID_CALL })
 })

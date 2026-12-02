@@ -1593,4 +1593,8 @@ export interface OutsideAgentsState {
   port: number
   /** Why it isn't listening while on (the port is taken); null when it is, or off */
   error: string | null
+  /** Opt-in: allow requests routed over Tailscale Serve for this machine's `*.ts.net` host */
+  tailscale: boolean
+  /** Detected `*.ts.net` hostname while Tailscale is enabled and running; null otherwise */
+  tailscaleHost: string | null
 }

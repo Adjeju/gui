@@ -62,6 +62,7 @@ export interface AllIpcRequests {
   [Invoke.clearRecent]: Contract<'clearRecent'>
   [Invoke.clearStorage]: Contract<'clearStorage'>
   [Invoke.setOutsideAgents]: Contract<'setOutsideAgents'>
+  [Invoke.setOutsideAgentsTailscale]: Contract<'setOutsideAgentsTailscale'>
   [Invoke.newOutsideToken]: Contract<'newOutsideToken'>
   [Invoke.copyOutsideSetup]: Contract<'copyOutsideSetup'>
   [Invoke.boardChatCover]: Contract<'boardChatCover'>

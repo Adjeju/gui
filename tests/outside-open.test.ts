@@ -35,6 +35,7 @@ class FakeTab {
   outsideTarget(): OutsideTarget | null {
     if (!this.root) return null
     return {
+      tabId: this.name,
       kind: this.root.startsWith(CANVASES) || this.root === IN_REPO ? 'canvas' : 'project',
       name: basename(this.root),
       root: this.root,

@@ -65,7 +65,13 @@ test('other agents use the canvas in the front window once Settings lets them', 
   await expect(toggle).toHaveAttribute('aria-checked', 'false')
   await toggle.click()
   const on = await settingsWhere(settings, 'listening', (state) => state.outsideAgents.on)
-  expect(on.outsideAgents).toEqual({ on: true, port, error: null })
+  expect(on.outsideAgents).toEqual({
+    on: true,
+    port,
+    error: null,
+    tailscale: false,
+    tailscaleHost: null,
+  })
   // The setting shows at once; the server listens a moment later.
   await waitFor(
     () =>

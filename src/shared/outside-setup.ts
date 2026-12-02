@@ -6,12 +6,27 @@ export const OUTSIDE_CLIENTS: readonly OutsideClient[] = ['claude', 'codex', 'cu
 /** The name other agents know Gui's tools by, as Gui's own agents do (mcp-server.ts). */
 const NAME = 'gui'
 
+/** The MCP endpoint URL: loopback by default, or HTTPS over Tailscale Serve. */
+export function outsideMcpUrl(port: number, tailscaleHost?: string | null) {
+  return tailscaleHost ? `https://${tailscaleHost}:${port}/mcp` : `http://127.0.0.1:${port}/mcp`
+}
+
+/** One-line Tailscale Serve command exposing Gui's loopback MCP server over HTTPS on the tailnet. */
+export function tailscaleServeCommand(port: number) {
+  return `tailscale serve --bg --https=${port} http://127.0.0.1:${port}`
+}
+
 /**
  * What the user pastes to connect `client` to Gui (main/outside-mcp.ts). Settings shows it
  * with the token masked; main copies it with the real one.
  */
-export function outsideSetup(client: OutsideClient, port: number, token: string) {
-  const url = `http://127.0.0.1:${port}/mcp`
+export function outsideSetup(
+  client: OutsideClient,
+  port: number,
+  token: string,
+  tailscaleHost?: string | null,
+) {
+  const url = outsideMcpUrl(port, tailscaleHost)
   switch (client) {
     case 'claude':
       return `claude mcp add --transport http ${NAME} ${url} --header "Authorization: Bearer ${token}"`

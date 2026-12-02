@@ -70,6 +70,8 @@ export interface Prefs {
   previewTargets: Record<string, PreviewTarget>
   /** Agents outside Gui may use its tools (outside-agents.ts); off until the user turns it on */
   outsideAgents: boolean
+  /** Opt-in: allow this machine's Tailscale hostname in outside MCP Host header checks */
+  outsideAgentsTailscale: boolean
   /** Where the last new canvas went, where New Canvas's sheet starts; null for Gui's own data */
   canvasFolder: string | null
   /** Canvases (their folders) committed to their git repo after each turn, without asking */
@@ -108,6 +110,7 @@ const DEFAULTS: Prefs = {
   guides: {},
   previewTargets: {},
   outsideAgents: false,
+  outsideAgentsTailscale: false,
   canvasFolder: null,
   commitAfterTurn: [],
   notifyWhenWaiting: true,
@@ -253,6 +256,7 @@ export function getPrefs(): Prefs {
       guides: guides(parsed.guides),
       previewTargets: previewTargets(parsed.previewTargets),
       outsideAgents: parsed.outsideAgents === true,
+      outsideAgentsTailscale: parsed.outsideAgentsTailscale === true,
       canvasFolder:
         typeof parsed.canvasFolder === 'string' && isAbsolute(parsed.canvasFolder)
           ? parsed.canvasFolder

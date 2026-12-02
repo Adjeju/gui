@@ -264,8 +264,9 @@ const api: GuiApi = {
   clearRecent: () => legacyInvoke(Invoke.clearRecent),
   clearStorage: (kind) => legacyInvoke(Invoke.clearStorage, kind),
   setOutsideAgents: (on) => legacyInvoke(Invoke.setOutsideAgents, on),
+  setOutsideAgentsTailscale: (on) => legacyInvoke(Invoke.setOutsideAgentsTailscale, on),
   newOutsideToken: () => legacyInvoke(Invoke.newOutsideToken),
-  copyOutsideSetup: (client) => legacyInvoke(Invoke.copyOutsideSetup, client),
+  copyOutsideSetup: (client, remote) => legacyInvoke(Invoke.copyOutsideSetup, client, remote),
 }
 
 contextBridge.exposeInMainWorld('gui', api)

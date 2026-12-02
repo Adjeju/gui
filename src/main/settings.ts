@@ -16,7 +16,7 @@ import { customAgentEntries, deleteCustomAgent, saveCustomAgent } from './agents
 import { clearUsage } from './analytics'
 import { archiveStoredChat, historyFile } from './history'
 import { windowChrome } from './os'
-import { outsideAgentsState } from './outside-agents'
+import { outsideAgentsState, refreshOutsideTailscale } from './outside-agents'
 import { getPrefs, prefsEvents, setPrefs } from './prefs'
 import {
   clearRecent as clearRecentFile,
@@ -90,6 +90,7 @@ export function openSettings(section?: SettingsSection) {
   )
   void agentHealth.rescan()
   void remeasure()
+  refreshOutsideTailscale()
 }
 
 /** The state the Settings page renders; also delivers a section it was opened at. */

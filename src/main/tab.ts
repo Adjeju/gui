@@ -1199,6 +1199,7 @@ export class ProjectTab implements ChatPanelOwner {
     const generation = resources.generation
     const live = () => !this.disposed && resources.stillCurrent(generation)
     return {
+      tabId: this.id,
       kind: board ? 'canvas' : 'project',
       name: board?.name ?? project.name,
       root: project.root,
