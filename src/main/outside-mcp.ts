@@ -557,6 +557,12 @@ export async function startOutsideMcpServer(
       return
     }
     const extra = options.extraHosts?.() ?? []
+    // Tailscale Serve injects `Tailscale-User-Login` on tailnet-proxied requests. Reject those
+    // when Tailscale access is off, even if a proxy rewrote `Host` to loopback.
+    if (extra.length === 0 && req.headers['tailscale-user-login']) {
+      res.writeHead(403).end()
+      return
+    }
     const allowedHosts = extra.length ? [...baseAllowedHosts, ...extra] : baseAllowedHosts
     answerMcp(
       req,

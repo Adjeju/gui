@@ -22,6 +22,7 @@ import {
   outsideMcpUrl,
   outsideSetup,
   tailscaleServeCommand,
+  tailscaleServeOffCommand,
 } from '../src/shared/outside-setup'
 import type { Picked } from '../src/shared/types'
 
@@ -562,7 +563,12 @@ test('outside preview calls report activity with outside: true and end when done
   })
 })
 
-function rawPostWithHost(port: number, hostHeader: string, token = TOKEN) {
+function rawPostWithHost(
+  port: number,
+  hostHeader: string,
+  token = TOKEN,
+  extraHeaders: Record<string, string> = {},
+) {
   return new Promise<number>((resolve, reject) => {
     const req = httpRequest(
       {
@@ -575,6 +581,7 @@ function rawPostWithHost(port: number, hostHeader: string, token = TOKEN) {
           authorization: `Bearer ${token}`,
           'content-type': 'application/json',
           accept: 'application/json, text/event-stream',
+          ...extraHeaders,
         },
       },
       (res) => {
@@ -591,23 +598,38 @@ test('Tailscale Host allowlist accepts the detected *.ts.net host while enabled 
   const tsHost = 'bridger-mbp.tail1234.ts.net'
   const harness = await start()
 
-  // Disabled by default: Tailscale host and evil host are both rejected with 403.
+  // Disabled by default: Tailscale host, evil host, and Tailscale Serve headers are all 403.
   expect(await rawPostWithHost(harness.port, tsHost)).toBe(403)
   expect(await rawPostWithHost(harness.port, `${tsHost}:${harness.port}`)).toBe(403)
   expect(await rawPostWithHost(harness.port, 'evil.com')).toBe(403)
+  expect(
+    await rawPostWithHost(harness.port, `127.0.0.1:${harness.port}`, TOKEN, {
+      'tailscale-user-login': 'bridger@example.com',
+    }),
+  ).toBe(403)
 
-  // Enabled: both bare hostname and host:port are accepted; evil.com is still 403.
+  // Enabled: both bare hostname and host:port (and Tailscale Serve headers) are accepted; evil.com is still 403.
   harness.extraHosts = [tsHost, `${tsHost}:${harness.port}`]
   expect(await rawPostWithHost(harness.port, tsHost)).toBe(200)
   expect(await rawPostWithHost(harness.port, `${tsHost}:${harness.port}`)).toBe(200)
+  expect(
+    await rawPostWithHost(harness.port, `${tsHost}:${harness.port}`, TOKEN, {
+      'tailscale-user-login': 'bridger@example.com',
+    }),
+  ).toBe(200)
   expect(await rawPostWithHost(harness.port, 'evil.com')).toBe(403)
   expect(await rawPostWithHost(harness.port, `evil.com:${harness.port}`)).toBe(403)
 
-  // Disabled again: immediately stops allowing the Tailscale host.
+  // Disabled again: immediately stops allowing the Tailscale host and Tailscale-proxied requests.
   harness.extraHosts = []
   expect(await rawPostWithHost(harness.port, tsHost)).toBe(403)
   expect(await rawPostWithHost(harness.port, `${tsHost}:${harness.port}`)).toBe(403)
-  // Loopback still works.
+  expect(
+    await rawPostWithHost(harness.port, `127.0.0.1:${harness.port}`, TOKEN, {
+      'tailscale-user-login': 'bridger@example.com',
+    }),
+  ).toBe(403)
+  // Direct loopback still works.
   expect(await rawPostWithHost(harness.port, `127.0.0.1:${harness.port}`)).toBe(200)
 })
 
@@ -618,6 +640,7 @@ test('outsideSetup and Tailscale helpers format remote HTTPS URLs and serve comm
   expect(tailscaleServeCommand(29_417)).toBe(
     'tailscale serve --bg --https=29417 http://127.0.0.1:29417',
   )
+  expect(tailscaleServeOffCommand(29_417)).toBe('tailscale serve --https=29417 off')
   expect(outsideSetup('claude', 29_417, 'TOKEN', host)).toBe(
     'claude mcp add --transport http gui https://studio.tail99.ts.net:29417/mcp --header "Authorization: Bearer TOKEN"',
   )
@@ -833,4 +856,33 @@ test('closing a background tab mid-call aborts only that call while focused tab 
   })
   tabB.close()
   expect(await pendingB).toEqual({ isError: true, text: CLOSED_MID_CALL })
+})
+
+test('concurrent calls against different tabIds stay isolated across async boundaries', async () => {
+  const tabA = opening(
+    'Board A',
+    'canvas',
+    async () => {
+      await sleep(40)
+      return 'frames of Board A'
+    },
+    'tab-a',
+  )
+  const tabB = opening(
+    'Board B',
+    'canvas',
+    async () => {
+      await sleep(10)
+      return 'frames of Board B'
+    },
+    'tab-b',
+  )
+  const harness = await start({ target: tabA.target, tabs: [tabA.target, tabB.target] })
+
+  const [resA, resB] = await Promise.all([
+    callTool(harness, 'canvas_list_frames', { tabId: 'tab-a' }),
+    callTool(harness, 'canvas_list_frames', { tabId: 'tab-b' }),
+  ])
+  expect(resA).toEqual({ isError: false, text: 'frames of Board A' })
+  expect(resB).toEqual({ isError: false, text: 'frames of Board B' })
 })

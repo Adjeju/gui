@@ -1,5 +1,10 @@
 import { useEffect, useState } from 'react'
-import { outsideMcpUrl, outsideSetup, tailscaleServeCommand } from '../../../shared/outside-setup'
+import {
+  outsideMcpUrl,
+  outsideSetup,
+  tailscaleServeCommand,
+  tailscaleServeOffCommand,
+} from '../../../shared/outside-setup'
 import type { OutsideClient, SettingsState } from '../../../shared/types'
 import { gui } from '../lib/api'
 import { InlineError } from '../lib/field'
@@ -35,6 +40,8 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
   const renew = useAction()
   // Nothing on the page shows the token, so say it changed.
   const [renewed, setRenewed] = useState(false)
+  // Remember if Tailscale was just switched off so we remind the user how to remove the route.
+  const [tailscaleTurnedOff, setTailscaleTurnedOff] = useState(false)
   return (
     <SettingsGroup
       heading="Other agents"
@@ -62,7 +69,12 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
             <Switch
               checked={on}
               disabled={toggle.pending}
-              onCheckedChange={(value) => void toggle.run(() => gui.setOutsideAgents(value))}
+              onCheckedChange={(value) =>
+                void toggle.run(async () => {
+                  if (!value && tailscale) setTailscaleTurnedOff(true)
+                  await gui.setOutsideAgents(value)
+                })
+              }
               id="outside-agents"
               label="Let other agents use Gui"
             />
@@ -77,7 +89,10 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
                 checked={tailscale}
                 disabled={tailscaleToggle.pending}
                 onCheckedChange={(value) =>
-                  void tailscaleToggle.run(() => gui.setOutsideAgentsTailscale(value))
+                  void tailscaleToggle.run(async () => {
+                    setTailscaleTurnedOff(!value)
+                    await gui.setOutsideAgentsTailscale(value)
+                  })
                 }
                 id="outside-agents-tailscale"
                 label="Allow over Tailscale"
@@ -96,18 +111,55 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
         </p>
       )}
       {on && tailscale && <TailscaleDetails port={port} tailscaleHost={tailscaleHost} />}
+      {tailscaleTurnedOff && (!on || !tailscale) && <TailscaleTeardownNote port={port} />}
       {on && <Setup port={port} tailscale={tailscale} tailscaleHost={tailscaleHost} />}
     </SettingsGroup>
   )
 }
 
+function TailscaleTeardownNote({ port }: { port: number }) {
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 1500)
+    return () => clearTimeout(timer)
+  }, [copied])
+  const stopCommand = tailscaleServeOffCommand(port)
+  return (
+    <Card tone="inset" className="flex flex-col gap-1.5">
+      <p className="text-pretty text-small text-muted">
+        Gui no longer accepts Tailscale requests, but a <Code>tailscale serve --bg</Code> route
+        keeps running until you remove it:
+      </p>
+      <div className="flex items-start gap-2">
+        <pre className="min-w-0 flex-1 select-text overflow-x-auto whitespace-pre-wrap wrap-anywhere rounded-md bg-fill px-2 py-1.5 font-mono text-small text-fg">
+          {stopCommand}
+        </pre>
+        <Button
+          onClick={() => {
+            void navigator.clipboard.writeText(stopCommand).then(() => setCopied(true))
+          }}
+        >
+          {copied ? 'Copied' : 'Copy'}
+        </Button>
+      </div>
+    </Card>
+  )
+}
+
 function TailscaleDetails({ port, tailscaleHost }: { port: number; tailscaleHost: string | null }) {
   const [copiedCommand, setCopiedCommand] = useState(false)
+  const [copiedStop, setCopiedStop] = useState(false)
   useEffect(() => {
     if (!copiedCommand) return
     const timer = setTimeout(() => setCopiedCommand(false), 1500)
     return () => clearTimeout(timer)
   }, [copiedCommand])
+  useEffect(() => {
+    if (!copiedStop) return
+    const timer = setTimeout(() => setCopiedStop(false), 1500)
+    return () => clearTimeout(timer)
+  }, [copiedStop])
 
   if (!tailscaleHost) {
     return (
@@ -120,6 +172,7 @@ function TailscaleDetails({ port, tailscaleHost }: { port: number; tailscaleHost
 
   const address = outsideMcpUrl(port, tailscaleHost)
   const serveCommand = tailscaleServeCommand(port)
+  const stopCommand = tailscaleServeOffCommand(port)
 
   return (
     <Card tone="inset" className="flex flex-col gap-2">
@@ -131,7 +184,8 @@ function TailscaleDetails({ port, tailscaleHost }: { port: number; tailscaleHost
       </div>
       <div className="flex flex-col gap-1.5">
         <p className="text-pretty text-small text-muted">
-          Run this once on this machine to proxy Tailscale HTTPS traffic to Gui:
+          Run this once on this machine (with Tailscale HTTPS certificates enabled) to proxy tailnet
+          HTTPS traffic to Gui. The route stays active across restarts until you stop it:
         </p>
         <div className="flex items-start gap-2">
           <pre className="min-w-0 flex-1 select-text overflow-x-auto whitespace-pre-wrap wrap-anywhere rounded-md bg-fill px-2 py-1.5 font-mono text-small text-fg">
@@ -143,6 +197,21 @@ function TailscaleDetails({ port, tailscaleHost }: { port: number; tailscaleHost
             }}
           >
             {copiedCommand ? 'Copied' : 'Copy'}
+          </Button>
+        </div>
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <p className="text-pretty text-small text-muted">To remove the route later:</p>
+        <div className="flex items-start gap-2">
+          <pre className="min-w-0 flex-1 select-text overflow-x-auto whitespace-pre-wrap wrap-anywhere rounded-md bg-fill px-2 py-1.5 font-mono text-small text-fg">
+            {stopCommand}
+          </pre>
+          <Button
+            onClick={() => {
+              void navigator.clipboard.writeText(stopCommand).then(() => setCopiedStop(true))
+            }}
+          >
+            {copiedStop ? 'Copied' : 'Copy'}
           </Button>
         </div>
       </div>

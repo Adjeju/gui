@@ -16,6 +16,11 @@ export function tailscaleServeCommand(port: number) {
   return `tailscale serve --bg --https=${port} http://127.0.0.1:${port}`
 }
 
+/** Stops the persistent Tailscale Serve route for Gui's loopback MCP port. */
+export function tailscaleServeOffCommand(port: number) {
+  return `tailscale serve --https=${port} off`
+}
+
 /**
  * What the user pastes to connect `client` to Gui (main/outside-mcp.ts). Settings shows it
  * with the token masked; main copies it with the real one.
