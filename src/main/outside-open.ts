@@ -16,7 +16,7 @@ export const OPEN_ASK_MS = 120_000
 export type OpenRequest =
   | { canvas: string }
   | { folder: string }
-  | { url: string; title?: string; root?: string }
+  | { url: string; title?: string; root?: string; remoteRequest?: boolean }
 
 export interface RemoteOpenSpec {
   url: string
@@ -105,25 +105,34 @@ function folderPath(folder: string) {
 
 /** Opens a validated remote preview URL for an outside agent. */
 async function openRemoteForOutside<T extends OpenableTab, W extends OpenableWindow<T>>(
-  request: { url: string; title?: string; root?: string },
+  request: { url: string; title?: string; root?: string; remoteRequest?: boolean },
   deps: OpenDeps<T, W>,
 ): Promise<OutsideTarget> {
   const parsed = parseRemotePreviewUrl(request.url)
+  if (request.remoteRequest && !parsed.isTailscale) {
+    throw new Error(
+      'Remote Tailscale callers cannot open loopback URLs on Gui’s machine. Pass your machine’s Tailscale URL instead.',
+    )
+  }
   const title = request.title?.trim() || undefined
   const root = request.root?.trim() || undefined
+  const trusted = (await deps.knownRemoteOrigin?.(parsed.origin)) ?? false
 
-  // Deduplicate by exact origin: reuse open tab and navigate within that same origin if needed.
-  for (const win of deps.windows()) {
-    const tab = win.tabs.find((each) => each.remoteOrigin === parsed.origin)
-    if (!tab) continue
-    win.showTab(tab)
-    deps.reveal(win)
-    if (tab.navigateRemote && (tab.previewUrl !== parsed.url || title || root)) {
-      await tab.navigateRemote(parsed.url, title, root)
+  // Deduplicate by exact origin only while the origin is still trusted (so revoking trust
+  // requires re-approval rather than silently reusing an existing tab).
+  if (trusted) {
+    for (const win of deps.windows()) {
+      const tab = win.tabs.find((each) => each.remoteOrigin === parsed.origin)
+      if (!tab) continue
+      win.showTab(tab)
+      deps.reveal(win)
+      if (tab.navigateRemote && (tab.previewUrl !== parsed.url || title || root)) {
+        await tab.navigateRemote(parsed.url, title, root)
+      }
+      const target = tab.outsideTarget()
+      if (target) return target
+      throw new Error(`Gui is still opening ${parsed.origin}. Call gui_status in a moment.`)
     }
-    const target = tab.outsideTarget()
-    if (target) return target
-    throw new Error(`Gui is still opening ${parsed.origin}. Call gui_status in a moment.`)
   }
   if (deps.opening(parsed.origin)) {
     throw new Error(`Gui is opening ${parsed.origin}. Call gui_status in a moment.`)
@@ -131,7 +140,6 @@ async function openRemoteForOutside<T extends OpenableTab, W extends OpenableWin
 
   let { win, tab, fresh } = tabForOpening<T, W>(deps)
   deps.reveal(win)
-  const trusted = (await deps.knownRemoteOrigin?.(parsed.origin)) ?? false
   if (!trusted) {
     if (!tab.askToOpenUrl) throw new Error(`Gui couldn't ask to open ${parsed.origin}.`)
     const yes = await tab.askToOpenUrl(parsed.origin, parsed.url, title, OPEN_ASK_MS)

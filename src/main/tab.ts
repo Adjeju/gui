@@ -892,9 +892,11 @@ export class ProjectTab implements ChatPanelOwner {
   /**
    * Ensures the preview WebContentsView runs in `partition` (`PREVIEW_PARTITION` for local
    * projects/canvases, `REMOTE_PREVIEW_PARTITION` for isolated remote previews).
+   * Pass `forceRecreate` when switching between remote origins so the previous origin's
+   * navigation history cannot be reached via `history.back()`.
    */
-  private ensurePreviewPartition(partition: string) {
-    if (this.previewPartition === partition || this.disposed) return
+  private ensurePreviewPartition(partition: string, forceRecreate = false) {
+    if ((!forceRecreate && this.previewPartition === partition) || this.disposed) return
     const active = this.host.isActive(this)
     if (active) {
       const { contentView } = this.host.win
@@ -1292,6 +1294,7 @@ export class ProjectTab implements ChatPanelOwner {
    */
   async openRemoteUrl({ url, origin, host, title, root }: RemoteOpenSpec) {
     this.declineOpenRequest()
+    const switchingRemoteOrigin = this.state.remote !== null && this.state.remote.origin !== origin
     const closed = this.closeProject()
     if (this.disposed) return
     this.openingRemote = origin
@@ -1303,7 +1306,7 @@ export class ProjectTab implements ChatPanelOwner {
     try {
       await closed
       if (!current()) return
-      this.ensurePreviewPartition(REMOTE_PREVIEW_PARTITION)
+      this.ensurePreviewPartition(REMOTE_PREVIEW_PARTITION, switchingRemoteOrigin)
 
       const tools = this.createPreviewTools(resources, current, null, origin)
       resources.previewTools = tools
@@ -4406,6 +4409,7 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   async createEnvFile() {
+    if (this.state.remote) return
     const root = this.state.project?.root
     const env = this.state.setup?.env
     if (!root || !env) return
@@ -4858,6 +4862,7 @@ export class ProjectTab implements ChatPanelOwner {
    * wrote it, so it's trusted. Throws what's wrong with it, to show under the field.
    */
   async setStartCommand(input: StartCommandInput | null) {
+    if (this.state.remote) return
     const root = this.state.project?.root
     if (!root) return
     const start = input ? await validateStartCommand(root, input) : null
@@ -4906,13 +4911,15 @@ export class ProjectTab implements ChatPanelOwner {
     void this.resources.chat?.cancel()
   }
 
-  /** Auto mode for this tab's project (see ChatMeta.autoApprove); off without one. */
+  /** Auto mode for this tab's project (see ChatMeta.autoApprove); off without one or on remote tabs. */
   get autoApprove() {
+    if (this.state.remote) return false
     const root = this.state.project?.root
     return root !== undefined && isAutoApprove(root)
   }
 
   setAutoApprove(on: boolean) {
+    if (this.state.remote) return
     const root = this.state.project?.root
     if (root) saveAutoApprove(root, on)
   }

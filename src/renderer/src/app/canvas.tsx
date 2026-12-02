@@ -1269,11 +1269,23 @@ function OpenRequestCard({
   const answer = (open: boolean) => gui.answerOpenRequest(request.id, open)
   if (request.kind === 'url') {
     const showFullUrl = request.url !== request.origin && request.url !== `${request.origin}/`
+    const isLocalOrigin = (() => {
+      try {
+        const { hostname } = new URL(request.origin)
+        return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]'
+      } catch {
+        return false
+      }
+    })()
     return (
       <SetupCard
         icon={Globe}
-        heading="Preview this remote server?"
-        detail="An agent outside Gui asked to open this address in an isolated remote preview tab. Gui remembers approved origins and won’t run local code."
+        heading={isLocalOrigin ? 'Preview this local server?' : 'Preview this remote server?'}
+        detail={
+          isLocalOrigin
+            ? 'An agent outside Gui asked to preview a server running on this computer. Gui remembers approved origins and won’t start a dev server.'
+            : 'An agent outside Gui asked to open this address in an isolated remote preview tab. Gui remembers approved origins and won’t run local code.'
+        }
         actions={
           <>
             <Button variant="primary" onClick={() => answer(true)}>
@@ -1284,8 +1296,10 @@ function OpenRequestCard({
         }
       >
         <div className="flex min-w-0 flex-col gap-1 text-small text-muted">
-          {request.title && <p className="truncate font-medium text-fg">{request.title}</p>}
-          <p className="min-w-0 break-all font-mono select-text">{request.origin}</p>
+          <p className="min-w-0 break-all font-mono font-medium text-fg select-text">
+            {request.origin}
+          </p>
+          {request.title && <p className="truncate text-muted">{request.title}</p>}
           {showFullUrl && (
             <p className="min-w-0 break-all font-mono text-caption text-subtle select-text">
               {request.url}

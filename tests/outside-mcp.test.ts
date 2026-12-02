@@ -1049,3 +1049,96 @@ test('gui_open_url opens a remote preview tab, rejects invalid/public URLs, and 
     expect(res.text).toContain('remote preview')
   }
 })
+
+test('gui_open_url over Tailscale blocks loopback URLs and foreign tailnet *.ts.net hosts', async () => {
+  const selfHost = 'mac-studio.tail1234.ts.net'
+  const remoteTab = opening(
+    'app · hp-server',
+    'remote',
+    undefined,
+    'tab-ts',
+    'https://hp-server.tail1234.ts.net:5173/',
+  )
+  const openedRequests: unknown[] = []
+  const harness = await start({
+    target: null,
+    tabs: [remoteTab.target],
+    tailscaleHost: selfHost,
+    opener: {
+      list: async () => [],
+      open: async (req) => {
+        openedRequests.push(req)
+        return remoteTab.target
+      },
+    },
+  })
+  harness.extraHosts = [selfHost, `${selfHost}:${harness.port}`]
+
+  const callViaTailscale = (url: string) =>
+    new Promise<{ isError: boolean; text: string }>((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: '127.0.0.1',
+          port: harness.port,
+          path: '/mcp',
+          method: 'POST',
+          headers: {
+            host: `${selfHost}:${harness.port}`,
+            authorization: `Bearer ${TOKEN}`,
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream',
+            'tailscale-user-login': 'bridger@example.com',
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = []
+          res.on('data', (chunk) => chunks.push(chunk))
+          res.on('end', () => {
+            const raw = Buffer.concat(chunks).toString('utf8')
+            const jsonLine = raw.startsWith('data:')
+              ? (raw
+                  .split('\n')
+                  .find((l) => l.startsWith('data:'))
+                  ?.slice(5) ?? '')
+              : raw
+            const parsed = JSON.parse(jsonLine)
+            const result = parsed.result
+            const text = (result.content as { text?: string }[]).map((c) => c.text ?? '').join('\n')
+            resolve({ isError: Boolean(result.isError), text })
+          })
+        },
+      )
+      req.on('error', reject)
+      req.end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: ++id,
+          method: 'tools/call',
+          params: { name: 'gui_open_url', arguments: { url } },
+        }),
+      )
+    })
+
+  // Remote Tailscale caller cannot open loopback services on Gui's machine.
+  const localAttempt = await callViaTailscale('http://localhost:8888/')
+  expect(localAttempt.isError).toBe(true)
+  expect(localAttempt.text).toContain('cannot open loopback URLs')
+
+  const ipLoopbackAttempt = await callViaTailscale('http://127.0.0.1:5432/')
+  expect(ipLoopbackAttempt.isError).toBe(true)
+  expect(ipLoopbackAttempt.text).toContain('cannot open loopback URLs')
+
+  // Foreign tailnet *.ts.net host is rejected when our own tailnet is known.
+  const foreignTailnet = await callViaTailscale('https://attacker.tail9999.ts.net:5173/')
+  expect(foreignTailnet.isError).toBe(true)
+  expect(foreignTailnet.text).toContain('.tail1234.ts.net')
+  expect(openedRequests).toEqual([])
+
+  // Same-tailnet host succeeds.
+  const valid = await callViaTailscale('https://hp-server.tail1234.ts.net:5173/')
+  expect(valid.isError).toBe(false)
+  expect(valid.text).toContain('Tab: tab-ts')
+  expect(openedRequests).toEqual([
+    { url: 'https://hp-server.tail1234.ts.net:5173/', remoteRequest: true },
+  ])
+})

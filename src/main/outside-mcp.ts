@@ -368,6 +368,8 @@ export interface OutsideBuildContext {
   openTargets?: () => readonly OpenOutsideTab[]
   host?: () => string
   tailscaleHost?: () => string | null
+  /** True when the HTTP request arrived over Tailscale rather than direct loopback */
+  remoteRequest?: boolean
   opener: OutsideOpener
 }
 
@@ -539,10 +541,27 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
     async ({ url, title, root }: { url: string; title?: string; root?: string }) => {
       try {
         const parsed = parseRemotePreviewUrl(url)
+        if (context.remoteRequest && !parsed.isTailscale) {
+          throw new Error(
+            'Remote Tailscale callers cannot open loopback URLs on Gui’s machine. Pass your machine’s Tailscale URL instead.',
+          )
+        }
+        const selfTailscale = context.tailscaleHost?.()
+        const targetHostname = new URL(parsed.origin).hostname.toLowerCase()
+        if (selfTailscale && targetHostname.endsWith('.ts.net')) {
+          const dot = selfTailscale.indexOf('.')
+          const tailnetSuffix = dot > 0 ? selfTailscale.slice(dot).toLowerCase() : null
+          if (tailnetSuffix && !targetHostname.endsWith(tailnetSuffix)) {
+            throw new Error(
+              `Remote preview URLs on *.ts.net must belong to your tailnet (${tailnetSuffix}).`,
+            )
+          }
+        }
         const opened = await context.opener.open({
           url: parsed.url,
           ...(title !== undefined ? { title } : {}),
           ...(root !== undefined ? { root } : {}),
+          ...(context.remoteRequest ? { remoteRequest: true } : {}),
         })
         return text(describeTarget(opened, hostInfo()))
       } catch (error) {
@@ -659,6 +678,9 @@ export async function startOutsideMcpServer(
       return
     }
     const allowedHosts = extra.length ? [...baseAllowedHosts, ...extra] : baseAllowedHosts
+    const hostHeader = (req.headers.host ?? '').toLowerCase()
+    const remoteRequest =
+      Boolean(req.headers['tailscale-user-login']) || !baseAllowedHosts.includes(hostHeader)
     answerMcp(
       req,
       res,
@@ -669,6 +691,7 @@ export async function startOutsideMcpServer(
           openTargets: options.openTargets,
           host: options.host,
           tailscaleHost: options.tailscaleHost,
+          remoteRequest,
           opener: options.opener,
         }),
       allowedHosts,

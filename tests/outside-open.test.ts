@@ -397,3 +397,28 @@ test('gui_open_url rejects public, LAN, credentialed, and non-http URLs before a
   expect(openedRemote).toEqual([])
   expect(windows[0].activeTab.askedUrls).toEqual([])
 })
+
+test('gui_open_url rejects loopback for remote Tailscale callers and re-asks after trust is revoked', async () => {
+  const front = new FakeWindow('front')
+  const { trustedOrigins, open } = world({
+    windows: [front],
+    trustedRemoteOrigins: ['http://hp-server.tail1234.ts.net:5173'],
+  })
+
+  await expect(open({ url: 'http://localhost:5173/', remoteRequest: true })).rejects.toThrow(
+    /cannot open loopback URLs/,
+  )
+
+  await open({ url: 'http://hp-server.tail1234.ts.net:5173/' })
+  // Revoke trust while the tab is still open: next call must ask again instead of silently reusing.
+  trustedOrigins.delete('http://hp-server.tail1234.ts.net:5173')
+  const newTab = front.newTab.bind(front)
+  front.newTab = () => {
+    const tab = newTab()
+    tab.answer = false
+    return tab
+  }
+  await expect(open({ url: 'http://hp-server.tail1234.ts.net:5173/next' })).rejects.toThrow(
+    declined('http://hp-server.tail1234.ts.net:5173'),
+  )
+})

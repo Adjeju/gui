@@ -1731,6 +1731,7 @@ function lockDownSessions() {
   const lockPreviewPartition = (
     partition: string,
     allowOrigin: (url: string | undefined) => boolean,
+    blockDownloads = false,
   ) => {
     const sess = session.fromPartition(partition)
     sess.setPermissionRequestHandler((_wc, permission, callback, details) => {
@@ -1752,9 +1753,12 @@ function lockDownSessions() {
       event.preventDefault()
       callback()
     })
+    if (blockDownloads) {
+      sess.on('will-download', (event) => event.preventDefault())
+    }
   }
   lockPreviewPartition(PREVIEW_PARTITION, isLoopback)
-  lockPreviewPartition(REMOTE_PREVIEW_PARTITION, isApprovedRemoteOriginUrl)
+  lockPreviewPartition(REMOTE_PREVIEW_PARTITION, isApprovedRemoteOriginUrl, true)
   // Only an explicitly started preview recording may request display media from Gui's UI.
   // A narrated one may also open the microphone, once, and never a camera.
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
