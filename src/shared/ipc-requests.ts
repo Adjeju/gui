@@ -58,6 +58,7 @@ export interface AllIpcRequests {
   [Invoke.saveCustomAgent]: Contract<'saveCustomAgent'>
   [Invoke.deleteCustomAgent]: Contract<'deleteCustomAgent'>
   [Invoke.untrustProject]: Contract<'untrustProject'>
+  [Invoke.untrustRemoteOrigin]: Contract<'untrustRemoteOrigin'>
   [Invoke.resetStartCommand]: Contract<'resetStartCommand'>
   [Invoke.clearRecent]: Contract<'clearRecent'>
   [Invoke.clearStorage]: Contract<'clearStorage'>

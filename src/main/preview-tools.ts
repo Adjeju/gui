@@ -25,6 +25,7 @@ import { type AgentPointer, type InputPace, PreviewInteractions } from './previe
 import { type MotionRequest, planMotion } from './preview-motion-format'
 import type { Problems } from './problems'
 import { navigationTarget } from './public-address'
+import { isAllowedAppUrl } from './remote-url'
 import { logTail } from './startup'
 import type { VariationsInput } from './variations'
 
@@ -158,6 +159,8 @@ export interface PageDeps {
    * elsewhere, even on this machine (another project's server, a database UI), isn't theirs.
    */
   origins?: () => string[]
+  /** `app` only: approved remote origin when previewing a remote dev server; null/absent for local. */
+  remoteOrigin?: () => string | null
   /** `app` only: what to tell the agent when the preview shows none of `origins` */
   elsewhere?: string
 }
@@ -633,8 +636,13 @@ export class PageTools {
   private refusal(url: string): string | null {
     if (this.page.kind === 'website')
       return !/^https?:/i.test(url) || isLoopback(url) ? 'The website has no page open' : null
-    const elsewhere = this.page.elsewhere ?? 'The preview is not showing the local dev server'
-    if (!isLoopback(url)) return elsewhere
+    const remoteOrigin = this.page.remoteOrigin?.() ?? null
+    const elsewhere =
+      this.page.elsewhere ??
+      (remoteOrigin
+        ? 'The preview is not showing the approved remote dev server'
+        : 'The preview is not showing the local dev server')
+    if (!isAllowedAppUrl(url, remoteOrigin)) return elsewhere
     const origins = this.page.origins?.()
     return origins && !origins.includes(new URL(url).origin) ? elsewhere : null
   }
@@ -1022,9 +1030,12 @@ export class PreviewTools extends PageTools {
       this.assertLive()
       return opened
     }
+    const remote = Boolean(this.deps.remoteOrigin?.())
     await withTimeout(
       this.deps.navigate(url.toString()),
-      `${url} didn't finish loading within ${NAVIGATION_TIMEOUT_MS / 1000}s; it may still be compiling (check dev_server_logs)`,
+      remote
+        ? `${url} didn't finish loading within ${NAVIGATION_TIMEOUT_MS / 1000}s; verify the remote dev server is reachable`
+        : `${url} didn't finish loading within ${NAVIGATION_TIMEOUT_MS / 1000}s; it may still be compiling (check dev_server_logs)`,
       NAVIGATION_TIMEOUT_MS,
     )
     await sleep(300)

@@ -36,6 +36,7 @@ import {
   Crop,
   Ellipsis,
   Folder,
+  Globe,
   Group,
   Hand,
   type IconComponent,
@@ -170,7 +171,7 @@ export function Toolbar({ state }: { state: WindowState }) {
     padding,
     sliding,
   })
-  const uncapturable = captureBlocked(preview, false, appUp(state))
+  const uncapturable = captureBlocked(preview, false, appUp(state), state.remote !== null)
   const capturable = uncapturable === null
   const shown = (tool: string) => fit(tool) !== 'hidden'
 
@@ -251,6 +252,9 @@ export function Toolbar({ state }: { state: WindowState }) {
             {shown('select') && (
               <SelectButton unavailable={uncapturable} selecting={preview.selecting} />
             )}
+            {state.remote && state.remote.pickedCount > 0 && (
+              <RemotePicksPill count={state.remote.pickedCount} />
+            )}
             {/* Mounted while it's in the "…" menu too: ⇧⌘S opens its menu from here. */}
             <ScreenshotButton unavailable={uncapturable} hidden={!shown('screenshot')} />
             <RecordButton
@@ -271,7 +275,7 @@ export function Toolbar({ state }: { state: WindowState }) {
             />
           )}
 
-          <ChatButton visible={state.chatVisible} />
+          {!state.remote && <ChatButton visible={state.chatVisible} />}
         </>
       ) : (
         state.update && (
@@ -316,6 +320,33 @@ function UpdateButton({ offer, words }: { offer: UpdateOffer | null; words: bool
       onClick={() => gui.restartToUpdate()}
       className={cn(HIT_AREA, 'text-accent-text')}
     />
+  )
+}
+
+/**
+ * Quiet toolbar pill showing queued Design-mode picks on a remote preview tab (where there is no
+ * Gui chat), so the user can see and clear what `gui_selection` returns to their remote agent.
+ */
+function RemotePicksPill({ count }: { count: number }) {
+  return (
+    <span
+      data-remote-picks=""
+      role="status"
+      aria-live="polite"
+      className="no-drag inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-accent-soft px-2 text-caption font-medium whitespace-nowrap text-accent-text select-none"
+    >
+      <span className="tabular-nums">{count} picked</span>
+      <span aria-hidden="true" className="opacity-50">
+        ·
+      </span>
+      <button
+        type="button"
+        onClick={() => gui.clearSelection()}
+        className="cursor-pointer rounded-xs px-0.5 text-accent-text transition-opacity hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+      >
+        Clear
+      </button>
+    </span>
   )
 }
 
@@ -854,7 +885,7 @@ function ProjectMenuButton({
   return (
     <Button
       variant="ghost"
-      icon={Folder}
+      icon={state.remote ? Globe : Folder}
       trailingIcon={ChevronDown}
       aria-haspopup="menu"
       aria-label={shown.name || shown.branch ? undefined : 'Project menu'}
@@ -905,7 +936,12 @@ async function screenshotUnder(button: HTMLElement | null) {
  * can; a phone needs the app `up` (Record has none of a phone). They stay in the tab order then, aria-disabled, with this as their tooltip, so the
  * keyboard reaches them and hears why rather than skipping a dimmed button.
  */
-function captureBlocked(preview: PreviewState, board: boolean, up = true): string | null {
+function captureBlocked(
+  preview: PreviewState,
+  board: boolean,
+  up = true,
+  remote = false,
+): string | null {
   if (preview.target !== 'web') {
     if (!up) return 'Start the dev server to capture'
     return preview.device.status === 'running'
@@ -914,7 +950,11 @@ function captureBlocked(preview: PreviewState, board: boolean, up = true): strin
   }
   if (preview.website) return 'Only your own app can be captured'
   if (!preview.visible)
-    return board ? 'Open a frame to capture it' : 'Start the dev server to capture'
+    return board
+      ? 'Open a frame to capture it'
+      : remote
+        ? 'Wait for the remote preview to load'
+        : 'Start the dev server to capture'
   if (!preview.selectable) return 'Only your own app can be captured'
   return null
 }
@@ -1123,15 +1163,24 @@ function AddressBar({ state }: { state: WindowState }) {
   // The address of what's on screen, or being loaded, or failed to load: the website the agent
   // opened over the app, while it's there.
   const url = phone
-    ? (devServer.url ?? preview.url)
-    : (website ?? (preview.visible || preview.loading || preview.error ? preview.url : null))
+    ? (state.remote?.url ?? devServer.url ?? preview.url)
+    : (website ??
+      (preview.visible || preview.loading || preview.error
+        ? (preview.url ?? state.remote?.url ?? null)
+        : (state.remote?.url ?? null)))
   const value = draft ?? url ?? ''
   const { status, label } = serverStatus(state)
   // Like the canvas: without a dev script (or an app picked), the address is the way in.
   const noCommand = !project?.devCommand && !setup?.apps
-  const placeholder = devServer.status === 'idle' && noCommand ? 'Enter your app’s address' : label
+  const placeholder = state.remote
+    ? state.remote.origin
+    : devServer.status === 'idle' && noCommand
+      ? 'Enter your app’s address'
+      : label
   // The label already says whether it stopped with an error; the exit code is in the logs.
-  const tooltip = [label, devServer.command].filter(Boolean).join(' — ')
+  const tooltip = state.remote
+    ? [label, state.remote.origin].join(' — ')
+    : [label, devServer.command].filter(Boolean).join(' — ')
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -1221,7 +1270,7 @@ function AddressBar({ state }: { state: WindowState }) {
             // they stay clear of the address beside it.
             <button
               type="button"
-              aria-label={`Dev server: ${label}`}
+              aria-label={state.remote ? `Remote preview: ${label}` : `Dev server: ${label}`}
               aria-haspopup="menu"
               title={tooltip}
               onClick={() => gui.showDevServerMenu()}

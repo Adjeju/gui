@@ -644,8 +644,35 @@ export interface UpdateOffer {
   label: string | null
 }
 
+/**
+ * A remote dev server opened via `gui_open_url` (main/outside-open.ts): previewed in an isolated
+ * session without a local dev server, terminals, checkpoints, or Gui's chat.
+ */
+export interface RemotePreviewState {
+  /** Exact approved origin (`scheme://host[:port]`) */
+  origin: string
+  /** Current or initial remote URL */
+  url: string
+  /** Display host (`host[:port]`) */
+  host: string
+  /** Optional remote folder path metadata (never accessed on local disk) */
+  root: string | null
+  /** Number of Design-mode picks queued for the remote agent (`gui_selection`) */
+  pickedCount: number
+}
+
+/**
+ * An agent outside Gui asks to open a folder or remote preview URL Gui hasn't trusted yet
+ * (main/outside-open.ts): the start screen asks the user before opening.
+ */
+export type OpenRequestPrompt =
+  | { id: string; kind: 'folder'; folder: string }
+  | { id: string; kind: 'url'; origin: string; url: string; title?: string }
+
 export interface WindowState {
   project: ProjectInfo | null
+  /** Set when this tab previews a remote dev server via `gui_open_url`; null otherwise */
+  remote: RemotePreviewState | null
   devServer: DevServerState
   /** The dev server's current errors (from its output), counted on the drawer's Dev server tab */
   serverErrors: number
@@ -683,10 +710,10 @@ export interface WindowState {
   /** Id of the tab this state is for, the one the window shows */
   activeTab: string
   /**
-   * An agent outside Gui asks to open a folder Gui hasn't opened: the start screen asks the
-   * user, naming it (main/outside-open.ts). Null otherwise.
+   * An agent outside Gui asks to open a folder or remote URL Gui hasn't trusted yet: the start
+   * screen asks the user, naming it (main/outside-open.ts). Null otherwise.
    */
-  openRequest: { id: string; folder: string } | null
+  openRequest: OpenRequestPrompt | null
   /**
    * Focus mode (View → Focus Mode): the preview alone under a slim title bar. The toolbar,
    * tab strip, chat and drawer keep their state, and show again as they were when it ends.
@@ -1562,6 +1589,8 @@ export interface SettingsState {
   customAgentsError: string | null
   /** Projects whose dev script runs without asking */
   trustedProjects: string[]
+  /** Remote preview origins approved for `gui_open_url` without asking again */
+  trustedRemoteOrigins: string[]
   /** Projects started with a command set in Gui rather than the one it detected */
   startCommands: { root: string; start: StartCommand }[]
   recentProjects: RecentProject[]

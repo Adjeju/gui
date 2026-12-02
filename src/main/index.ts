@@ -142,13 +142,22 @@ import {
   stopOutsideAgents,
 } from './outside-agents'
 import type { OutsideOpener } from './outside-mcp'
-import { openForOutside } from './outside-open'
-import { flushPrefsSync, getPrefs, prefsEvents, setKeepAwakeMode, setPrefs } from './prefs'
+import { openForOutside, type RemoteOpenSpec } from './outside-open'
+import {
+  flushPrefsSync,
+  getPrefs,
+  isTrustedRemoteOrigin,
+  prefsEvents,
+  setKeepAwakeMode,
+  setPrefs,
+  trustRemoteOrigin,
+} from './prefs'
 import { execFile } from './process'
 import { finishEndingSync } from './process-groups'
 import { findWorkspaceRoot } from './project'
 import { loadRecent } from './recent'
 import { type Recordings, registerRecordingProtocol } from './recordings'
+import { parseRemotePreviewUrl } from './remote-url'
 import { isAppContents } from './renderer'
 import { linuxPasswordStore } from './secure-storage'
 import {
@@ -172,10 +181,11 @@ import {
   setShareUsage,
   setWhileWorking,
   untrustProject,
+  untrustRemoteOrigin,
   watchSettings,
 } from './settings'
 import { getShellEnv, onShellEnvArrived } from './shell-env'
-import { PREVIEW_PARTITION } from './storage'
+import { PREVIEW_PARTITION, REMOTE_PREVIEW_PARTITION } from './storage'
 import { getSymbols } from './symbols'
 import { systemName } from './system-name'
 import type { OpeningOptions, ProjectTab } from './tab'
@@ -288,7 +298,10 @@ const opening = new Map<string, ProjectTab>()
  * closed meanwhile takes a moment to wind down, and must not swallow the next request for
  * the same project.
  */
-const isOpening = (real: string) => opening.get(real)?.projectRoot === real
+const isOpening = (key: string) => {
+  const tab = opening.get(key)
+  return tab?.projectRoot === key || tab?.remoteOrigin === key
+}
 
 const canonical = (path: string) => realpath(path).catch(() => path)
 
@@ -349,9 +362,21 @@ async function openBoardInTab(root: string, tab: ProjectTab, options?: OpeningOp
   }
 }
 
+/** A remote preview URL in `tab`, unless its origin is already opening. */
+async function openRemoteInTab(spec: RemoteOpenSpec, tab: ProjectTab) {
+  if (isOpening(spec.origin)) return
+  opening.set(spec.origin, tab)
+  try {
+    await tab.openRemoteUrl(spec)
+  } finally {
+    if (opening.get(spec.origin) === tab) opening.delete(spec.origin)
+    syncMenuItems()
+  }
+}
+
 /**
- * gui_open and gui_list, for agents outside Gui (outside-open.ts): what they open goes in the
- * front window without a chat, and the window shows without taking the keyboard.
+ * gui_open, gui_open_url, and gui_list, for agents outside Gui (outside-open.ts): what they open
+ * goes in the front window without a chat, and the window shows without taking the keyboard.
  */
 const outsideOpener: OutsideOpener = {
   list: async () => {
@@ -391,6 +416,9 @@ const outsideOpener: OutsideOpener = {
         kind === 'canvas'
           ? openBoardInTab(path, tab, { holdChat: true })
           : openProjectInTab(path, () => tab, { holdChat: true }),
+      knownRemoteOrigin: isTrustedRemoteOrigin,
+      trustRemoteOrigin,
+      openRemote: (tab, remote) => openRemoteInTab(remote, tab),
     }),
 }
 
@@ -1442,6 +1470,9 @@ function registerIpc() {
   handleSettings(Invoke.untrustProject, (_event, root) =>
     isString(root) ? untrustProject(root) : undefined,
   )
+  handleSettings(Invoke.untrustRemoteOrigin, (_event, origin) =>
+    isString(origin) ? untrustRemoteOrigin(origin) : undefined,
+  )
   handleSettings(Invoke.resetStartCommand, (_event, root) =>
     isString(root) ? resetStartCommand(root) : undefined,
   )
@@ -1681,31 +1712,49 @@ function registerIpc() {
 /** Permissions the previewed app may use, and only from a local origin. */
 const PREVIEW_PERMISSIONS = new Set(['fullscreen', 'clipboard-sanitized-write', 'pointerLock'])
 
+/** Whether a URL in the isolated remote preview partition belongs to an approved remote origin. */
+function isApprovedRemoteOriginUrl(url: string | undefined): boolean {
+  if (!url) return false
+  try {
+    const parsed = parseRemotePreviewUrl(url)
+    return isTrustedRemoteOrigin(parsed.origin)
+  } catch {
+    return false
+  }
+}
+
 /**
  * Electron grants every permission unless a handler says otherwise. The preview runs
  * the user's app plus whatever third-party scripts it loads, so deny by default.
  */
 function lockDownSessions() {
-  const preview = session.fromPartition(PREVIEW_PARTITION)
-  preview.setPermissionRequestHandler((_wc, permission, callback, details) => {
-    callback(PREVIEW_PERMISSIONS.has(permission) && isLoopback(details.requestingUrl))
-  })
-  preview.setPermissionCheckHandler((_wc, permission, requestingOrigin) => {
-    return PREVIEW_PERMISSIONS.has(permission) && isLoopback(requestingOrigin)
-  })
-  preview.setDevicePermissionHandler(() => false)
-  preview.on('select-hid-device', (event, _details, callback) => {
-    event.preventDefault()
-    callback()
-  })
-  preview.on('select-serial-port', (event, _ports, _wc, callback) => {
-    event.preventDefault()
-    callback('')
-  })
-  preview.on('select-usb-device', (event, _details, callback) => {
-    event.preventDefault()
-    callback()
-  })
+  const lockPreviewPartition = (
+    partition: string,
+    allowOrigin: (url: string | undefined) => boolean,
+  ) => {
+    const sess = session.fromPartition(partition)
+    sess.setPermissionRequestHandler((_wc, permission, callback, details) => {
+      callback(PREVIEW_PERMISSIONS.has(permission) && allowOrigin(details.requestingUrl))
+    })
+    sess.setPermissionCheckHandler((_wc, permission, requestingOrigin) => {
+      return PREVIEW_PERMISSIONS.has(permission) && allowOrigin(requestingOrigin)
+    })
+    sess.setDevicePermissionHandler(() => false)
+    sess.on('select-hid-device', (event, _details, callback) => {
+      event.preventDefault()
+      callback()
+    })
+    sess.on('select-serial-port', (event, _ports, _wc, callback) => {
+      event.preventDefault()
+      callback('')
+    })
+    sess.on('select-usb-device', (event, _details, callback) => {
+      event.preventDefault()
+      callback()
+    })
+  }
+  lockPreviewPartition(PREVIEW_PARTITION, isLoopback)
+  lockPreviewPartition(REMOTE_PREVIEW_PARTITION, isApprovedRemoteOriginUrl)
   // Only an explicitly started preview recording may request display media from Gui's UI.
   // A narrated one may also open the microphone, once, and never a camera.
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {

@@ -16,6 +16,8 @@ interface LoadedMap {
 }
 const FETCH_TIMEOUT_MS = 3000
 const MAX_FETCH_BYTES = 32 * 1024 * 1024
+const MAX_REDIRECTS = 5
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 const CACHE_TTL_MS = 5000
 const CACHE_MAX = 20
 const CACHE_BYTES = 64 * 1024 * 1024
@@ -35,24 +37,70 @@ function safeDecode(value: string): string {
 
 // --- source maps ---
 
-function isLocalHttp(url: URL): boolean {
-  return (url.protocol === 'http:' || url.protocol === 'https:') && LOCAL_HOSTS.has(url.hostname)
-}
-
-async function fetchText(url: string): Promise<string | null> {
+/** Validates an explicit exact `scheme://host[:port]` origin; rejects wildcards or paths. */
+function exactAllowedOrigin(origin: string | undefined): string | null {
+  if (!origin) return null
   try {
-    const parsed = new URL(url)
-    if (!isLocalHttp(parsed)) return null
-    // redirect: 'error' so a local server can't bounce us to another host
-    const res = await fetch(parsed, {
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      redirect: 'error',
-    })
-    if (!res.ok || !res.body) {
-      await res.body?.cancel()
+    const parsed = new URL(origin)
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      parsed.username ||
+      parsed.password ||
+      parsed.origin === 'null'
+    ) {
       return null
     }
-    return await readCapped(res.body, MAX_FETCH_BYTES)
+    return parsed.origin === origin ? parsed.origin : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Only loopback hosts or an exact approved remote origin (`allowedOrigin`) may be fetched.
+ * Strict origin equality: never wildcards, never other ports or hosts.
+ */
+export function isAllowedSourceMapUrl(url: URL, allowedOrigin?: string): boolean {
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
+  if (url.username || url.password) return false
+  if (LOCAL_HOSTS.has(url.hostname)) return true
+  const exact = exactAllowedOrigin(allowedOrigin)
+  return exact !== null && url.origin === exact
+}
+
+export async function fetchText(
+  url: string,
+  allowedOrigin?: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string | null> {
+  try {
+    let current = new URL(url)
+    if (!isAllowedSourceMapUrl(current, allowedOrigin)) return null
+    const initialOrigin = current.origin
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      // Follow redirects manually and ONLY while staying on the exact same origin.
+      const res = await fetchImpl(current, {
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        redirect: 'manual',
+      })
+      if (REDIRECT_STATUSES.has(res.status)) {
+        const location = res.headers.get('location')
+        await res.body?.cancel()
+        if (!location || hop === MAX_REDIRECTS) return null
+        const next = new URL(location, current)
+        if (next.origin !== initialOrigin || !isAllowedSourceMapUrl(next, allowedOrigin)) {
+          return null
+        }
+        current = next
+        continue
+      }
+      if (!res.ok || !res.body) {
+        await res.body?.cancel()
+        return null
+      }
+      return await readCapped(res.body, MAX_FETCH_BYTES)
+    }
+    return null
   } catch {
     return null
   }
@@ -92,8 +140,12 @@ function isSourceMapInput(value: unknown): value is SourceMapInput {
   )
 }
 
-async function fetchMap(scriptUrl: string): Promise<LoadedMap | null> {
-  const code = await fetchText(scriptUrl)
+async function fetchMap(
+  scriptUrl: string,
+  allowedOrigin?: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<LoadedMap | null> {
+  const code = await fetchText(scriptUrl, allowedOrigin, fetchImpl)
   const ref = code === null ? null : lastSourceMappingUrl(code)
   if (!ref) return null
 
@@ -105,7 +157,7 @@ async function fetchMap(scriptUrl: string): Promise<LoadedMap | null> {
     baseUrl = new URL(ref, scriptUrl).href
     // Maps must come from the same server as the script that referenced them.
     if (new URL(baseUrl).origin !== new URL(scriptUrl).origin) return null
-    text = await fetchText(baseUrl)
+    text = await fetchText(baseUrl, allowedOrigin, fetchImpl)
   }
   if (text === null || Buffer.byteLength(text) > MAX_FETCH_BYTES) return null
 
@@ -114,15 +166,22 @@ async function fetchMap(scriptUrl: string): Promise<LoadedMap | null> {
   return { consumer: new MapConsumer(raw), baseUrl, bytes: Buffer.byteLength(text) * 4 }
 }
 
-async function loadMap(scriptUrl: string): Promise<LoadedMap | null> {
+async function loadMap(
+  scriptUrl: string,
+  allowedOrigin?: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<LoadedMap | null> {
   const now = Date.now()
   for (const [key, entry] of mapCache) if (entry.expires <= now) mapCache.delete(key)
-  const hit = mapCache.get(scriptUrl)
-  if (hit) return hit.value
-  const value = await fetchMap(scriptUrl).catch(() => null)
+  const cacheKey = `${exactAllowedOrigin(allowedOrigin) ?? ''}\0${scriptUrl}`
+  if (fetchImpl === fetch) {
+    const hit = mapCache.get(cacheKey)
+    if (hit) return hit.value
+  }
+  const value = await fetchMap(scriptUrl, allowedOrigin, fetchImpl).catch(() => null)
   // An oversized map may be used once, but is never retained by the cache.
-  if (!value || value.bytes <= CACHE_BYTES) {
-    mapCache.set(scriptUrl, { expires: Date.now() + CACHE_TTL_MS, value })
+  if (fetchImpl === fetch && (!value || value.bytes <= CACHE_BYTES)) {
+    mapCache.set(cacheKey, { expires: Date.now() + CACHE_TTL_MS, value })
     let bytes = [...mapCache.values()].reduce((sum, entry) => sum + (entry.value?.bytes ?? 0), 0)
     while (mapCache.size > CACHE_MAX || bytes > CACHE_BYTES) {
       const oldest = mapCache.keys().next().value
@@ -134,12 +193,14 @@ async function loadMap(scriptUrl: string): Promise<LoadedMap | null> {
   return value
 }
 
-async function mapPosition(
+export async function mapPosition(
   scriptUrl: string,
   line: number,
   column: number,
+  allowedOrigin?: string,
+  fetchImpl: typeof fetch = fetch,
 ): Promise<MappedPosition | null> {
-  const loaded = await loadMap(scriptUrl)
+  const loaded = await loadMap(scriptUrl, allowedOrigin, fetchImpl)
   if (!loaded) return null
   // V8 columns are 1-based, source-map columns 0-based
   const generated = { line, column: Math.max(0, column - 1) }
@@ -160,9 +221,9 @@ async function mapPosition(
   return null
 }
 
-parentPort?.on('message', async ({ scriptUrl, line, column }: MapRequest) => {
+parentPort?.on('message', async ({ scriptUrl, line, column, allowedOrigin }: MapRequest) => {
   try {
-    const result = await mapPosition(scriptUrl, line, column)
+    const result = await mapPosition(scriptUrl, line, column, allowedOrigin)
     parentPort?.postMessage({ result })
   } catch {
     // Malformed/unavailable maps fall back to approximate locations in the caller.

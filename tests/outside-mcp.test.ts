@@ -97,6 +97,7 @@ async function start(initial: Partial<Harness> = {}) {
             kind: each.kind,
             name: each.name,
             root: each.root,
+            ...(each.url ? { url: each.url } : {}),
             focused: each === harness.target,
           })),
       extraHosts: () => harness.extraHosts,
@@ -141,12 +142,13 @@ async function callTool(harness: Harness, name: string, args: Record<string, unk
   return { isError: result.isError === true, text: result.content.map((c) => c.text).join('\n') }
 }
 
-/** A canvas or project whose tools say whose they are; only the board's list is called. */
+/** A canvas, project, or remote preview whose tools say whose they are. */
 function opening(
   name: string,
-  kind: 'canvas' | 'project',
+  kind: 'canvas' | 'project' | 'remote',
   list: () => Promise<string> = async () => `frames of ${name}`,
   tabId = `tab-${name.toLowerCase().replace(/\s+/g, '-')}`,
+  remoteUrl = 'http://hp-server.tail1234.ts.net:5173/',
 ) {
   const closing = new AbortController()
   let live = true
@@ -154,8 +156,14 @@ function opening(
     tabId,
     kind,
     name,
-    root: `/tmp/${name}`,
-    preview: () => (kind === 'canvas' ? 'Preview: the board.' : 'Dev server: running.'),
+    root: kind === 'remote' ? '/home/brijr/remote-app' : `/tmp/${name}`,
+    ...(kind === 'remote' ? { url: remoteUrl } : {}),
+    preview: () =>
+      kind === 'canvas'
+        ? 'Preview: the board.'
+        : kind === 'remote'
+          ? `Remote preview: loaded ${remoteUrl}.`
+          : 'Dev server: running.',
     live: () => live,
     closed: closing.signal,
     selection: () => [],
@@ -206,6 +214,7 @@ test('other agents get exactly the allowlisted tools, and nothing that runs comm
       'dev_server_logs',
       'gui_list',
       'gui_open',
+      'gui_open_url',
       'gui_selection',
       'gui_status',
       'preview_back',
@@ -885,4 +894,158 @@ test('concurrent calls against different tabIds stay isolated across async bound
   ])
   expect(resA).toEqual({ isError: false, text: 'frames of Board A' })
   expect(resB).toEqual({ isError: false, text: 'frames of Board B' })
+})
+
+test('gui_open_url opens a remote preview tab, rejects invalid/public URLs, and supports tabId routing + gui_selection while rejecting canvas_* and dev_server_logs', async () => {
+  const localTab = opening('Local Shop', 'project', undefined, 'tab-local')
+  const remoteTab = opening(
+    'my-app · hp-server',
+    'remote',
+    undefined,
+    'tab-remote',
+    'http://hp-server.tail1234.ts.net:5173/dashboard',
+  )
+  remoteTab.target.backends = {
+    ...remoteTab.target.backends,
+    tools: {
+      phone: () => null,
+      shown: () => ({
+        kind: 'app',
+        url: () => 'http://hp-server.tail1234.ts.net:5173/dashboard',
+        takeNotice: () => null,
+        interactions: {
+          snapshot: async () => ({ title: 'Remote Dashboard', elements: [] }),
+        },
+      }),
+    } as never,
+  }
+  const remotePick: Picked = {
+    kind: 'element',
+    id: 'remote-pick-1',
+    url: 'http://hp-server.tail1234.ts.net:5173/dashboard',
+    viewport: { width: 1280, height: 800 },
+    tag: 'button',
+    selector: 'header > button.cta',
+    text: 'Deploy',
+    attributes: {},
+    outerHTML: '<button class="cta">Deploy</button>',
+    rect: { x: 10, y: 12, width: 96, height: 36 },
+    styles: { color: 'white' },
+    componentStack: ['DeployButton'],
+    source: { file: 'src/components/DeployButton.tsx', line: 24, approximate: false },
+    screenshot: null,
+  }
+  remoteTab.target.selection = () => [remotePick]
+
+  const requests: unknown[] = []
+  const harness = await start({
+    target: localTab.target,
+    tabs: [localTab.target, remoteTab.target],
+    opener: {
+      list: async () => [],
+      open: async (request) => {
+        requests.push(request)
+        return remoteTab.target
+      },
+    },
+  })
+
+  // gui_open_url has no tabId param in tools/list (it works with nothing open).
+  const listed = await post(harness, 'tools/list')
+  const tools = (await listed.json()).result.tools as {
+    name: string
+    inputSchema?: { properties?: Record<string, unknown> }
+  }[]
+  const openUrlDef = tools.find((tool) => tool.name === 'gui_open_url')
+  expect(openUrlDef).toBeDefined()
+  expect(openUrlDef?.inputSchema?.properties?.tabId).toBeUndefined()
+
+  // Rejects public, LAN, credentialed, and non-http URLs before calling opener.open.
+  for (const bad of [
+    'https://example.com',
+    'http://192.168.1.20:3000',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://0.0.0.0:3000',
+    'http://user:pass@localhost:3000',
+    'javascript:alert(1)',
+    'file:///etc/passwd',
+  ]) {
+    const res = await callTool(harness, 'gui_open_url', { url: bad })
+    expect(res.isError).toBe(true)
+  }
+  expect(requests).toEqual([])
+
+  // Valid Tailscale URL opens and returns Tab, URL, Folder, and remote preview status.
+  const opened = await callTool(harness, 'gui_open_url', {
+    url: 'http://hp-server.tail1234.ts.net:5173/dashboard',
+    title: 'my-app · hp-server',
+    root: '/home/brijr/remote-app',
+  })
+  expect(opened.isError).toBe(false)
+  expect(opened.text).toContain('remote preview “my-app · hp-server”')
+  expect(opened.text).toContain('Tab: tab-remote')
+  expect(opened.text).toContain('URL: http://hp-server.tail1234.ts.net:5173/dashboard')
+  expect(opened.text).toContain('Folder: /home/brijr/remote-app')
+  expect(requests).toEqual([
+    {
+      url: 'http://hp-server.tail1234.ts.net:5173/dashboard',
+      title: 'my-app · hp-server',
+      root: '/home/brijr/remote-app',
+    },
+  ])
+
+  // gui_list includes `url` for remote tabs in openTabs.
+  const listRes = await callTool(harness, 'gui_list')
+  const listJson = JSON.parse(
+    listRes.text.slice(listRes.text.indexOf('{'), listRes.text.lastIndexOf('}') + 1),
+  )
+  expect(listJson.openTabs).toEqual([
+    {
+      tabId: 'tab-local',
+      kind: 'project',
+      name: 'Local Shop',
+      folder: '/tmp/Local Shop',
+      focused: true,
+    },
+    {
+      tabId: 'tab-remote',
+      kind: 'remote',
+      name: 'my-app · hp-server',
+      folder: '/home/brijr/remote-app',
+      url: 'http://hp-server.tail1234.ts.net:5173/dashboard',
+      focused: false,
+    },
+  ])
+
+  // tabId targeting works on the remote tab without changing focus.
+  const statusRemote = await callTool(harness, STATUS_TOOL, { tabId: 'tab-remote' })
+  expect(statusRemote.isError).toBe(false)
+  expect(statusRemote.text).toContain('Tab: tab-remote')
+  expect(statusRemote.text).toContain('URL: http://hp-server.tail1234.ts.net:5173/dashboard')
+
+  const snapRemote = await callTool(harness, 'preview_snapshot', { tabId: 'tab-remote' })
+  expect(snapRemote.isError).toBe(false)
+  expect(snapRemote.text).toContain('Remote Dashboard')
+
+  const selectionRemote = await callTool(harness, 'gui_selection', { tabId: 'tab-remote' })
+  expect(selectionRemote.isError).toBe(false)
+  expect(selectionRemote.text).toContain('Deploy')
+  expect(selectionRemote.text).toContain('Source: src/components/DeployButton.tsx:24')
+
+  // Rejects dev_server_logs and all canvas_* tools on a remote tab.
+  const logsRemote = await callTool(harness, 'dev_server_logs', { tabId: 'tab-remote' })
+  expect(logsRemote.isError).toBe(true)
+  expect(logsRemote.text).toContain('dev_server_logs works in a project')
+  expect(logsRemote.text).toContain('remote preview')
+
+  for (const [canvasTool, args] of [
+    ['canvas_list_frames', { tabId: 'tab-remote' }],
+    ['canvas_create_frame', { tabId: 'tab-remote', name: 'Card', width: 400, height: 300 }],
+    ['canvas_screenshot', { tabId: 'tab-remote', id: 'f1' }],
+  ] as const) {
+    const res = await callTool(harness, canvasTool, { ...args })
+    expect(res.isError).toBe(true)
+    expect(res.text).toContain('works in a canvas')
+    expect(res.text).toContain('remote preview')
+  }
 })

@@ -8,6 +8,7 @@ import {
   type OpenDeps,
   type OpenRequest,
   openForOutside,
+  type RemoteOpenSpec,
 } from '../src/main/outside-open'
 
 // gui_open (main/outside-open.ts): an agent outside Gui opens a project or canvas in the front
@@ -23,16 +24,39 @@ const FOLDER_ID = '0123456789ab'
 
 class FakeTab {
   root: string | null = null
+  remote: { origin: string; url: string; host: string; title?: string; root?: string } | null = null
   answer = true
   asked: { folder: string; ms: number }[] = []
+  askedUrls: { origin: string; url: string; title: string | undefined; ms: number }[] = []
+  navigatedRemote: { url: string; title?: string; root?: string }[] = []
   constructor(readonly name: string) {}
   get hasProject() {
-    return this.root !== null
+    return this.root !== null || this.remote !== null
   }
   get projectRoot() {
     return this.root
   }
+  get remoteOrigin() {
+    return this.remote?.origin ?? null
+  }
+  get previewUrl() {
+    return this.remote?.url ?? null
+  }
   outsideTarget(): OutsideTarget | null {
+    if (this.remote) {
+      return {
+        tabId: this.name,
+        kind: 'remote',
+        name: this.remote.title ?? this.remote.host,
+        root: this.remote.root ?? '',
+        url: this.remote.url,
+        preview: () => `Remote preview: loaded ${this.remote?.url}.`,
+        live: () => true,
+        closed: new AbortController().signal,
+        selection: () => [],
+        backends: { tools: {} as never, recordings: {} as never, board: null },
+      }
+    }
     if (!this.root) return null
     return {
       tabId: this.name,
@@ -49,6 +73,21 @@ class FakeTab {
   async askToOpenFolder(folder: string, ms: number) {
     this.asked.push({ folder, ms })
     return this.answer
+  }
+  async askToOpenUrl(origin: string, url: string, title: string | undefined, ms: number) {
+    this.askedUrls.push({ origin, url, title, ms })
+    return this.answer
+  }
+  async navigateRemote(url: string, title?: string, root?: string) {
+    this.navigatedRemote.push({ url, title, root })
+    if (this.remote) {
+      this.remote = {
+        ...this.remote,
+        url,
+        ...(title !== undefined ? { title } : {}),
+        ...(root !== undefined ? { root } : {}),
+      }
+    }
   }
 }
 
@@ -79,12 +118,16 @@ function world({
   windows = [new FakeWindow('front')],
   folders = [p('/work/shop'), p('/work/new-app'), join(CANVASES, 'abcdefabcdef'), IN_REPO],
   known = [p('/work/shop')],
+  trustedRemoteOrigins = [],
 }: {
   windows?: FakeWindow[]
   folders?: string[]
   known?: string[]
+  trustedRemoteOrigins?: string[]
 } = {}) {
   const opened: { tab: string; kind: string; path: string }[] = []
+  const openedRemote: { tab: string; remote: RemoteOpenSpec }[] = []
+  const trustedOrigins = new Set<string>(trustedRemoteOrigins)
   const closed: string[] = []
   const deps: OpenDeps<FakeTab, FakeWindow> = {
     windows: () => windows,
@@ -114,9 +157,23 @@ function world({
       opened.push({ tab: tab.name, kind, path })
       tab.root = path
     },
+    knownRemoteOrigin: (origin) => trustedOrigins.has(origin),
+    trustRemoteOrigin: (origin) => {
+      trustedOrigins.add(origin)
+    },
+    openRemote: async (tab, remote) => {
+      openedRemote.push({ tab: tab.name, remote })
+      tab.remote = {
+        origin: remote.origin,
+        url: remote.url,
+        host: remote.host,
+        title: remote.title,
+        root: remote.root,
+      }
+    },
   }
   const open = (request: OpenRequest) => openForOutside(request, deps)
-  return { windows, deps, opened, closed, open }
+  return { windows, deps, opened, openedRemote, trustedOrigins, closed, open }
 }
 
 test('from the start screen, a canvas opens in that tab, which shows without taking focus', async () => {
@@ -224,4 +281,119 @@ test('~ is the home folder', async () => {
   const { opened, open } = world({ folders: [shop], known: [shop] })
   await open({ folder: '~/shop' })
   expect(opened[0].path).toBe(shop)
+})
+
+test('gui_open_url asks once on an untrusted origin, remembers approval, and opens without taking focus', async () => {
+  const { windows, openedRemote, trustedOrigins, open } = world()
+  const tab = windows[0].activeTab
+  const target = await open({
+    url: 'http://hp-server.tail1234.ts.net:5173/dashboard',
+    title: 'my-app · hp-server',
+    root: '/home/brijr/my-app',
+  })
+
+  expect(tab.askedUrls).toEqual([
+    {
+      origin: 'http://hp-server.tail1234.ts.net:5173',
+      url: 'http://hp-server.tail1234.ts.net:5173/dashboard',
+      title: 'my-app · hp-server',
+      ms: OPEN_ASK_MS,
+    },
+  ])
+  expect(trustedOrigins.has('http://hp-server.tail1234.ts.net:5173')).toBe(true)
+  expect(openedRemote).toEqual([
+    {
+      tab: 'front:1',
+      remote: {
+        url: 'http://hp-server.tail1234.ts.net:5173/dashboard',
+        origin: 'http://hp-server.tail1234.ts.net:5173',
+        host: 'hp-server.tail1234.ts.net:5173',
+        title: 'my-app · hp-server',
+        root: '/home/brijr/my-app',
+      },
+    },
+  ])
+  expect(target.kind).toBe('remote')
+  expect(target.tabId).toBe('front:1')
+  expect(target.name).toBe('my-app · hp-server')
+  expect(target.url).toBe('http://hp-server.tail1234.ts.net:5173/dashboard')
+  expect(target.root).toBe('/home/brijr/my-app')
+  expect(windows[0].shownInactive).toBeGreaterThan(0)
+})
+
+test('gui_open_url skips consent for already-trusted remote origins', async () => {
+  const { windows, openedRemote, open } = world({
+    trustedRemoteOrigins: ['http://100.64.10.2:3000'],
+  })
+  const target = await open({ url: 'http://100.64.10.2:3000/app' })
+  expect(windows[0].activeTab.askedUrls).toEqual([])
+  expect(openedRemote).toHaveLength(1)
+  expect(target.kind).toBe('remote')
+  expect(target.url).toBe('http://100.64.10.2:3000/app')
+})
+
+test('gui_open_url declined closes a freshly created tab and does not trust the origin', async () => {
+  const front = new FakeWindow('front')
+  front.activeTab.root = p('/work/shop')
+  const { openedRemote, trustedOrigins, closed, open } = world({ windows: [front] })
+  const newTab = front.newTab.bind(front)
+  front.newTab = () => {
+    const tab = newTab()
+    tab.answer = false
+    return tab
+  }
+  await expect(open({ url: 'http://100.64.0.5:5173/' })).rejects.toThrow(
+    declined('http://100.64.0.5:5173'),
+  )
+  expect(openedRemote).toEqual([])
+  expect(trustedOrigins.size).toBe(0)
+  expect(closed).toEqual(['front:2'])
+  expect(front.tabs.map((tab) => tab.name)).toEqual(['front:1'])
+})
+
+test('gui_open_url reuses an already-open tab with the same origin and navigates when path/query changes', async () => {
+  const front = new FakeWindow('front')
+  const { openedRemote, open } = world({
+    windows: [front],
+    trustedRemoteOrigins: ['http://hp-server.tail1234.ts.net:5173'],
+  })
+  const first = await open({
+    url: 'http://hp-server.tail1234.ts.net:5173/',
+    title: 'my-app · hp-server',
+  })
+  // Switch away to a fresh tab, then call gui_open_url on the same origin with a new path.
+  front.newTab()
+  expect(front.activeTab.name).toBe('front:2')
+
+  const reused = await open({
+    url: 'http://hp-server.tail1234.ts.net:5173/settings?tab=billing',
+  })
+  expect(reused.tabId).toBe(first.tabId)
+  expect(reused.url).toBe('http://hp-server.tail1234.ts.net:5173/settings?tab=billing')
+  expect(front.activeTab.name).toBe('front:1')
+  expect(openedRemote).toHaveLength(1)
+  expect(front.tabs[0].navigatedRemote).toEqual([
+    {
+      url: 'http://hp-server.tail1234.ts.net:5173/settings?tab=billing',
+      title: undefined,
+      root: undefined,
+    },
+  ])
+})
+
+test('gui_open_url rejects public, LAN, credentialed, and non-http URLs before asking or opening', async () => {
+  const { windows, openedRemote, open } = world()
+  for (const bad of [
+    'https://example.com',
+    'http://192.168.1.5:3000',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://0.0.0.0:3000',
+    'http://user:pass@localhost:3000',
+    'file:///etc/passwd',
+    'http://0144.0100.0.1:3000',
+  ]) {
+    await expect(open({ url: bad })).rejects.toThrow()
+  }
+  expect(openedRemote).toEqual([])
+  expect(windows[0].activeTab.askedUrls).toEqual([])
 })

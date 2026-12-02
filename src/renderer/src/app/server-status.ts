@@ -12,9 +12,13 @@ export function stoppedOutside({ devServer }: WindowState) {
   return devServer.status === 'exited' && STOPPED_OUTSIDE.includes(devServer.exitCode ?? -1)
 }
 
-/** There's an app to show on a phone: its server runs, or its page came up from a typed address. */
-export function appUp({ devServer, preview }: WindowState) {
-  return devServer.status === 'running' || (devServer.status !== 'exited' && preview.visible)
+/** There's an app to show on a phone: its server runs, a remote preview is open, or its page came up. */
+export function appUp({ devServer, preview, remote }: WindowState) {
+  return (
+    Boolean(remote) ||
+    devServer.status === 'running' ||
+    (devServer.status !== 'exited' && preview.visible)
+  )
 }
 
 /**
@@ -34,7 +38,13 @@ export function crashed(state: WindowState) {
  * install runs before the dev server, in the same terminal, so it's reported here too.
  */
 export function serverStatus(state: WindowState): { status: Status; label: string } {
-  const { setup, devServer } = state
+  const { setup, devServer, remote, preview } = state
+  if (remote) {
+    if (preview.error) return { status: 'error', label: 'Couldn’t load remote preview' }
+    if (preview.loading) return { status: 'busy', label: 'Connecting…' }
+    if (preview.visible) return { status: 'ready', label: 'Remote preview' }
+    return { status: 'idle', label: 'Remote preview' }
+  }
   if (setup?.dependencies === 'installing') {
     return { status: 'busy', label: 'Installing dependencies…' }
   }

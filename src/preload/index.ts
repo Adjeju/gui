@@ -260,6 +260,7 @@ const api: GuiApi = {
   deleteCustomAgent: (name) => invokeOrThrow(Invoke.deleteCustomAgent, name),
   openCustomAgentsFile: send(Send.openCustomAgentsFile),
   untrustProject: (root) => legacyInvoke(Invoke.untrustProject, root),
+  untrustRemoteOrigin: (origin) => legacyInvoke(Invoke.untrustRemoteOrigin, origin),
   resetStartCommand: (root) => legacyInvoke(Invoke.resetStartCommand, root),
   clearRecent: () => legacyInvoke(Invoke.clearRecent),
   clearStorage: (kind) => legacyInvoke(Invoke.clearStorage, kind),

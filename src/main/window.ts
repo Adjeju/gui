@@ -567,7 +567,7 @@ export class ProjectWindow implements TabHost {
   private syncTitle() {
     const title = this.active.title ?? 'Gui'
     if (this.win.getTitle() !== title) this.win.setTitle(title)
-    const file = this.active.getState().project?.root ?? ''
+    const file = this.active.projectRoot ?? ''
     if (IS_MAC && this.win.getRepresentedFilename() !== file) this.win.setRepresentedFilename(file)
   }
 

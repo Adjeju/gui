@@ -16,7 +16,7 @@ function recentLabel(count: number) {
 }
 
 export function ProjectsSection({ settings }: { settings: SettingsState }) {
-  const { trustedProjects, startCommands, recentProjects, home } = settings
+  const { trustedProjects, trustedRemoteOrigins, startCommands, recentProjects, home } = settings
   const count = recentProjects.length
 
   return (
@@ -34,6 +34,24 @@ export function ProjectsSection({ settings }: { settings: SettingsState }) {
           </List>
         ) : (
           <p className="text-pretty text-small text-muted">Projects you let Gui run show here.</p>
+        )}
+      </SettingsGroup>
+
+      <SettingsGroup heading="Trusted remote previews">
+        <p className="text-pretty text-small text-muted">
+          Remote dev server origins opened by outside agents over Tailscale or loopback without
+          asking again. Revoking makes Gui ask next time.
+        </p>
+        {trustedRemoteOrigins.length > 0 ? (
+          <List>
+            {trustedRemoteOrigins.map((origin) => (
+              <TrustedRemoteOriginRow key={origin} origin={origin} />
+            ))}
+          </List>
+        ) : (
+          <p className="text-pretty text-small text-muted">
+            Remote preview origins you approve show here.
+          </p>
         )}
       </SettingsGroup>
 
@@ -148,6 +166,26 @@ function TrustedRow({ root, home }: { root: string; home: string }) {
           aria-label={`Revoke trust for ${root}`}
           disabled={revoke.pending}
           onClick={() => void revoke.run(() => gui.untrustProject(root))}
+        >
+          Revoke
+        </Button>
+      }
+    >
+      {revoke.error && <InlineError>{revoke.error}</InlineError>}
+    </ListItem>
+  )
+}
+
+function TrustedRemoteOriginRow({ origin }: { origin: string }) {
+  const revoke = useAction()
+  return (
+    <ListItem
+      heading={<span className="truncate select-text font-mono text-small">{origin}</span>}
+      trailing={
+        <Button
+          aria-label={`Revoke remote preview trust for ${origin}`}
+          disabled={revoke.pending}
+          onClick={() => void revoke.run(() => gui.untrustRemoteOrigin(origin))}
         >
           Revoke
         </Button>

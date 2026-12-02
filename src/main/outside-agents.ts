@@ -91,6 +91,7 @@ function openTargets(): OpenOutsideTab[] {
       kind: target.kind,
       name: target.name,
       root: target.root,
+      ...(target.url ? { url: target.url } : {}),
       focused: tab === focused,
     })
   }

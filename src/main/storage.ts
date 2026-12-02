@@ -7,8 +7,10 @@ import { erasePhones } from './device/registry'
 import { claimedHistoryFiles, historyFile } from './history'
 import { recordingProjectKey } from './recordings'
 
-/** Session partition the previewed apps run in; its cookies and storage persist. */
+/** Session partition the previewed local apps run in; its cookies and storage persist. */
 export const PREVIEW_PARTITION = 'persist:gui-preview'
+/** Isolated session partition for remote dev servers (`gui_open_url`), separate from local apps. */
+export const REMOTE_PREVIEW_PARTITION = 'persist:remote-preview'
 
 const dirs: Record<StorageKind, () => string> = {
   chats: () => join(app.getPath('userData'), 'chats'),
@@ -16,6 +18,9 @@ const dirs: Record<StorageKind, () => string> = {
   previewData: () =>
     join(app.getPath('userData'), 'Partitions', PREVIEW_PARTITION.replace(/^persist:/, '')),
 }
+
+const remotePreviewDir = () =>
+  join(app.getPath('userData'), 'Partitions', REMOTE_PREVIEW_PARTITION.replace(/^persist:/, ''))
 
 async function sizeOf(path: string): Promise<number> {
   try {
@@ -30,13 +35,14 @@ async function sizeOf(path: string): Promise<number> {
 }
 
 export async function measureStorage(): Promise<StorageUsage> {
-  const [chats, checkpoints, previewData, recordings] = await Promise.all([
+  const [chats, checkpoints, previewData, remotePreviewData, recordings] = await Promise.all([
     sizeOf(dirs.chats()),
     sizeOf(dirs.checkpoints()),
     sizeOf(dirs.previewData()),
+    sizeOf(remotePreviewDir()),
     sizeOf(join(app.getPath('userData'), 'recordings')),
   ])
-  return { chats: chats + recordings, checkpoints, previewData }
+  return { chats: chats + recordings, checkpoints, previewData: previewData + remotePreviewData }
 }
 
 /** Removes everything in `dir` except the named entries. */
@@ -56,9 +62,12 @@ async function clearDir(dir: string, keep: Set<string>) {
 export async function clearStorage(kind: StorageKind, openRoots: string[]) {
   if (kind === 'previewData') {
     const preview = session.fromPartition(PREVIEW_PARTITION)
+    const remotePreview = session.fromPartition(REMOTE_PREVIEW_PARTITION)
     const cleared = await Promise.allSettled([
       preview.clearStorageData(),
       preview.clearCache(),
+      remotePreview.clearStorageData(),
+      remotePreview.clearCache(),
       erasePhones(),
     ])
     for (const each of cleared) if (each.status === 'rejected') throw each.reason

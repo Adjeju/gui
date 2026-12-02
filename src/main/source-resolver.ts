@@ -19,7 +19,42 @@ export interface SourceLocation {
   approximate: boolean // true when no real source map was applied
 }
 
+export interface ResolveOptions {
+  /** Exact `scheme://host[:port]` origin approved for remote source-map fetching. */
+  allowedOrigin?: string
+  /**
+   * Remote dev server: files live on the remote machine, not Gui's local disk, so skip local
+   * `realpathSync` / `stat` checks after normalizing/mapping paths.
+   */
+  remote?: boolean
+  /** Optional mapper override for unit testing without spawning a worker. */
+  map?: (
+    scriptUrl: string,
+    line: number,
+    column: number,
+    allowedOrigin?: string,
+  ) => Promise<MappedPosition | null>
+}
+
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '0.0.0.0'])
+
+function exactOrigin(origin: string | undefined): string | null {
+  if (!origin) return null
+  try {
+    const parsed = new URL(origin)
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      parsed.username ||
+      parsed.password ||
+      parsed.origin === 'null'
+    ) {
+      return null
+    }
+    return parsed.origin === origin ? parsed.origin : null
+  } catch {
+    return null
+  }
+}
 
 const FRAME_WITH_FN = /^\s*at\s+(?<fn>.+?)\s+\((?<url>.+):(?<line>\d+):(?<col>\d+)\)\s*$/
 const FRAME_BARE = /^\s*at\s+(?:async\s+)?(?<url>\S.*):(?<line>\d+):(?<col>\d+)\s*$/
@@ -76,8 +111,16 @@ export function isFrameworkFrame(frame: StackFrame): boolean {
   return frame.functionName !== undefined && FRAMEWORK_FN.test(frame.functionName)
 }
 
-export function normalizeSourcePath(source: string, projectRoot: string): string | null {
-  const roots = projectRoots(projectRoot)
+export function normalizeSourcePath(
+  source: string,
+  projectRoot: string | null,
+  remote = false,
+): string | null {
+  const roots = remote
+    ? remoteProjectRoots(projectRoot)
+    : projectRoot
+      ? projectRoots(projectRoot)
+      : []
   let s = source.trim().replace(/\\/g, '/')
   // Turbopack module idents can carry a " [app-client] (ecmascript)" suffix
   s = s.replace(/\s+\[[^\]]+\](?:\s+\([^)]*\))*\s*$/, '')
@@ -88,7 +131,7 @@ export function normalizeSourcePath(source: string, projectRoot: string): string
     return rest.startsWith('[project]/') ? cleanRelative(rest.slice('[project]/'.length)) : null
   }
   if (lower.startsWith('webpack-internal://')) {
-    return fromWebpackPath(s.slice('webpack-internal://'.length).replace(/^\/+/, ''), roots)
+    return fromWebpackPath(s.slice('webpack-internal://'.length).replace(/^\/+/, ''), roots, remote)
   }
   if (lower.startsWith('webpack://')) {
     let rest = s.slice('webpack://'.length)
@@ -98,18 +141,21 @@ export function normalizeSourcePath(source: string, projectRoot: string): string
     } else if (!rest.startsWith('.')) {
       rest = rest.replace(/^[^/]*\/?/, '') // drop namespace, e.g. _N_E
     }
-    return fromWebpackPath(rest, roots)
+    return fromWebpackPath(rest, roots, remote)
   }
   if (lower.startsWith('file://')) {
     try {
-      return fromAbsolute(fileURLToPath(stripQuery(s)), roots)
+      const fsPath = remote
+        ? safeDecode(new URL(stripQuery(s)).pathname)
+        : fileURLToPath(stripQuery(s))
+      return fromAbsolute(fsPath, roots, remote)
     } catch {
       return null
     }
   }
   if (/^https?:\/\//.test(lower)) {
     try {
-      return fromRootedPath(safeDecode(new URL(s).pathname), roots)
+      return fromRootedPath(safeDecode(new URL(s).pathname), roots, remote)
     } catch {
       return null
     }
@@ -117,7 +163,7 @@ export function normalizeSourcePath(source: string, projectRoot: string): string
   if (SCHEME.test(s) && !WINDOWS_ABS.test(s)) return null
 
   s = stripQuery(s)
-  if (s.startsWith('/') || WINDOWS_ABS.test(s)) return fromRootedPath(s, roots)
+  if (s.startsWith('/') || WINDOWS_ABS.test(s)) return fromRootedPath(s, roots, remote)
   return cleanRelative(s)
 }
 
@@ -125,45 +171,85 @@ export function normalizeSourcePath(source: string, projectRoot: string): string
  * A filesystem path a page reported (absolute, or relative to the root) as a path
  * relative to `projectRoot`; null when it's outside the root or in node_modules.
  */
-export function projectRelativePath(path: string, projectRoot: string): string | null {
+export function projectRelativePath(
+  path: string,
+  projectRoot: string | null,
+  remote = false,
+): string | null {
   const s = path.trim().replace(/\\/g, '/')
-  if (s.startsWith('/') || WINDOWS_ABS.test(s)) return fromAbsolute(s, projectRoots(projectRoot))
+  const roots = remote
+    ? remoteProjectRoots(projectRoot)
+    : projectRoot
+      ? projectRoots(projectRoot)
+      : []
+  if (s.startsWith('/') || WINDOWS_ABS.test(s)) return fromAbsolute(s, roots, remote)
   return SCHEME.test(s) ? null : cleanRelative(s)
 }
 
 /**
  * `origin` restricts which server we fetch scripts and maps from. Stacks come from
  * the previewed page, so without it a page could make us probe any loopback port.
+ * `options.allowedOrigin` permits fetching from one exact remote dev-server origin.
  */
 export async function resolveFrame(
   frame: StackFrame,
-  projectRoot: string,
+  projectRoot: string | null,
   origin?: string,
+  options: ResolveOptions = {},
 ): Promise<SourceLocation | null> {
   try {
     const { url, line, column } = frame
     if (!Number.isInteger(line) || line < 1) return null
+    const remote = options.remote === true
+    const allowedOrigin = exactOrigin(options.allowedOrigin) ?? undefined
 
     if (/^webpack-internal:/i.test(url)) {
-      return await locate(normalizeSourcePath(url, projectRoot), line, undefined, true, projectRoot)
+      return await locate(
+        normalizeSourcePath(url, projectRoot, remote),
+        line,
+        undefined,
+        true,
+        projectRoot,
+        remote,
+      )
     }
 
     if (/^https?:/i.test(url)) {
       const parsed = new URL(url)
-      if (!LOCAL_HOSTS.has(parsed.hostname)) return null
+      const isAllowed =
+        LOCAL_HOSTS.has(parsed.hostname) ||
+        (allowedOrigin !== undefined && parsed.origin === allowedOrigin)
+      if (!isAllowed) return null
+      const mapper = options.map ?? mapPosition
       const mapped =
-        !origin || parsed.origin === origin ? await mapPosition(parsed.href, line, column) : null
+        !origin || parsed.origin === origin
+          ? await mapper(parsed.href, line, column, allowedOrigin)
+          : null
       if (mapped) {
-        const rel = normalizeSourcePath(mapped.source, projectRoot)
-        const loc = await locate(rel, mapped.line, mapped.column, false, projectRoot)
+        const rel = normalizeSourcePath(mapped.source, projectRoot, remote)
+        const loc = await locate(rel, mapped.line, mapped.column, false, projectRoot, remote)
         if (loc) return loc
       }
       // e.g. Vite serving /src/App.tsx without a usable map
-      return await locate(normalizeSourcePath(url, projectRoot), line, undefined, true, projectRoot)
+      return await locate(
+        normalizeSourcePath(url, projectRoot, remote),
+        line,
+        undefined,
+        true,
+        projectRoot,
+        remote,
+      )
     }
 
-    if (/^file:/i.test(url) || isAbsolute(url)) {
-      return await locate(normalizeSourcePath(url, projectRoot), line, undefined, true, projectRoot)
+    if (/^file:/i.test(url) || isAbsolute(url) || (remote && url.startsWith('/'))) {
+      return await locate(
+        normalizeSourcePath(url, projectRoot, remote),
+        line,
+        undefined,
+        true,
+        projectRoot,
+        remote,
+      )
     }
     return null
   } catch {
@@ -173,12 +259,13 @@ export async function resolveFrame(
 
 export async function resolveStack(
   stack: string,
-  projectRoot: string,
+  projectRoot: string | null,
   origin?: string,
+  options: ResolveOptions = {},
 ): Promise<SourceLocation | null> {
   for (const frame of parseStack(stack)) {
     if (isFrameworkFrame(frame)) continue
-    const loc = await resolveFrame(frame, projectRoot, origin)
+    const loc = await resolveFrame(frame, projectRoot, origin, options)
     if (loc) return loc
   }
   return null
@@ -208,6 +295,13 @@ function projectRoots(projectRoot: string): string[] {
   }
 }
 
+function remoteProjectRoots(projectRoot: string | null): string[] {
+  const trimmed = projectRoot?.trim()
+  if (!trimmed) return []
+  const normalized = posix.normalize(trimmed.replace(/\\/g, '/')).replace(/\/+$/, '')
+  return normalized ? [normalized] : []
+}
+
 function cleanRelative(value: string): string | null {
   const rel = posix.normalize(value.replace(/\\/g, '/')).replace(/^(?:\.\/)+/, '')
   if (!rel || rel === '.' || rel === '..' || rel.startsWith('../') || rel.startsWith('/'))
@@ -216,7 +310,24 @@ function cleanRelative(value: string): string | null {
   return rel
 }
 
-function relativeToRoots(abs: string, roots: string[]): string | null {
+function cleanRemoteAbsolute(value: string): string | null {
+  const normalized = posix.normalize(value.replace(/\\/g, '/'))
+  if (!normalized || normalized === '/' || normalized.split('/').includes('node_modules'))
+    return null
+  if (normalized.split('/').includes('..')) return null
+  return normalized
+}
+
+function relativeToRoots(abs: string, roots: string[], remote = false): string | null {
+  if (remote) {
+    const absPosix = posix.normalize(abs.replace(/\\/g, '/'))
+    for (const root of roots) {
+      const rel = posix.relative(root, absPosix)
+      if (!rel || rel === '..' || rel.startsWith('../') || posix.isAbsolute(rel)) continue
+      return rel
+    }
+    return null
+  }
   for (const root of roots) {
     const rel = relative(root, abs)
     if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) continue
@@ -225,26 +336,36 @@ function relativeToRoots(abs: string, roots: string[]): string | null {
   return null
 }
 
-function fromAbsolute(abs: string, roots: string[]): string | null {
-  const rel = relativeToRoots(abs, roots)
-  return rel === null ? null : cleanRelative(rel)
+function fromAbsolute(abs: string, roots: string[], remote = false): string | null {
+  const rel = relativeToRoots(abs, roots, remote)
+  if (rel !== null) return cleanRelative(rel)
+  if (remote && roots.length === 0) return cleanRemoteAbsolute(abs)
+  return null
 }
 
 // A leading-slash path is either an absolute fs path or a dev-server URL path (Vite's /src/x.tsx)
-function fromRootedPath(path: string, roots: string[]): string | null {
-  if (path.startsWith('/@fs/')) return fromAbsolute(path.slice('/@fs'.length), roots)
+function fromRootedPath(path: string, roots: string[], remote = false): string | null {
+  if (path.startsWith('/@fs/')) return fromAbsolute(path.slice('/@fs'.length), roots, remote)
   if (path.startsWith('/@')) return null
-  const rel = relativeToRoots(path, roots)
+  const rel = relativeToRoots(path, roots, remote)
   if (rel !== null) return cleanRelative(rel)
   if (WINDOWS_ABS.test(path)) return null
   const first = path.split('/')[1]
-  if (roots.some((root) => root.split(sep).filter(Boolean)[0] === first)) return null
+  if (
+    roots.some((root) =>
+      remote
+        ? root.split('/').filter(Boolean)[0] === first
+        : root.split(sep).filter(Boolean)[0] === first,
+    )
+  ) {
+    return null
+  }
   return cleanRelative(path.slice(1))
 }
 
-function fromWebpackPath(value: string, roots: string[]): string | null {
+function fromWebpackPath(value: string, roots: string[], remote = false): string | null {
   const rest = stripQuery(value).replace(/^(?:\([^)]*\)\/)+/, '') // layer prefix, e.g. (app-pages-browser)/
-  return rest.startsWith('/') ? fromAbsolute(rest, roots) : cleanRelative(rest)
+  return rest.startsWith('/') ? fromAbsolute(rest, roots, remote) : cleanRelative(rest)
 }
 
 // Turbopack's [project] can be a monorepo root above projectRoot; also try stripping a leading
@@ -273,9 +394,16 @@ async function locate(
   line: number,
   column: number | undefined,
   approximate: boolean,
-  projectRoot: string,
+  projectRoot: string | null,
+  remote = false,
 ): Promise<SourceLocation | null> {
   if (!rel) return null
+  if (remote) {
+    return column === undefined
+      ? { file: rel, line, approximate }
+      : { file: rel, line, column, approximate }
+  }
+  if (!projectRoot) return null
   for (const file of candidatePaths(rel, projectRoot)) {
     if (!(await isFile(join(projectRoot, file)))) continue
     return column === undefined ? { file, line, approximate } : { file, line, column, approximate }
@@ -284,6 +412,8 @@ async function locate(
 }
 
 /** Main only exchanges small positions; parsing and map caches live in the worker. */
-function mapPosition(scriptUrl: string, line: number, column: number) {
-  return mapWorker.run({ scriptUrl, line, column }).catch(() => null)
+function mapPosition(scriptUrl: string, line: number, column: number, allowedOrigin?: string) {
+  return mapWorker
+    .run({ scriptUrl, line, column, ...(allowedOrigin ? { allowedOrigin } : {}) })
+    .catch(() => null)
 }

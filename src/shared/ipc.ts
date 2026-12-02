@@ -99,6 +99,7 @@ export const Invoke = {
   saveCustomAgent: 'settings:save-custom-agent',
   deleteCustomAgent: 'settings:delete-custom-agent',
   untrustProject: 'settings:untrust-project',
+  untrustRemoteOrigin: 'settings:untrust-remote-origin',
   resetStartCommand: 'settings:reset-start-command',
   clearRecent: 'settings:clear-recent',
   clearStorage: 'settings:clear-storage',
@@ -929,6 +930,8 @@ export interface GuiApi {
   openCustomAgentsFile(): void
   /** The project's dev script will ask before running again */
   untrustProject(root: string): Promise<void>
+  /** The remote preview origin will ask before opening again */
+  untrustRemoteOrigin(origin: string): Promise<void>
   /** The project starts with the command Gui detects again */
   resetStartCommand(root: string): Promise<void>
   clearRecent(): Promise<void>

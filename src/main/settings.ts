@@ -17,7 +17,12 @@ import { clearUsage } from './analytics'
 import { archiveStoredChat, historyFile } from './history'
 import { windowChrome } from './os'
 import { outsideAgentsState, refreshOutsideTailscale } from './outside-agents'
-import { getPrefs, prefsEvents, setPrefs } from './prefs'
+import {
+  getPrefs,
+  prefsEvents,
+  untrustRemoteOrigin as removeTrustedRemoteOrigin,
+  setPrefs,
+} from './prefs'
 import {
   clearRecent as clearRecentFile,
   loadRecent,
@@ -119,6 +124,7 @@ async function buildState(): Promise<SettingsState> {
     customAgents: custom.entries,
     customAgentsError: custom.error,
     trustedProjects,
+    trustedRemoteOrigins: prefs.trustedRemoteOrigins,
     startCommands,
     recentProjects,
     storage,
@@ -224,6 +230,12 @@ export async function deleteCustom(name: string) {
 export async function untrustProject(root: string) {
   await untrust(root)
   for (const tab of allTabs()) if (tab.projectRoot === root) void tab.retryStartup()
+  await refreshSettings()
+}
+
+/** The remote preview origin will ask again next time an outside agent requests it. */
+export async function untrustRemoteOrigin(origin: string) {
+  removeTrustedRemoteOrigin(origin)
   await refreshSettings()
 }
 

@@ -30,6 +30,7 @@ import {
   Ellipsis,
   FolderOpen,
   FolderPlus,
+  Globe,
   type IconComponent,
   Info,
   KeyRound,
@@ -236,6 +237,39 @@ function CanvasMessage({ state }: { state: WindowState }) {
   // With the app up, a phone has the canvas: its screen, or the card until there is one.
   if (preview.target !== 'web' && appUp(state)) {
     return <PhoneCard kind={preview.target} device={preview.device} />
+  }
+
+  if (state.remote) {
+    if (preview.error) {
+      return (
+        <SetupCard
+          icon={TriangleAlert}
+          tone="danger"
+          heading="Remote preview couldn’t load"
+          detail={preview.error.message}
+          note={preview.error.detail}
+          actions={
+            <Button variant="primary" onClick={() => gui.reload()}>
+              Try again
+            </Button>
+          }
+        />
+      )
+    }
+    if (!preview.visible) {
+      return (
+        <SetupCard
+          icon="loading"
+          heading="Loading remote preview…"
+          detail={
+            <span className="font-mono select-text break-all">
+              {preview.url ?? state.remote.url}
+            </span>
+          }
+        />
+      )
+    }
+    return null
   }
 
   if (setup?.apps) return <AppChooser apps={setup.apps} />
@@ -1222,8 +1256,8 @@ function EmptyState({ state }: { state: WindowState }) {
 }
 
 /**
- * An agent outside Gui asks to open a folder Gui hasn't opened (main/outside-open.ts): the
- * user says yes or no here. Opening it runs nothing yet; its start card asks for that.
+ * An agent outside Gui asks to open a folder or remote preview URL Gui hasn't trusted yet
+ * (main/outside-open.ts): the user says yes or no here.
  */
 function OpenRequestCard({
   request,
@@ -1233,6 +1267,34 @@ function OpenRequestCard({
   home: string
 }) {
   const answer = (open: boolean) => gui.answerOpenRequest(request.id, open)
+  if (request.kind === 'url') {
+    const showFullUrl = request.url !== request.origin && request.url !== `${request.origin}/`
+    return (
+      <SetupCard
+        icon={Globe}
+        heading="Preview this remote server?"
+        detail="An agent outside Gui asked to open this address in an isolated remote preview tab. Gui remembers approved origins and won’t run local code."
+        actions={
+          <>
+            <Button variant="primary" onClick={() => answer(true)}>
+              Open Preview
+            </Button>
+            <Button onClick={() => answer(false)}>Don’t Open</Button>
+          </>
+        }
+      >
+        <div className="flex min-w-0 flex-col gap-1 text-small text-muted">
+          {request.title && <p className="truncate font-medium text-fg">{request.title}</p>}
+          <p className="min-w-0 break-all font-mono select-text">{request.origin}</p>
+          {showFullUrl && (
+            <p className="min-w-0 break-all font-mono text-caption text-subtle select-text">
+              {request.url}
+            </p>
+          )}
+        </div>
+      </SetupCard>
+    )
+  }
   return (
     <SetupCard
       icon={FolderOpen}

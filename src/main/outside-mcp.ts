@@ -20,6 +20,7 @@ import {
 } from './mcp-server'
 import type { OpenRequest } from './outside-open'
 import { describeSelection } from './prompt'
+import { parseRemotePreviewUrl } from './remote-url'
 
 // Gui's tools for agents outside Gui (Claude Code, Codex, Cursor in the user's terminal or
 // editor), the way a design app serves its canvas: one fixed address on loopback, a token the
@@ -37,13 +38,20 @@ export const STATUS_TOOL = 'gui_status'
 export const LIST_TOOL = 'gui_list'
 /** Opens one, without a chat (outside-open.ts); works with nothing open. */
 export const OPEN_TOOL = 'gui_open'
+/** Opens a remote dev server URL in an isolated remote preview tab; works with nothing open. */
+export const OPEN_URL_TOOL = 'gui_open_url'
 /** What the user picked in design mode, as Gui's own agent gets it with their message. */
 export const SELECTION_TOOL = 'gui_selection'
 
 /** Gui's own tools for other agents, beside the ones its own agents have. */
-type OutsideOnly = typeof STATUS_TOOL | typeof LIST_TOOL | typeof OPEN_TOOL | typeof SELECTION_TOOL
+type OutsideOnly =
+  | typeof STATUS_TOOL
+  | typeof LIST_TOOL
+  | typeof OPEN_TOOL
+  | typeof OPEN_URL_TOOL
+  | typeof SELECTION_TOOL
 /** These answer with nothing open: they're how the agent gets something open. */
-const ANYWHERE: ReadonlySet<string> = new Set([LIST_TOOL, OPEN_TOOL])
+const ANYWHERE: ReadonlySet<string> = new Set([LIST_TOOL, OPEN_TOOL, OPEN_URL_TOOL])
 
 /**
  * Every tool other agents get, by name: nothing else is ever served to them, so a new tool
@@ -57,6 +65,7 @@ export const OUTSIDE_TOOL_NAMES = [
   STATUS_TOOL,
   LIST_TOOL,
   OPEN_TOOL,
+  OPEN_URL_TOOL,
   SELECTION_TOOL,
   'preview_screenshot',
   'preview_snapshot',
@@ -100,14 +109,16 @@ const TAB_ID_SCHEMA = z
     'Optional open tab id (from gui_list openTabs or gui_status) to target without changing focus; omit for the focused tab',
   )
 
-/** What the calls act on: an open project or canvas tab in Gui, as it is now. */
+/** What the calls act on: an open project, canvas, or remote preview tab in Gui, as it is now. */
 export interface OutsideTarget {
   /** Stable id of the ProjectTab holding this opening */
   tabId: string
-  kind: 'canvas' | 'project'
+  kind: 'canvas' | 'project' | 'remote'
   name: string
-  /** Its folder */
+  /** Its folder (or optional remote folder path metadata for remote targets; empty if unset) */
   root: string
+  /** The remote preview URL (set for `'remote'` targets) */
+  url?: string
   /** The preview (and a project's dev server), in a line or two */
   preview: () => string
   /** False once this opening has closed or been replaced (ProjectResources `stillCurrent`) */
@@ -124,12 +135,13 @@ export interface OutsideTarget {
   settled?: () => void
 }
 
-/** Summary of an open project or canvas tab, for gui_list's `openTabs`. */
+/** Summary of an open project, canvas, or remote preview tab, for gui_list's `openTabs`. */
 export interface OpenOutsideTab {
   tabId: string
-  kind: 'canvas' | 'project'
+  kind: 'canvas' | 'project' | 'remote'
   name: string
   root: string
+  url?: string
   focused: boolean
 }
 
@@ -165,18 +177,51 @@ export interface OutsideOpener {
   open(request: OpenRequest): Promise<OutsideTarget>
 }
 
-/** The tools that work on a canvas, and those that work in a project. */
-const AVAILABLE = {
+/** The tools that work on a canvas, in a local project, and in a remote preview tab. */
+const REMOTE_TOOLS = [
+  STATUS_TOOL,
+  SELECTION_TOOL,
+  'preview_screenshot',
+  'preview_snapshot',
+  'preview_inspect',
+  'preview_console',
+  'preview_motion',
+  'preview_click',
+  'preview_hover',
+  'preview_type',
+  'preview_press',
+  'preview_scroll',
+  'preview_wait',
+  'preview_point',
+  'preview_guides',
+  'preview_navigate',
+  'preview_back',
+  'preview_reload',
+  'preview_device',
+  'recording_frames',
+  'recording_timeline',
+  'recording_narration',
+] as const
+
+const AVAILABLE: Record<OutsideTarget['kind'], ReadonlySet<string>> = {
   canvas: new Set<string>([STATUS_TOOL, SELECTION_TOOL, ...sessionToolNames(true)]),
   project: new Set<string>([STATUS_TOOL, SELECTION_TOOL, ...sessionToolNames(false)]),
-} as const
+  remote: new Set<string>(REMOTE_TOOLS),
+}
 
 const quoted = (name: string) => `“${name.replace(/\s+/g, ' ').slice(0, 120)}”`
 
 function wrongKind(tool: string, target: OutsideTarget, targeted = false) {
-  const needs = target.kind === 'canvas' ? 'a project' : 'a canvas'
+  const needs = tool.startsWith('canvas_')
+    ? 'a canvas'
+    : tool === 'dev_server_logs'
+      ? 'a project'
+      : target.kind === 'canvas'
+        ? 'a project'
+        : 'a canvas'
   const where = targeted ? `tab ${target.tabId} has` : 'the focused Gui window has'
-  return `${tool} works in ${needs}; ${where} the ${target.kind} ${quoted(target.name)} open.`
+  const kindLabel = target.kind === 'remote' ? 'remote preview' : target.kind
+  return `${tool} works in ${needs}; ${where} the ${kindLabel} ${quoted(target.name)} open.`
 }
 
 interface CallContext {
@@ -294,10 +339,12 @@ export function describeTarget(
 ) {
   const host = info.host ?? hostname()
   const where = info.targeted ? 'open in Gui' : 'open in the focused Gui window'
+  const kindLabel = target.kind === 'remote' ? 'remote preview' : target.kind
   const lines = [
-    `Calls act on the ${target.kind} ${quoted(target.name)}, ${where}.`,
+    `Calls act on the ${kindLabel} ${quoted(target.name)}, ${where}.`,
     `Tab: ${target.tabId}`,
-    `Folder: ${target.root}`,
+    ...(target.url ? [`URL: ${target.url}`] : []),
+    ...(target.root ? [`Folder: ${target.root}`] : []),
     `Host: ${host}`,
   ]
   if (info.tailscaleHost) lines.push(`Tailscale: ${info.tailscaleHost}`)
@@ -309,9 +356,9 @@ export function describeTarget(
   return lines.join('\n')
 }
 
-export const OUTSIDE_INSTRUCTIONS = `Gui is a ${IS_MAC ? 'Mac' : 'desktop'} app for designing real interfaces. These tools act on what is open in the focused Gui window: a canvas or a project. Call gui_status first to see which, and again when the user switches. With nothing open, gui_list lists Gui's projects, canvases, and open tabs, and gui_open opens one. Pass optional \`tabId\` (from gui_list or gui_status) to target a specific open tab without changing focus.
+export const OUTSIDE_INSTRUCTIONS = `Gui is a ${IS_MAC ? 'Mac' : 'desktop'} app for designing real interfaces. These tools act on what is open in the focused Gui window: a canvas, a project, or a remote preview. Call gui_status first to see which, and again when the user switches. With nothing open, gui_list lists Gui's projects, canvases, and open tabs. Use gui_open for a local project or canvas on the same machine as Gui, or gui_open_url to preview a dev server running on a remote machine over Tailscale (or a loopback URL) in an isolated tab. Pass optional \`tabId\` (from gui_list or gui_status) to target a specific open tab without changing focus.
 A canvas is a board of frames; each frame is one HTML page (frames/<id>.html in the canvas folder). Place, size and remove frames with the canvas_ tools, and write their pages yourself.
-In a project, the preview shows the user's app from its dev server.
+In a project or remote preview, the preview shows the user's app from its dev server.
 When the user says "this" or "here", gui_selection gives what they picked in Gui's design mode.
 The user watches the preview as you act. Screenshot (canvas_screenshot, preview_screenshot) to check your work.`
 
@@ -348,7 +395,7 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
     {
       title: 'See what Gui has open',
       description:
-        'Which project or canvas the other Gui tools act on (the one in the focused Gui window, or a specific `tabId`): its tab id, name, whether it is a canvas or a project, its folder, the machine host, and what the preview shows (a project: whether its dev server is up). Call it first.',
+        'Which project, canvas, or remote preview the other Gui tools act on (the one in the focused Gui window, or a specific `tabId`): its tab id, name, kind (`canvas`, `project`, or `remote`), URL (for remote previews), folder, machine host, and what the preview shows. Call it first.',
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
@@ -365,9 +412,9 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
   tools.registerTool(
     LIST_TOOL,
     {
-      title: "List Gui's projects and canvases",
+      title: "List Gui's projects, canvases, and open tabs",
       description:
-        "Gui's recent canvases (id, name, folder) and projects (name, folder), which one the other tools act on now (`current`, null with nothing open), every currently open tab (`openTabs`, with `tabId` and `focused`), and the machine host. Open one with gui_open.",
+        "Gui's recent canvases (id, name, folder) and projects (name, folder), which one the other tools act on now (`current`, null with nothing open), every currently open tab (`openTabs`, with `tabId`, `focused`, and `url` for remote tabs), and the machine host. Open a local folder/canvas with gui_open, or a remote dev server over Tailscale with gui_open_url.",
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
@@ -390,15 +437,17 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
                     kind: liveFocused.kind,
                     name: liveFocused.name,
                     root: liveFocused.root,
+                    ...(liveFocused.url ? { url: liveFocused.url } : {}),
                     focused: true,
                   },
                 ]
               : []
-        ).map(({ tabId, kind, name, root, focused: isFocused }) => ({
+        ).map(({ tabId, kind, name, root, url, focused: isFocused }) => ({
           tabId,
           kind,
           name,
-          folder: root,
+          ...(root || kind !== 'remote' ? { folder: root } : {}),
+          ...(url ? { url } : {}),
           focused: isFocused,
         }))
         const info = hostInfo()
@@ -411,7 +460,10 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
               ? {
                   kind: liveFocused.kind,
                   name: liveFocused.name,
-                  folder: liveFocused.root,
+                  ...(liveFocused.root || liveFocused.kind !== 'remote'
+                    ? { folder: liveFocused.root }
+                    : {}),
+                  ...(liveFocused.url ? { url: liveFocused.url } : {}),
                   tabId: liveFocused.tabId,
                 }
               : null,
@@ -449,6 +501,49 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
         const opened = await context.opener.open(
           canvas !== undefined ? { canvas } : { folder: folder ?? '' },
         )
+        return text(describeTarget(opened, hostInfo()))
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  )
+  tools.registerTool(
+    OPEN_URL_TOOL,
+    {
+      title: 'Open a remote dev server URL in Gui',
+      description:
+        'Opens a running remote dev server URL (over Tailscale `*.ts.net`, `100.64.0.0/10`, `fd7a:115c:a1e0::/48`, or loopback) in an isolated remote preview tab without Gui’s chat or local dev server. Use this when the dev server runs on another machine than Gui (use gui_open for local folders on Gui’s machine). First-time origins ask the user once in Gui and fail if declined. Reuses an open tab with the same origin. Returns what gui_status returns (including `Tab:` for `tabId` targeting).',
+      inputSchema: {
+        url: z
+          .string()
+          .min(1)
+          .max(2048)
+          .describe('Tailscale or loopback http(s) URL of the running remote dev server'),
+        title: z
+          .string()
+          .min(1)
+          .max(120)
+          .optional()
+          .describe('Optional tab label (e.g. "my-app · hp-server")'),
+        root: z
+          .string()
+          .min(1)
+          .max(4096)
+          .optional()
+          .describe(
+            'Optional remote folder path metadata for reference (never accessed on local disk)',
+          ),
+      },
+      annotations: { readOnlyHint: false, openWorldHint: false },
+    },
+    async ({ url, title, root }: { url: string; title?: string; root?: string }) => {
+      try {
+        const parsed = parseRemotePreviewUrl(url)
+        const opened = await context.opener.open({
+          url: parsed.url,
+          ...(title !== undefined ? { title } : {}),
+          ...(root !== undefined ? { root } : {}),
+        })
         return text(describeTarget(opened, hostInfo()))
       } catch (error) {
         return failure(error)

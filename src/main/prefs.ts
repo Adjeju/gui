@@ -19,6 +19,7 @@ import {
 } from '../shared/types'
 import { asidePath } from './atomic-file'
 import { CoalescedFile, diskFile } from './coalesced-file'
+import { parseRemotePreviewUrl } from './remote-url'
 
 export interface ChatSize {
   width: number
@@ -72,6 +73,8 @@ export interface Prefs {
   outsideAgents: boolean
   /** Opt-in: allow this machine's Tailscale hostname in outside MCP Host header checks */
   outsideAgentsTailscale: boolean
+  /** Remote preview origins approved for `gui_open_url` without asking again */
+  trustedRemoteOrigins: string[]
   /** Where the last new canvas went, where New Canvas's sheet starts; null for Gui's own data */
   canvasFolder: string | null
   /** Canvases (their folders) committed to their git repo after each turn, without asking */
@@ -111,6 +114,7 @@ const DEFAULTS: Prefs = {
   previewTargets: {},
   outsideAgents: false,
   outsideAgentsTailscale: false,
+  trustedRemoteOrigins: [],
   canvasFolder: null,
   commitAfterTurn: [],
   notifyWhenWaiting: true,
@@ -161,6 +165,23 @@ function roots(value: unknown): string[] {
   return [...new Set(paths)]
 }
 
+/** Valid remote preview origins (`scheme://host[:port]`), each once. */
+function isValidRemoteOrigin(value: string): boolean {
+  try {
+    return parseRemotePreviewUrl(value).origin === value
+  } catch {
+    return false
+  }
+}
+
+function remoteOrigins(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const origins = value.filter(
+    (origin): origin is string => typeof origin === 'string' && isValidRemoteOrigin(origin),
+  )
+  return [...new Set(origins)]
+}
+
 /** Each project's guides, the well-formed ones only. */
 function guides(value: unknown): Prefs['guides'] {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
@@ -172,7 +193,9 @@ function guides(value: unknown): Prefs['guides'] {
   }
   return Object.fromEntries(
     Object.entries(value)
-      .filter(([root, list]) => isAbsolute(root) && Array.isArray(list))
+      .filter(
+        ([root, list]) => (isAbsolute(root) || isValidRemoteOrigin(root)) && Array.isArray(list),
+      )
       .map(([root, list]) => [
         root,
         (list as unknown[])
@@ -257,6 +280,7 @@ export function getPrefs(): Prefs {
       previewTargets: previewTargets(parsed.previewTargets),
       outsideAgents: parsed.outsideAgents === true,
       outsideAgentsTailscale: parsed.outsideAgentsTailscale === true,
+      trustedRemoteOrigins: remoteOrigins(parsed.trustedRemoteOrigins),
       canvasFolder:
         typeof parsed.canvasFolder === 'string' && isAbsolute(parsed.canvasFolder)
           ? parsed.canvasFolder
@@ -291,6 +315,7 @@ export function getPrefs(): Prefs {
       recentModels: [],
       guides: {},
       previewTargets: {},
+      trustedRemoteOrigins: [],
     }
   }
   return cached
@@ -355,4 +380,21 @@ export function recordRecentModel(entry: RecentModel) {
 
 export function savePreviewTarget(root: string, target: PreviewTarget) {
   setPrefs({ previewTargets: { ...getPrefs().previewTargets, [root]: target } })
+}
+
+export function isTrustedRemoteOrigin(origin: string): boolean {
+  return getPrefs().trustedRemoteOrigins.includes(origin)
+}
+
+export function trustRemoteOrigin(origin: string) {
+  if (!isValidRemoteOrigin(origin)) return
+  const current = getPrefs().trustedRemoteOrigins
+  if (current.includes(origin)) return
+  setPrefs({ trustedRemoteOrigins: [...current, origin] })
+}
+
+export function untrustRemoteOrigin(origin: string) {
+  const current = getPrefs().trustedRemoteOrigins
+  const next = current.filter((each) => each !== origin)
+  if (next.length !== current.length) setPrefs({ trustedRemoteOrigins: next })
 }

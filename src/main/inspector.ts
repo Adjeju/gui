@@ -449,7 +449,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     backendNodeId: number,
     projectRoot: string | null,
     devOrigin: string | null,
-    options: { screenshot?: boolean } = {},
+    options: { screenshot?: boolean; remote?: boolean; allowedOrigin?: string } = {},
   ): Promise<ElementContext> {
     await this.ready()
     // Page JavaScript that may wait for hydration; it holds no node ids, so it runs unlocked.
@@ -480,13 +480,21 @@ export class Inspector extends EventEmitter<InspectorEvents> {
       attributes[attrs[i]] = attrs[i + 1].slice(0, 300)
     }
     const html = outer.outerHTML
-    const reactSource = projectRoot ? await locateSource(react, projectRoot, devOrigin) : null
+    const remote = options.remote === true
+    const resolveSources = projectRoot !== null || remote
+    const reactSource = resolveSources
+      ? await locateSource(react, projectRoot, devOrigin, {
+          remote,
+          allowedOrigin: options.allowedOrigin,
+        })
+      : null
     // Pages React didn't render (Astro) can still name their source in dev-mode attributes.
     const source =
-      reactSource ?? (projectRoot ? await sourceFromAttributes(lineage, projectRoot) : null)
+      reactSource ??
+      (resolveSources ? await sourceFromAttributes(lineage, projectRoot, remote) : null)
     const reactStack = react?.componentStack ?? []
     const componentStack =
-      reactSource || reactStack.length > 0 || !projectRoot ? reactStack : fileStack(lineage)
+      reactSource || reactStack.length > 0 || !resolveSources ? reactStack : fileStack(lineage)
 
     return {
       id: randomUUID(),
@@ -991,14 +999,16 @@ const SERVER_FRAME = /(?:rsc|about):\/\/React\/[^/\s]+\/(.+?)\?\d+(?=:\d+:\d+)/g
 
 async function locateSource(
   react: ReactInfo | null,
-  projectRoot: string,
+  projectRoot: string | null,
   devOrigin: string | null,
+  options: { remote?: boolean; allowedOrigin?: string } = {},
 ): Promise<SourceLocation | null> {
   if (!react) return null
   const { debugSource, debugStack } = react
+  const remote = options.remote === true
   if (debugSource) {
-    const file = normalizeSourcePath(debugSource.fileName, projectRoot)
-    if (file && (await isFile(join(projectRoot, file)))) {
+    const file = normalizeSourcePath(debugSource.fileName, projectRoot, remote)
+    if (file && (remote || (projectRoot && (await isFile(join(projectRoot, file)))))) {
       return {
         file,
         line: debugSource.lineNumber,
@@ -1015,7 +1025,10 @@ async function locateSource(
       return inner
     }
   })
-  return resolveStack(unwrapped, projectRoot, devOrigin ?? undefined)
+  return resolveStack(unwrapped, projectRoot, devOrigin ?? undefined, {
+    remote,
+    allowedOrigin: options.allowedOrigin,
+  })
 }
 
 /** Records the nodes of a `DOM.setChildNodes` event: each one's parent and source tag. */
@@ -1054,7 +1067,8 @@ function sourceTag(attributes: string[]): SourceTag | null {
  */
 async function sourceFromAttributes(
   lineage: (SourceTag | null)[],
-  projectRoot: string,
+  projectRoot: string | null,
+  remote = false,
 ): Promise<SourceLocation | null> {
   let passedLibrary = false
   for (const tag of lineage.slice(0, SOURCE_ANCESTORS + 1)) {
@@ -1064,8 +1078,9 @@ async function sourceFromAttributes(
       continue
     }
     // Outside this root: a monorepo app's caller tries again from the repo root.
-    const file = projectRelativePath(tag.file, projectRoot)
-    if (!file || !(await isFile(join(projectRoot, file)))) return null
+    const file = projectRelativePath(tag.file, projectRoot, remote)
+    if (!file || (!remote && (!projectRoot || !(await isFile(join(projectRoot, file))))))
+      return null
     const loc = /^(\d{1,7})(?::(\d{1,7}))?$/.exec(tag.loc ?? '')
     const line = Number(loc?.[1])
     if (!loc || line < 1) return { file, line: 1, approximate: true }

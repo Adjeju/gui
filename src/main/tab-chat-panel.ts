@@ -245,7 +245,11 @@ export class ChatPanel {
 
   private get chatShown() {
     return (
-      this.tab.state.chatVisible && this.tab.hasProject && !this.tab.host.focusMode && !this.popout
+      !this.tab.state.remote &&
+      this.tab.state.chatVisible &&
+      this.tab.hasProject &&
+      !this.tab.host.focusMode &&
+      !this.popout
     )
   }
 
@@ -265,6 +269,7 @@ export class ChatPanel {
 
   /** ⌘B and the toolbar's chat button: shows or hides the chat, in whichever form it takes. */
   toggleChat() {
+    if (this.tab.state.remote) return
     if (this.popout) return this.focusChat()
     if (this.tab.host.focusMode) return this.focusChat()
     this.untuck()
@@ -281,12 +286,13 @@ export class ChatPanel {
   }
 
   focusMessageBox() {
-    if (!this.tab.hasProject) return
+    if (!this.tab.hasProject || this.tab.state.remote) return
     this.focusChat()
   }
 
   /** The message box's Show conversation: the panel grows, its message box keeping the keyboard. */
   expandChat() {
+    if (this.tab.state.remote) return
     if (this.consumeCatchClick()) return
     this.showConversation()
     this.focusChat()
@@ -867,6 +873,7 @@ export class ChatPanel {
   }
 
   focusChat() {
+    if (this.tab.state.remote) return
     this.tab.leaveFocusMode()
     this.cancelCollapse()
     this.untuck()
@@ -895,7 +902,7 @@ export class ChatPanel {
    * or ⌘B's hiding), docked, floating or popped out as it was.
    */
   focusAfterPick() {
-    if (!this.tab.hasProject) return
+    if (!this.tab.hasProject || this.tab.state.remote) return
     this.tab.leaveFocusMode()
     this.cancelCollapse()
     this.untuck()

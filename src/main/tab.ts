@@ -91,6 +91,7 @@ import {
   type RecentProject,
   type Rect,
   type RegionContext,
+  type RemotePreviewState,
   type SentImage,
   type SetupConsent,
   type StartCommandInput,
@@ -145,13 +146,13 @@ import { DWELL_MS } from './input-pace'
 import { Inspector } from './inspector'
 import { recordInstall } from './install-state'
 import { crashFailure, loadFailure } from './load-failure'
-import { isLoopback } from './loopback'
 import { describeTurns } from './mcp-app-tools'
 import { startMcpServer } from './mcp-server'
 import { NODE } from './node-paths'
 import { nodeRuntime } from './node-runtime'
 import { nodeRanges, nodeVersionIn, oldestAllowed, wantsGuiNode } from './node-version'
 import type { OutsideTarget } from './outside-mcp'
+import type { RemoteOpenSpec } from './outside-open'
 import { prefersReducedMotion } from './panel-flight'
 import type { ShownPhone } from './phone-tools'
 import { type Outlined, Picker } from './picker'
@@ -170,6 +171,7 @@ import { addRecent, loadRecent, recentSoFar, withChats } from './recent'
 import { type CursorFrame, CursorTrack } from './recording-cursor'
 import { RecordingTrace } from './recording-trace'
 import { Recordings } from './recordings'
+import { isAllowedAppUrl } from './remote-url'
 import { guardAppContents, loadRenderer, PRELOAD, PREVIEW_PRELOAD } from './renderer'
 import {
   createEnvFile,
@@ -201,7 +203,7 @@ import {
 } from './start-scripts'
 import { reloadsItself, StartWatch, startDirs, startSignature } from './start-watch'
 import { describeServer, logTail, startupFailure, startupReport } from './startup'
-import { PREVIEW_PARTITION } from './storage'
+import { PREVIEW_PARTITION, REMOTE_PREVIEW_PARTITION } from './storage'
 import { ChatPanel, type ChatPanelOwner } from './tab-chat-panel'
 import {
   appRoot,
@@ -370,6 +372,19 @@ const boardProject = (root: string, name: string): ProjectInfo => ({
   expo: null,
 })
 
+/** A remote preview tab as the tab's project: its origin key and display name, nothing local. */
+const remoteProject = (origin: string, name: string): ProjectInfo => ({
+  root: origin,
+  name,
+  packageManager: 'npm',
+  devCommand: null,
+  devScript: null,
+  appDir: null,
+  custom: null,
+  productionScript: null,
+  expo: null,
+})
+
 /**
  * A canvas's `canvas.json` in undo and redo (chat.ts `BoardLayout`): read
  * at each checkpoint, merged onto the board as it is (`mergeLayout`), and written once the
@@ -449,11 +464,12 @@ async function boardSettled(board: BoardSession) {
 export class ProjectTab implements ChatPanelOwner {
   readonly id = `tab-${++lastTabId}`
   host: TabHost
-  private readonly preview: WebContentsView
+  private preview: WebContentsView
+  private previewPartition: string
   readonly chatView: WebContentsView
-  private readonly inspector: Inspector
+  private inspector: Inspector
   /** The page at its viewport's size: a device frame's or zoomed Desktop's; none at 100%. */
-  private readonly emulation: ViewportEmulation
+  private emulation: ViewportEmulation
   /**
    * Each viewport's zoom, Desktop's at 100% and the frames (a canvas frame's own size too)
    * fitting until the user zooms.
@@ -541,11 +557,13 @@ export class ProjectTab implements ChatPanelOwner {
   }
   private readonly problems = new Problems()
   /** Picking over the preview: the overlay Gui draws it in, over the page. */
-  private readonly picker: Picker
+  private picker: Picker
   /** Rulers and guides over the preview (⇧R) */
-  private readonly guides: Guides
+  private guides: Guides
   /** The versions of an element the agent showed to flip through (docs/variations.md) */
-  private readonly variations: Variations
+  private variations: Variations
+  /** Queued Design-mode picks on a remote preview tab (where there is no Gui chat). */
+  private remoteSelection: Picked[] = []
   /** Each picked element's node (by pick id), to outline it; an area has none. */
   private readonly pickedNodes = new Map<string, number>()
   /** Picked on the phone since selecting started, and whether one is being read */
@@ -587,6 +605,8 @@ export class ProjectTab implements ChatPanelOwner {
   private phoneSent: { device: DeviceSession; url: string | null } | null = null
   disposed = false
   private opening: string | null = null
+  /** Remote origin currently opening in this tab, kept separate from local `opening` paths. */
+  private openingRemote: string | null = null
   /** Pending "after" capture and re-highlight of the element a finished turn edited. */
   private rehighlightTimer: NodeJS.Timeout | null = null
   /** Ends the agent's walkthrough a little after its turn did */
@@ -703,6 +723,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.host = host
     this.state = {
       project: null,
+      remote: null,
       devServer: idleDevServer(),
       serverErrors: 0,
       preview: {
@@ -743,18 +764,8 @@ export class ProjectTab implements ChatPanelOwner {
       recentBoards: null,
     }
 
-    this.preview = new WebContentsView({
-      webPreferences: {
-        preload: PREVIEW_PRELOAD,
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-        partition: PREVIEW_PARTITION,
-      },
-    })
-    this.preview.setVisible(false)
-    // Start from a committed blank page; tooling (and CDP clients) expect one.
-    this.preview.webContents.loadURL('about:blank').catch(() => undefined)
+    this.previewPartition = PREVIEW_PARTITION
+    this.preview = this.createPreviewView(PREVIEW_PARTITION)
 
     this.chatView = new WebContentsView({
       webPreferences: { preload: PRELOAD, sandbox: true, contextIsolation: true },
@@ -802,28 +813,8 @@ export class ProjectTab implements ChatPanelOwner {
     })
     this.panel = new ChatPanel(this)
     this.picker = new Picker(this.preview.webContents, this.inspector, () => this.emulation.scale)
-    this.guides = new Guides(this.preview, {
-      inspector: this.inspector,
-      scale: () => this.emulation.scale,
-      root: () => this.state.project?.root ?? null,
-      sendChrome: (channel, payload) => this.send(channel, payload),
-      relayout: () => {
-        this.patchPreview({ rulers: this.guides.on })
-        this.layout()
-      },
-    })
-    this.variations = new Variations({
-      inspector: this.inspector,
-      chat: () => this.resources.chat,
-      generation: () => this.resources.generation,
-      stillCurrent: (generation) => this.resources.stillCurrent(generation),
-      onApp: () => !this.website && isLoopback(this.preview.webContents.getURL()),
-      setBar: (bar) => {
-        this.placeBar()
-        this.picker.setBar(bar)
-      },
-      send: (text) => this.sendChatMessage(text, []),
-    })
+    this.guides = this.createGuides(this.preview, this.inspector)
+    this.variations = this.createVariations(this.inspector)
     this.problems.on('change', (problems) => {
       this.resources.chat?.setProblems(problems)
       const serverErrors = problems.filter((problem) => problem.source === 'server').length
@@ -853,6 +844,97 @@ export class ProjectTab implements ChatPanelOwner {
     void listBoards().then((recentBoards) => this.patch({ recentBoards }))
   }
 
+  /** Creates the preview WebContentsView with ONLY the preview preload (zero window.gui). */
+  private createPreviewView(partition: string): WebContentsView {
+    const view = new WebContentsView({
+      webPreferences: {
+        preload: PREVIEW_PRELOAD,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        partition,
+      },
+    })
+    view.setVisible(false)
+    // Start from a committed blank page; tooling (and CDP clients) expect one.
+    view.webContents.loadURL('about:blank').catch(() => undefined)
+    return view
+  }
+
+  private createGuides(preview: WebContentsView, inspector: Inspector) {
+    return new Guides(preview, {
+      inspector,
+      scale: () => this.emulation.scale,
+      root: () => this.state.remote?.origin ?? this.state.project?.root ?? null,
+      sendChrome: (channel, payload) => this.send(channel, payload),
+      relayout: () => {
+        this.patchPreview({ rulers: this.guides.on })
+        this.layout()
+      },
+    })
+  }
+
+  private createVariations(inspector: Inspector) {
+    return new Variations({
+      inspector,
+      chat: () => this.resources.chat,
+      generation: () => this.resources.generation,
+      stillCurrent: (generation) => this.resources.stillCurrent(generation),
+      onApp: () => !this.website && this.isAllowedPreviewUrl(this.preview.webContents.getURL()),
+      setBar: (bar) => {
+        this.placeBar()
+        this.picker.setBar(bar)
+      },
+      send: (text) => this.sendChatMessage(text, []),
+    })
+  }
+
+  /**
+   * Ensures the preview WebContentsView runs in `partition` (`PREVIEW_PARTITION` for local
+   * projects/canvases, `REMOTE_PREVIEW_PARTITION` for isolated remote previews).
+   */
+  private ensurePreviewPartition(partition: string) {
+    if (this.previewPartition === partition || this.disposed) return
+    const active = this.host.isActive(this)
+    if (active) {
+      const { contentView } = this.host.win
+      contentView.removeChildView(this.preview)
+      this.guides.unmount()
+      contentView.removeChildView(this.picker.view)
+    }
+    this.emulation.dispose()
+    this.picker.dispose()
+    this.guides.dispose()
+    this.inspector.dispose()
+    if (!this.preview.webContents.isDestroyed()) this.preview.webContents.close()
+
+    this.previewPartition = partition
+    this.preview = this.createPreviewView(partition)
+    this.inspector = new Inspector(this.preview.webContents, () => this.emulation.scale)
+    this.emulation = new ViewportEmulation(this.inspector)
+    this.picker = new Picker(this.preview.webContents, this.inspector, () => this.emulation.scale)
+    this.guides = this.createGuides(this.preview, this.inspector)
+    this.variations = this.createVariations(this.inspector)
+    this.bindPreview()
+
+    if (active) {
+      const { contentView } = this.host.win
+      const chatIndex = contentView.children.indexOf(this.chatView)
+      if (chatIndex === -1) {
+        contentView.addChildView(this.preview)
+        contentView.addChildView(this.picker.view)
+      } else {
+        contentView.addChildView(this.preview, chatIndex)
+        contentView.addChildView(this.picker.view, chatIndex + 1)
+      }
+    }
+  }
+
+  /** Whether `url` is allowed as this tab's app page (same-origin for remote; loopback for local). */
+  private isAllowedPreviewUrl(url: string | undefined) {
+    return isAllowedAppUrl(url, this.remoteOrigin)
+  }
+
   /** The page in this tab's preview, which only its own preload speaks for. */
   ownsPreview(wc: WebContents) {
     return wc === this.preview.webContents
@@ -868,9 +950,13 @@ export class ProjectTab implements ChatPanelOwner {
     )
   }
 
-  /** The tab strip's name for it: the project's, or the folder opening; null on the start screen. */
+  /** The tab strip's name for it: the project's, or the folder/origin opening; null on the start screen. */
   get title() {
-    return this.state.project?.name ?? (this.opening ? basename(this.opening) : null)
+    return (
+      this.state.project?.name ??
+      (this.opening ? basename(this.opening) : null) ??
+      this.openingRemote
+    )
   }
 
   /** What the tab strip shows next to the name; a waiting permission card comes first. */
@@ -1055,14 +1141,24 @@ export class ProjectTab implements ChatPanelOwner {
     }
   }
 
-  /** True as soon as a project starts opening, so a second open goes to a new tab. */
+  /** True as soon as a project or remote preview starts opening, so a second open goes to a new tab. */
   get hasProject() {
-    return this.state.project !== null || this.opening !== null
+    return this.state.project !== null || this.opening !== null || this.openingRemote !== null
   }
 
-  /** Root of the project open in (or opening in) this tab. */
+  /** Root of the local project or canvas open in (or opening in) this tab; null for remote tabs. */
   get projectRoot() {
-    return this.state.project?.root ?? this.opening
+    return this.state.remote ? null : (this.state.project?.root ?? this.opening)
+  }
+
+  /** Approved origin of a remote preview tab open in (or opening in) this tab; null otherwise. */
+  get remoteOrigin() {
+    return this.state.remote?.origin ?? this.openingRemote
+  }
+
+  /** Current preview URL (used for remote tab deduplication). */
+  get previewUrl() {
+    return this.state.preview.url ?? this.state.remote?.url ?? null
   }
 
   /**
@@ -1073,6 +1169,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.declineOpenRequest()
     const closed = this.closeProject()
     if (this.disposed) return
+    this.ensurePreviewPartition(PREVIEW_PARTITION)
     this.opening = root
     const resources = this.createProjectResources()
     this.resources = resources
@@ -1144,6 +1241,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.declineOpenRequest()
     const closed = this.closeProject()
     if (this.disposed) return
+    this.ensurePreviewPartition(PREVIEW_PARTITION)
     this.opening = root
     const resources = this.createProjectResources()
     this.resources = resources
@@ -1188,16 +1286,121 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /**
+   * Opens a validated remote dev server URL (`gui_open_url`) in an isolated preview partition
+   * (`REMOTE_PREVIEW_PARTITION`) without starting a DevServer, Checkpoints, ChatController,
+   * Terminals, or local MCP listener.
+   */
+  async openRemoteUrl({ url, origin, host, title, root }: RemoteOpenSpec) {
+    this.declineOpenRequest()
+    const closed = this.closeProject()
+    if (this.disposed) return
+    this.openingRemote = origin
+    const resources = this.createProjectResources()
+    this.resources = resources
+    const generation = resources.generation
+    const current = () => !this.disposed && resources.stillCurrent(generation)
+    let ready = false
+    try {
+      await closed
+      if (!current()) return
+      this.ensurePreviewPartition(REMOTE_PREVIEW_PARTITION)
+
+      const tools = this.createPreviewTools(resources, current, null, origin)
+      resources.previewTools = tools
+      const recordings = new Recordings(origin)
+      resources.recordings = recordings
+
+      const label = title?.trim() || host
+      const remote: RemotePreviewState = {
+        origin,
+        url,
+        host,
+        root: root?.trim() || null,
+        pickedCount: 0,
+      }
+      this.remoteSelection = []
+      this.chatHeldHidden = false
+      this.patch({
+        project: remoteProject(origin, label),
+        remote,
+        setup: null,
+        devServer: idleDevServer(),
+        drawer: closedDrawer(),
+        board: null,
+        branch: null,
+        chatVisible: false,
+      })
+      ready = true
+      this.layout()
+      await this.loadPreview(url)
+    } catch (error) {
+      if (current()) this.closeProject()
+      else void resources.dispose()
+      throw error
+    } finally {
+      if (this.resources === resources) this.openingRemote = null
+      if (!ready) void resources.dispose()
+    }
+  }
+
+  /** Navigates an already-open remote tab within its approved origin, updating optional metadata. */
+  async navigateRemote(url: string, title?: string, root?: string) {
+    const remote = this.state.remote
+    if (!remote || originOf(url) !== remote.origin) return
+    const nextName = title?.trim() || this.state.project?.name || remote.host
+    const nextRoot = root !== undefined ? root.trim() || null : remote.root
+    const nextRemote: RemotePreviewState = { ...remote, url, root: nextRoot }
+    this.patch({
+      ...(this.state.project && this.state.project.name !== nextName
+        ? { project: { ...this.state.project, name: nextName } }
+        : {}),
+      remote: nextRemote,
+    })
+    if (this.preview.webContents.getURL() !== url) {
+      await this.loadPreview(url)
+    }
+  }
+
+  /**
    * What Gui's tools for other agents act on while this tab is the one in front
    * (outside-mcp.ts): this opening, for as long as it lasts. Null while nothing is open.
    */
   outsideTarget(): OutsideTarget | null {
     const resources = this.resources
-    const { mcp } = resources
-    const { project, board } = this.state
-    if (this.disposed || !mcp || !project) return null
+    const { mcp, previewTools, recordings } = resources
+    const { project, board, remote } = this.state
+    if (this.disposed || !project) return null
     const generation = resources.generation
     const live = () => !this.disposed && resources.stillCurrent(generation)
+    if (remote) {
+      if (!previewTools || !recordings) return null
+      return {
+        tabId: this.id,
+        kind: 'remote',
+        name: project.name,
+        root: remote.root ?? '',
+        url: this.state.preview.url ?? remote.url,
+        preview: () => {
+          if (!live()) return ''
+          const { target, url, visible, error } = this.state.preview
+          const phone = target === 'web' ? '' : ` Preview: on an ${DEVICE_NAMES[target]}.`
+          if (error) return `Remote preview: failed to load (${error.message}).${phone}`
+          const shown = url ?? remote.url
+          return `Remote preview: ${visible ? 'loaded' : 'loading'} ${shown}.${phone}`
+        },
+        live,
+        closed: resources.signal,
+        selection: () => (live() ? this.currentSelection() : []),
+        backends: {
+          tools: previewTools,
+          recordings,
+          board: null,
+          onActivity: (options) => (live() ? this.presence.begin(options) : () => {}),
+        },
+        settled: () => this.lingerGuide(),
+      }
+    }
+    if (!mcp) return null
     return {
       tabId: this.id,
       kind: board ? 'canvas' : 'project',
@@ -1220,7 +1423,7 @@ export class ProjectTab implements ChatPanelOwner {
       },
       live,
       closed: resources.signal,
-      selection: () => (live() ? (resources.chat?.meta.selection ?? []) : []),
+      selection: () => (live() ? this.currentSelection() : []),
       backends: mcp.backends,
       // What a chat turn's end does, unless the chat's own turn is under way.
       settled: () => {
@@ -1646,29 +1849,27 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /**
-   * The agent's side of an opening project or canvas: preview tools, recordings, Gui's MCP
-   * server, checkpoints and the chat. False when the opening was superseded meanwhile.
+   * PreviewTools for one opening (local project, canvas, or remote preview). Every call checks
+   * `current` before and after each step that waits, so late work stops cleanly on close/replace.
    */
-  private async attachChat(
-    root: string,
-    file: string,
-    saved: Awaited<ReturnType<typeof loadHistory>>,
-    resources: ProjectResources,
+  private createPreviewTools(
+    _resources: ProjectResources,
     current: () => boolean,
     board: BoardSession | null,
-    holdChat: boolean,
+    remoteOrigin: string | null = null,
   ) {
-    // Every call checks `live` before and after each step that waits (PreviewTools), so one
-    // still running when the user opens another project here stops rather than act on it.
-    const tools = new PreviewTools({
+    return new PreviewTools({
       wc: this.preview.webContents,
       inspector: this.inspector,
       problems: this.problems,
       live: current,
       origins: () => this.appOrigins(),
+      remoteOrigin: () => remoteOrigin,
       elsewhere: board
         ? 'No frame is open in the preview. Open a frame with canvas_open_frame first.'
-        : "The preview is not showing the user's app at its dev server's address. preview_navigate with a path such as / goes back.",
+        : remoteOrigin
+          ? `The preview is not showing the approved remote origin (${remoteOrigin}). preview_navigate with a path such as / goes back.`
+          : "The preview is not showing the user's app at its dev server's address. preview_navigate with a path such as / goes back.",
       inspectNode: (backendNodeId) => {
         const project = this.state.project
         if (!project || !current()) return Promise.reject(new Error('No project is open'))
@@ -1718,6 +1919,22 @@ export class ProjectTab implements ChatPanelOwner {
         },
       },
     })
+  }
+
+  /**
+   * The agent's side of an opening project or canvas: preview tools, recordings, Gui's MCP
+   * server, checkpoints and the chat. False when the opening was superseded meanwhile.
+   */
+  private async attachChat(
+    root: string,
+    file: string,
+    saved: Awaited<ReturnType<typeof loadHistory>>,
+    resources: ProjectResources,
+    current: () => boolean,
+    board: BoardSession | null,
+    holdChat: boolean,
+  ) {
+    const tools = this.createPreviewTools(resources, current, board)
     this.resources.previewTools = tools
     // A narrated clip's transcript comes in after it's attached: the composer updates it.
     const recordings = new Recordings(root, (clip) => {
@@ -1842,7 +2059,36 @@ export class ProjectTab implements ChatPanelOwner {
           resolve(yes)
         },
       }
-      this.patch({ openRequest: { id, folder } })
+      this.patch({ openRequest: { id, kind: 'folder', folder } })
+    })
+  }
+
+  /**
+   * An agent outside Gui asks to open a remote dev server origin Gui hasn't trusted yet
+   * (`gui_open_url`): this start-screen tab asks the user once without stealing focus.
+   */
+  askToOpenUrl(
+    origin: string,
+    url: string,
+    title: string | undefined,
+    timeoutMs: number,
+  ): Promise<boolean> {
+    this.declineOpenRequest()
+    const id = randomUUID()
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => this.answerOpenRequest(id, false), timeoutMs)
+      this.openRequest = {
+        id,
+        finish: (yes) => {
+          clearTimeout(timer)
+          this.openRequest = null
+          if (!this.disposed) this.patch({ openRequest: null })
+          resolve(yes)
+        },
+      }
+      this.patch({
+        openRequest: { id, kind: 'url', origin, url, ...(title ? { title } : {}) },
+      })
     })
   }
 
@@ -2236,6 +2482,8 @@ export class ProjectTab implements ChatPanelOwner {
     this.presence.clear()
     this.variations.clear()
     this.opening = null
+    this.openingRemote = null
+    this.remoteSelection = []
     this.stopWatchingForApp()
     this.declinedStart = null
     this.consent = null
@@ -2264,6 +2512,7 @@ export class ProjectTab implements ChatPanelOwner {
     }
     this.patch({
       project: null,
+      remote: null,
       // The start screen shows the default agent, and the next project's chat starts on it.
       agentId: getPrefs().agentId,
       setup: null,
@@ -2356,7 +2605,7 @@ export class ProjectTab implements ChatPanelOwner {
   private appPageShown() {
     const { visible, website } = this.state.preview
     const url = this.preview.webContents.getURL()
-    return visible && !website && !this.resources.board && isLoopback(url)
+    return visible && !website && !this.resources.board && this.isAllowedPreviewUrl(url)
   }
 
   /** Restart, from the UI: from the top, so changed scripts, packages and settings are used. */
@@ -2376,8 +2625,8 @@ export class ProjectTab implements ChatPanelOwner {
    */
   toggleDrawer() {
     const terminals = this.resources.terminals
-    // A canvas has no dev server or terminals.
-    if (this.resources.board) return shell.beep()
+    // A canvas or remote preview has no local dev server or terminals.
+    if (this.resources.board || this.state.remote) return shell.beep()
     if (!terminals) return
     // In focus mode it's hidden whatever its setting: ⌘J brings it back, with the rest.
     if (this.state.drawer.open && !this.host.focusMode) return this.setDrawerOpen(false)
@@ -2386,7 +2635,7 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** Opened, it shows the tab it showed last; the dev server's output the first time. */
   setDrawerOpen(open: boolean) {
-    if (open && this.resources.board) return
+    if (open && (this.resources.board || this.state.remote)) return
     if (open) this.showDrawer(this.state.drawer.tab ?? 'server')
     else this.patchDrawer({ open: false })
   }
@@ -2522,7 +2771,7 @@ export class ProjectTab implements ChatPanelOwner {
   navigate(input: string) {
     // The user typing an address goes back to their own preview.
     this.backToApp()
-    const base = this.state.devServer.url ?? this.state.preview.url
+    const base = this.state.remote?.url ?? this.state.devServer.url ?? this.state.preview.url
     const trimmed = input.trim()
     // `localhost:5173/x` would otherwise parse as the scheme "localhost:".
     const withScheme = /^[\w.-]+:\d+(\/|$)/.test(trimmed) ? `http://${trimmed}` : trimmed
@@ -2533,6 +2782,11 @@ export class ProjectTab implements ChatPanelOwner {
       return
     }
     if (!/^https?:/.test(url)) return
+    // Remote preview tabs are strictly locked to their approved origin.
+    if (this.state.remote && !this.isAllowedPreviewUrl(url)) {
+      shell.beep()
+      return
+    }
     void this.loadPreview(url)
   }
 
@@ -2580,7 +2834,7 @@ export class ProjectTab implements ChatPanelOwner {
     return switchPreviewDevice(
       {
         resources,
-        hasProject: () => Boolean(this.state.project && resources.devServer),
+        hasProject: () => Boolean(this.state.project && (resources.devServer || this.state.remote)),
         currentTarget: () => this.state.preview.target,
         availableDevices: () => this.state.preview.devices,
         unavailableReason: (kind) => deviceUnavailable(kind),
@@ -2601,13 +2855,13 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** The user's choice of the web page or a phone, kept for the project; a failed phone tries again. */
   setPreviewTarget(target: PreviewTarget, remember = true) {
-    const { project, preview } = this.state
+    const { project, preview, remote } = this.state
     // A canvas has no app to show on a phone.
-    if (!project || !this.resources.devServer) return shell.beep()
+    if (!project || (!this.resources.devServer && !remote)) return shell.beep()
     if (target !== 'web' && !preview.devices.includes(target)) return
     // The page goes out of sight: the keyboard mustn't stay in it.
     if (target !== 'web' && this.preview.webContents.isFocused()) this.host.win.webContents.focus()
-    if (remember) savePreviewTarget(project.root, target)
+    if (remember && !remote) savePreviewTarget(project.root, target)
     this.showTarget(target)
     this.layout()
   }
@@ -2682,9 +2936,11 @@ export class ProjectTab implements ChatPanelOwner {
     device.setUrl(url)
   }
 
-  /** The app's address for a phone: its server's, or else the one the user typed. */
+  /** The app's address for a phone: its server's, remote preview URL, or the one the user typed. */
   private phoneUrl(devServer = this.state.devServer) {
     const { visible, selectable, url } = this.state.preview
+    if (this.state.remote)
+      return (url && this.isAllowedPreviewUrl(url) ? url : null) ?? this.state.remote.url
     return runningUrl(devServer) ?? (visible && selectable ? url : null)
   }
 
@@ -3034,9 +3290,26 @@ export class ProjectTab implements ChatPanelOwner {
         openExternal(url).catch(() => undefined)
       return { action: 'deny' }
     })
-    // Navigating off-site is allowed (OAuth round-trips), but never to app protocols.
+    // Navigating off-site is allowed for local projects (OAuth round-trips), but never to app
+    // protocols. Remote preview tabs strictly stay on their approved origin (including redirects).
     wc.on('will-navigate', (event, url) => {
-      if (!/^(https?|about):/i.test(url)) event.preventDefault()
+      if (!/^(https?|about):/i.test(url)) {
+        event.preventDefault()
+        return
+      }
+      if (this.remoteOrigin && url !== 'about:blank' && !this.isAllowedPreviewUrl(url)) {
+        event.preventDefault()
+      }
+    })
+    wc.on('will-redirect', (event, url, _isInPlace, isMainFrame) => {
+      if (!isMainFrame) return
+      if (!/^(https?|about):/i.test(url)) {
+        event.preventDefault()
+        return
+      }
+      if (this.remoteOrigin && url !== 'about:blank' && !this.isAllowedPreviewUrl(url)) {
+        event.preventDefault()
+      }
     })
     wc.on('select-bluetooth-device', (event, _devices, callback) => {
       event.preventDefault()
@@ -3044,12 +3317,12 @@ export class ProjectTab implements ChatPanelOwner {
     })
   }
 
-  /** Problems come from the local app's own document, not third-party iframes inside it. */
+  /** Problems come from the app's own document, not third-party iframes inside it. */
   private isAppFrame(frame: WebFrameMain | null | undefined) {
     try {
       const main = this.preview.webContents.mainFrame
       if (!frame || frame.frameTreeNodeId !== main.frameTreeNodeId) return false
-      return frame.origin === this.devOrigin() || isLoopback(frame.origin)
+      return frame.origin === this.devOrigin() || this.isAllowedPreviewUrl(frame.origin)
     } catch {
       // The frame was disposed before the message was handled.
       return false
@@ -3066,11 +3339,18 @@ export class ProjectTab implements ChatPanelOwner {
       return
     }
     if (this.followFrame(url)) return
-    this.patchPreview({
-      url,
-      selectable: isLoopback(url),
-      ...navigation,
-    })
+    const remotePatch =
+      this.state.remote && this.isAllowedPreviewUrl(url) && this.state.remote.url !== url
+        ? { remote: { ...this.state.remote, url } }
+        : {}
+    this.patchPreview(
+      {
+        url,
+        selectable: this.isAllowedPreviewUrl(url),
+        ...navigation,
+      },
+      remotePatch,
+    )
   }
 
   /**
@@ -3122,25 +3402,67 @@ export class ProjectTab implements ChatPanelOwner {
     return null
   }
 
+  /** The active selection: remote tabs hold picks locally (no Gui chat); local tabs use chat. */
+  private currentSelection(): Picked[] {
+    return this.state.remote ? this.remoteSelection : (this.resources.chat?.meta.selection ?? [])
+  }
+
+  private addPick(picked: Picked) {
+    if (this.state.remote) {
+      this.remoteSelection = [...this.remoteSelection, picked]
+      this.syncRemoteSelection()
+      return
+    }
+    this.resources.chat?.addToSelection(picked)
+  }
+
+  private removePick(id: string) {
+    if (this.state.remote) {
+      this.remoteSelection = this.remoteSelection.filter((each) => each.id !== id)
+      this.syncRemoteSelection()
+      return
+    }
+    this.resources.chat?.removeFromSelection(id)
+  }
+
+  private setPicks(selection: Picked[]) {
+    if (this.state.remote) {
+      this.remoteSelection = [...selection]
+      this.syncRemoteSelection()
+      return
+    }
+    this.resources.chat?.setSelection(selection)
+  }
+
+  private syncRemoteSelection() {
+    this.onSelection(this.remoteSelection)
+    if (this.state.remote && this.state.remote.pickedCount !== this.remoteSelection.length) {
+      this.patch({ remote: { ...this.state.remote, pickedCount: this.remoteSelection.length } })
+    }
+  }
+
   async setSelecting(on: boolean) {
     if (on === (this.picker.picking || (this.showsPhone && this.state.preview.selecting))) return
     if (!on) {
       this.patchPreview({ selecting: false })
       return
     }
-    // What's picked goes to the chat: an opening without one starts it.
-    this.startHeldChat()
+    const isRemote = this.state.remote !== null
+    // What's picked goes to the chat (or remoteSelection on a remote tab): an opening without
+    // chat starts its held chat only for local projects/canvases.
+    if (!isRemote) this.startHeldChat()
+    const canHoldSelection = isRemote || this.resources.chat !== null
     if (this.showsPhone) {
-      if (!this.phoneShown || !this.resources.chat || this.host.sheetShown) return
+      if (!this.phoneShown || !canHoldSelection || this.host.sheetShown) return
       // The chrome draws the phone, and what's dragged out over it (device-screen.tsx).
       if (this.host.win.isFocused()) this.host.win.webContents.focus()
-      this.panel.untuck()
+      if (!isRemote) this.panel.untuck()
       this.patchPreview({ selecting: true })
       return
     }
-    // Only pick from the local app: what's picked is sent to the agent.
-    const local = isLoopback(this.preview.webContents.getURL()) && !this.website
-    if (!this.pageShown || !this.resources.chat || !local) return
+    // Only pick from the allowed app page: local loopback or approved remote origin.
+    const allowed = this.isAllowedPreviewUrl(this.preview.webContents.getURL()) && !this.website
+    if (!this.pageShown || !canHoldSelection || !allowed) return
     // Picking is on the live page: a morph in progress lands at once.
     this.morph.finish()
     // The overlay outlines what's picked now; the page's own highlight would double it.
@@ -3150,7 +3472,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.syncOutlined()
     this.picker.start(this.placement, this.cursorOverPreview())
     // Picking has its own bubble, and the panel comes back once it ends.
-    this.panel.untuck()
+    if (!isRemote) this.panel.untuck()
     this.patchPreview({ selecting: true })
   }
 
@@ -3163,7 +3485,7 @@ export class ProjectTab implements ChatPanelOwner {
     if (!this.picker.picking) return
     // The overlay makes a second click here soon after a double-click (`editTextAt`), which
     // drops this pick.
-    const click = { before: this.resources.chat?.meta.selection ?? [], dropped: false }
+    const click = { before: this.currentSelection(), dropped: false }
     this.clickPick = click
     this.queuePick(async () => {
       if (click.dropped) return
@@ -3171,7 +3493,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (node === null || click.dropped) return
       const already = [...this.pickedNodes].find(([, picked]) => picked === node)?.[0]
       if (already) {
-        this.resources.chat?.removeFromSelection(already)
+        this.removePick(already)
         return
       }
       const read = async (project: ProjectInfo): Promise<Picked> => {
@@ -3233,7 +3555,8 @@ export class ProjectTab implements ChatPanelOwner {
    * edit, so a double-click that selects a word in the app stays just that.
    */
   editTextAt(at: Point) {
-    if (!this.picker.picking || this.textEdit) return
+    // Remote preview tabs never attempt local text editing.
+    if (!this.picker.picking || this.textEdit || this.state.remote) return
     const page = this.picker.toPagePoint(at)
     void this.setSelecting(false)
     // The double-click's first click picked: that pick goes, and its marker with it.
@@ -3258,6 +3581,7 @@ export class ProjectTab implements ChatPanelOwner {
   startTextEdit(at: Point, before: string): string | null {
     const asked = this.textEditAsked
     this.textEditAsked = null
+    if (this.state.remote) return null
     if (!asked || asked.until < Date.now() || asked.at.x !== at.x || asked.at.y !== at.y)
       return null
     if (!this.state.project || !this.resources.chat || this.picker.picking) return null
@@ -3279,6 +3603,7 @@ export class ProjectTab implements ChatPanelOwner {
     const edit = this.textEdit
     if (edit?.id !== id) return
     this.textEdit = null
+    if (this.state.remote) return
     const before = collapseText(edit.before)
     if (after === null || !before || collapseText(after) === before) return
     const project = this.state.project
@@ -3668,27 +3993,39 @@ export class ProjectTab implements ChatPanelOwner {
     dropped: () => boolean = () => false,
   ) {
     const project = this.state.project
-    const chat = this.resources.chat
-    if (!project || !chat) return
-    if (pending && !isLoopback(this.preview.webContents.getURL())) return
+    const resources = this.resources
+    const generation = resources.generation
+    const chat = resources.chat
+    const isRemote = this.state.remote !== null
+    if (!project || (!chat && !isRemote)) return
+    if (pending && !this.isAllowedPreviewUrl(this.preview.webContents.getURL())) return
     this.pendingPick = pending
     this.picker.setBusy(true)
     this.phonePickBusy = !pending
     this.syncOutlined()
     try {
       const picked = await read(project)
-      if (!picked || chat !== this.resources.chat || dropped()) return
+      if (
+        !picked ||
+        !resources.stillCurrent(generation) ||
+        (!isRemote && chat !== this.resources.chat) ||
+        dropped()
+      ) {
+        return
+      }
       // The pick's highlight replaces any post-turn one and belongs to the selection.
       this.cancelRehighlight()
-      chat.addToSelection(picked)
-      this.panel.focusAfterPick()
-      if (pending) this.panel.dodge(picked.rect, this.placement, this.emulation.scale)
-      else if (picked.phone) {
-        const { bounds, scale } = placeFrame(picked.viewport, this.previewArea())
-        this.panel.dodge(picked.rect, bounds, scale)
+      this.addPick(picked)
+      if (!isRemote) {
+        this.panel.focusAfterPick()
+        if (pending) this.panel.dodge(picked.rect, this.placement, this.emulation.scale)
+        else if (picked.phone) {
+          const { bounds, scale } = placeFrame(picked.viewport, this.previewArea())
+          this.panel.dodge(picked.rect, bounds, scale)
+        }
       }
     } catch (error) {
-      if (chat !== this.resources.chat || dropped()) return
+      if (isRemote || !chat || chat !== this.resources.chat || dropped()) return
       const message = error instanceof Error ? error.message : String(error)
       if (error instanceof NotPicked) return chat.setSelectionError(message)
       const what = pending?.kind === 'element' ? 'element' : 'area'
@@ -3839,7 +4176,7 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** What the overlay outlines while the user picks: the selection, and a pick being read. */
   private syncOutlined() {
-    const outlined = (this.resources.chat?.meta.selection ?? []).flatMap((picked): Outlined[] => {
+    const outlined = this.currentSelection().flatMap((picked): Outlined[] => {
       if (isRegion(picked)) {
         return picked.crop && !picked.phone
           ? [{ id: picked.id, kind: 'region', area: picked.crop.area }]
@@ -3855,7 +4192,7 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** The same on the phone, whose screen the chrome draws. */
   private syncPhonePicks() {
-    const selection = this.resources.chat?.meta.selection ?? []
+    const selection = this.currentSelection()
     const picked = selection.flatMap(({ id, rect }, i) =>
       this.phonePicked.has(id) ? [{ id, number: i + 1, rect }] : [],
     )
@@ -3871,7 +4208,7 @@ export class ProjectTab implements ChatPanelOwner {
    */
   private syncHighlight() {
     if (this.picker.picking) return
-    const selection = this.resources.chat?.meta.selection ?? []
+    const selection = this.currentSelection()
     const target =
       selection.find((picked) => picked.id === this.hoveredPick) ??
       selection.findLast((picked) => !isRegion(picked) && this.pickedNodes.has(picked.id))
@@ -3905,8 +4242,15 @@ export class ProjectTab implements ChatPanelOwner {
     project: ProjectInfo,
     options: { screenshot?: boolean } = {},
   ) {
-    const { root, appDir } = project
     const origin = this.devOrigin()
+    if (this.state.remote) {
+      return this.inspector.inspect(nodeId, this.state.remote.root, origin, {
+        ...options,
+        remote: true,
+        allowedOrigin: this.state.remote.origin,
+      })
+    }
+    const { root, appDir } = project
     if (!appDir) return this.inspector.inspect(nodeId, root, origin, options)
     const element = await this.inspector.inspect(nodeId, appRoot(project), origin, options)
     if (element.source) {
@@ -3969,6 +4313,7 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   private devOrigin() {
+    if (this.state.remote) return this.state.remote.origin
     if (this.resources.board) return this.resources.board.origin
     return this.state.devServer.url ? originOf(this.state.devServer.url) : null
   }
@@ -3976,9 +4321,10 @@ export class ProjectTab implements ChatPanelOwner {
   /**
    * Where the agent's app tools may act: the dev server's address, and any other local
    * address it printed this run (an app that sends you from its API's port to its web one);
-   * on a canvas, its own file server. Never another server on this machine the app links to.
+   * on a canvas, its own file server; on a remote tab, strictly its approved origin.
    */
   private appOrigins(): string[] {
+    if (this.state.remote) return [this.state.remote.origin]
     const origin = this.devOrigin()
     if (this.resources.board) return origin ? [origin] : []
     const printed = this.resources.devServer?.printedOrigins() ?? []
@@ -4033,7 +4379,7 @@ export class ProjectTab implements ChatPanelOwner {
   /** The toolbar's branch, from the HEAD file: on open, focus and a turn's end. */
   async refreshBranch() {
     const root = this.state.project?.root
-    if (!root || this.resources.board) return
+    if (!root || this.resources.board || this.state.remote) return
     const branch = await branchStatus(root)
     if (this.disposed || this.state.project?.root !== root) return
     const now = this.state.branch
@@ -4721,7 +5067,7 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   clearSelection() {
-    this.resources.chat?.setSelection([])
+    this.setPicks([])
   }
 
   /**
@@ -5041,7 +5387,7 @@ export class ProjectTab implements ChatPanelOwner {
     return (
       this.pageShown &&
       this.state.preview.website === null &&
-      isLoopback(this.preview.webContents.getURL())
+      this.isAllowedPreviewUrl(this.preview.webContents.getURL())
     )
   }
 
@@ -5252,6 +5598,22 @@ export class ProjectTab implements ChatPanelOwner {
   // Native menus
 
   showDevServerMenu() {
+    if (this.state.remote) {
+      const url = this.state.preview.url ?? this.state.remote.url
+      const template: MenuItemConstructorOptions[] = [
+        { label: 'Reload Preview', click: () => this.reload() },
+        { type: 'separator' },
+        {
+          label: 'Open in Browser',
+          enabled: !!url,
+          click: () => {
+            if (url) openExternal(url).catch(() => undefined)
+          },
+        },
+      ]
+      Menu.buildFromTemplate(template).popup({ window: this.host.win })
+      return
+    }
     const { status, url } = this.state.devServer
     const running = status === 'running' || status === 'starting'
     const showingLogs = this.state.drawer.open && this.state.drawer.tab === 'server'
@@ -5578,8 +5940,11 @@ export class ProjectTab implements ChatPanelOwner {
         : []),
       {
         label: REVEAL_IN_FILES,
-        enabled: this.hasProject,
-        click: () => this.state.project && shell.showItemInFolder(this.state.project.root),
+        enabled: this.hasProject && !this.state.remote,
+        click: () =>
+          this.state.project &&
+          !this.state.remote &&
+          shell.showItemInFolder(this.state.project.root),
       },
     ]
     Menu.buildFromTemplate(template).popup({ window: this.host.win })
