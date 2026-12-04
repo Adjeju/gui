@@ -372,7 +372,12 @@ const boardProject = (root: string, name: string): ProjectInfo => ({
   expo: null,
 })
 
-/** A remote preview tab as the tab's project: its origin key and display name, nothing local. */
+/** Bounded wait for an initial remote preview load so unreachable servers don't hang MCP calls. */
+const REMOTE_OPEN_WAIT_MS = 5_000
+
+/**
+ * A remote preview tab as the tab's project: its origin key and display name, nothing local.
+ */
 const remoteProject = (origin: string, name: string): ProjectInfo => ({
   root: origin,
   name,
@@ -466,6 +471,8 @@ export class ProjectTab implements ChatPanelOwner {
   host: TabHost
   private preview: WebContentsView
   private previewPartition: string
+  /** Last remote origin loaded in `preview` while on REMOTE_PREVIEW_PARTITION, even after closeProject(). */
+  private lastRemoteOrigin: string | null = null
   readonly chatView: WebContentsView
   private inspector: Inspector
   /** The page at its viewport's size: a device frame's or zoomed Desktop's; none at 100%. */
@@ -845,7 +852,7 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /** Creates the preview WebContentsView with ONLY the preview preload (zero window.gui). */
-  private createPreviewView(partition: string): WebContentsView {
+  private createPreviewView(partition: string, loadBlank = true): WebContentsView {
     const view = new WebContentsView({
       webPreferences: {
         preload: PREVIEW_PRELOAD,
@@ -856,8 +863,9 @@ export class ProjectTab implements ChatPanelOwner {
       },
     })
     view.setVisible(false)
-    // Start from a committed blank page; tooling (and CDP clients) expect one.
-    view.webContents.loadURL('about:blank').catch(() => undefined)
+    // Start from a committed blank page when idle; skip when a caller loads a URL right away
+    // so Chromium doesn't swap renderers mid-commit.
+    if (loadBlank) view.webContents.loadURL('about:blank').catch(() => undefined)
     return view
   }
 
@@ -895,7 +903,7 @@ export class ProjectTab implements ChatPanelOwner {
    * Pass `forceRecreate` when switching between remote origins so the previous origin's
    * navigation history cannot be reached via `history.back()`.
    */
-  private ensurePreviewPartition(partition: string, forceRecreate = false) {
+  private ensurePreviewPartition(partition: string, forceRecreate = false, loadBlank = true) {
     if ((!forceRecreate && this.previewPartition === partition) || this.disposed) return
     const active = this.host.isActive(this)
     if (active) {
@@ -908,10 +916,17 @@ export class ProjectTab implements ChatPanelOwner {
     this.picker.dispose()
     this.guides.dispose()
     this.inspector.dispose()
-    if (!this.preview.webContents.isDestroyed()) this.preview.webContents.close()
+    const oldWc = this.preview.webContents
+    if (!oldWc.isDestroyed()) {
+      // Detach bindPreview() listeners before closing so render-process-gone / did-fail-load
+      // from the retired view can never clobber the replacement preview's state.
+      oldWc.removeAllListeners()
+      oldWc.close()
+    }
 
     this.previewPartition = partition
-    this.preview = this.createPreviewView(partition)
+    if (partition !== REMOTE_PREVIEW_PARTITION) this.lastRemoteOrigin = null
+    this.preview = this.createPreviewView(partition, loadBlank)
     this.inspector = new Inspector(this.preview.webContents, () => this.emulation.scale)
     this.emulation = new ViewportEmulation(this.inspector)
     this.picker = new Picker(this.preview.webContents, this.inspector, () => this.emulation.scale)
@@ -1294,7 +1309,10 @@ export class ProjectTab implements ChatPanelOwner {
    */
   async openRemoteUrl({ url, origin, host, title, root }: RemoteOpenSpec) {
     this.declineOpenRequest()
-    const switchingRemoteOrigin = this.state.remote !== null && this.state.remote.origin !== origin
+    const switchingRemoteOrigin =
+      this.previewPartition === REMOTE_PREVIEW_PARTITION &&
+      this.lastRemoteOrigin !== null &&
+      this.lastRemoteOrigin !== origin
     const closed = this.closeProject()
     if (this.disposed) return
     this.openingRemote = origin
@@ -1306,7 +1324,8 @@ export class ProjectTab implements ChatPanelOwner {
     try {
       await closed
       if (!current()) return
-      this.ensurePreviewPartition(REMOTE_PREVIEW_PARTITION, switchingRemoteOrigin)
+      this.ensurePreviewPartition(REMOTE_PREVIEW_PARTITION, switchingRemoteOrigin, false)
+      this.lastRemoteOrigin = origin
 
       const tools = this.createPreviewTools(resources, current, null, origin)
       resources.previewTools = tools
@@ -1335,7 +1354,7 @@ export class ProjectTab implements ChatPanelOwner {
       })
       ready = true
       this.layout()
-      await this.loadPreview(url)
+      await Promise.race([this.loadPreview(url), sleep(REMOTE_OPEN_WAIT_MS)])
     } catch (error) {
       if (current()) this.closeProject()
       else void resources.dispose()
@@ -1360,7 +1379,7 @@ export class ProjectTab implements ChatPanelOwner {
       remote: nextRemote,
     })
     if (this.preview.webContents.getURL() !== url) {
-      await this.loadPreview(url)
+      await Promise.race([this.loadPreview(url), sleep(REMOTE_OPEN_WAIT_MS)])
     }
   }
 
@@ -3165,13 +3184,18 @@ export class ProjectTab implements ChatPanelOwner {
 
   private bindPreview() {
     const wc = this.preview.webContents
+    const activeWc = () => !this.disposed && wc === this.preview.webContents
     // Edit → Find's matches, for the find bar to count.
     wc.on('found-in-page', (_event, { activeMatchOrdinal, matches }) => {
+      if (!activeWc()) return
       const result: FindResult = { active: activeMatchOrdinal, total: matches }
       this.host.sendChrome(this, Events.findResult, result)
     })
-    wc.on('did-start-loading', () => this.patchPreview({ loading: true }))
+    wc.on('did-start-loading', () => {
+      if (activeWc()) this.patchPreview({ loading: true })
+    })
     wc.on('did-stop-loading', () => {
+      if (!activeWc()) return
       this.keepKeyboard()
       this.keyboardBeforeLoad = null
       this.patchPreview({ loading: false })
@@ -3182,7 +3206,7 @@ export class ProjectTab implements ChatPanelOwner {
     // A new document is on its way: whatever failed before is behind it. (Same-document
     // navigations, such as HMR's and the router's, keep the page they're on.)
     wc.on('did-start-navigation', (event) => {
-      if (!event.isMainFrame || event.isSameDocument) return
+      if (!activeWc() || !event.isMainFrame || event.isSameDocument) return
       this.loadFailed = false
       // An edit in place goes with its page.
       this.textEdit = null
@@ -3193,6 +3217,7 @@ export class ProjectTab implements ChatPanelOwner {
     // starts and again as it commits, so it's given straight back each time. Unless the user
     // clicks into the page meanwhile: then it's theirs.
     wc.on('input-event', (_event, input) => {
+      if (!activeWc()) return
       // The agent's own clicks and keys (preview_click and the rest) aren't the user's.
       if (this.agentInput) return
       if (USER_GESTURES.has(input.type)) this.externalOpens.userInput()
@@ -3201,13 +3226,17 @@ export class ProjectTab implements ChatPanelOwner {
       if (input.type === 'mouseDown' || input.type === 'keyDown') this.panel.leftChat(true)
       if (input.type === 'mouseDown') this.panel.pagePressed()
     })
-    wc.on('focus', () => this.keepKeyboard())
+    wc.on('focus', () => {
+      if (activeWc()) this.keepKeyboard()
+    })
     wc.on('dom-ready', () => {
+      if (!activeWc()) return
       this.keepKeyboard()
       if (this.loadFailed || wc.getURL() === 'about:blank') return
       this.patchPreview({ visible: true, error: null })
     })
     wc.on('did-navigate', (_event, url) => {
+      if (!activeWc()) return
       this.committedUrl = url
       // A page committed: the process Gui was ending, if it was, is a new one by now.
       this.stopping = null
@@ -3217,16 +3246,16 @@ export class ProjectTab implements ChatPanelOwner {
       this.onNavigated(url)
     })
     wc.on('console-message', (event) => {
-      if (!this.isAppFrame(event.frame)) return
+      if (!activeWc() || !this.isAppFrame(event.frame)) return
       const where = event.sourceId ? `${event.sourceId}:${event.lineNumber}` : ''
       this.problems.addConsole(event.level, event.message, where)
     })
     wc.on('did-navigate-in-page', (_event, url, isMainFrame) => {
-      if (isMainFrame) this.onNavigated(url)
+      if (activeWc() && isMainFrame) this.onNavigated(url)
     })
     wc.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
       // -3 is ERR_ABORTED, which fires for superseded navigations.
-      if (!isMainFrame || code === -3 || url === this.reloadingFrame) return
+      if (!activeWc() || !isMainFrame || code === -3 || url === this.reloadingFrame) return
       this.loadFailed = true
       // The address is the one that failed, which Try again (a reload) loads again.
       this.patchPreview({
@@ -3237,6 +3266,7 @@ export class ProjectTab implements ChatPanelOwner {
       })
     })
     wc.on('render-process-gone', (_event, details) => {
+      if (!activeWc()) return
       const stopping = this.stopping
       this.stopping = null
       this.committedUrl = null
@@ -3262,11 +3292,12 @@ export class ProjectTab implements ChatPanelOwner {
     // A canvas frame that keeps the preview busy (a script looping forever) is stopped, so the
     // preview's process (which other frames share) is free for the next one.
     wc.on('unresponsive', () => {
+      if (!activeWc()) return
       const board = this.resources.board
       if (board?.openId) this.stopPreview(board.frameAt(this.committedUrl) === board.openId)
     })
     wc.on('before-input-event', (event, input) => {
-      if (input.type !== 'keyDown' || input.key !== 'Escape') return
+      if (!activeWc() || input.type !== 'keyDown' || input.key !== 'Escape') return
       // The agent's own Esc (preview_press) is for the page: it closes the page's dialog, not
       // the frame, nor ends the user's picking.
       if (this.agentInput) return

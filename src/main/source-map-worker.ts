@@ -63,9 +63,11 @@ function exactAllowedOrigin(origin: string | undefined): string | null {
 export function isAllowedSourceMapUrl(url: URL, allowedOrigin?: string): boolean {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
   if (url.username || url.password) return false
-  if (LOCAL_HOSTS.has(url.hostname)) return true
-  const exact = exactAllowedOrigin(allowedOrigin)
-  return exact !== null && url.origin === exact
+  if (allowedOrigin !== undefined) {
+    const exact = exactAllowedOrigin(allowedOrigin)
+    return exact !== null && url.origin === exact
+  }
+  return LOCAL_HOSTS.has(url.hostname)
 }
 
 export async function fetchText(

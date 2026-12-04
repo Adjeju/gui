@@ -216,9 +216,10 @@ export async function resolveFrame(
 
     if (/^https?:/i.test(url)) {
       const parsed = new URL(url)
-      const isAllowed =
-        LOCAL_HOSTS.has(parsed.hostname) ||
-        (allowedOrigin !== undefined && parsed.origin === allowedOrigin)
+      const isAllowed = remote
+        ? allowedOrigin !== undefined && parsed.origin === allowedOrigin
+        : LOCAL_HOSTS.has(parsed.hostname) ||
+          (allowedOrigin !== undefined && parsed.origin === allowedOrigin)
       if (!isAllowed) return null
       const mapper = options.map ?? mapPosition
       const mapped =

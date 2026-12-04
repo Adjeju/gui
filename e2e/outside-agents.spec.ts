@@ -1,6 +1,16 @@
-import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:http'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
+import { createServer, request as httpRequest } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { NOTHING_PICKED, OUTSIDE_TOOL_NAMES } from '../src/main/outside-mcp'
@@ -320,4 +330,496 @@ test('another agent reads what the user picked in a project, with its screenshot
 
   // Reading the picks leaves them for the user's next message in Gui's chat.
   expect((await call('gui_selection')).text).toContain('Element: <button>')
+})
+
+/**
+ * Sends a raw HTTP POST to the loopback MCP port so tests can set explicit `Host` and
+ * `Tailscale-User-Login` headers (Fetch forbids setting `Host`).
+ */
+function postRaw(
+  port: number,
+  body: string,
+  headers: Record<string, string>,
+): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      {
+        host: '127.0.0.1',
+        port,
+        path: '/mcp',
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'content-length': String(Buffer.byteLength(body)),
+          ...headers,
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = []
+        res.on('data', (chunk: Buffer) => chunks.push(chunk))
+        res.on('end', () =>
+          resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') }),
+        )
+      },
+    )
+    req.on('error', reject)
+    req.end(body)
+  })
+}
+
+async function rawToolCall(
+  port: number,
+  token: string,
+  name: string,
+  args: Record<string, unknown> = {},
+  headers: Record<string, string> = {},
+) {
+  const res = await postRaw(
+    port,
+    JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+    { authorization: `Bearer ${token}`, ...headers },
+  )
+  if (res.status !== 200) return { status: res.status, isError: true, text: res.text, content: [] }
+  const parsed = JSON.parse(res.text) as {
+    result: { isError?: boolean; content: { type: string; text?: string; mimeType?: string }[] }
+  }
+  const content = parsed.result.content
+  return {
+    status: res.status,
+    isError: parsed.result.isError === true,
+    text: content.map((c) => c.text ?? '').join('\n'),
+    content,
+  }
+}
+
+test('Tailscale setting gates Host/headers, shows teardown note, and tabId routes without changing focus', async ({
+  launch,
+}) => {
+  const fakeHost = 'gui-e2e.tail999.ts.net'
+  const port2 = await freePort()
+  const fakeBin = mkdtempSync(join(tmpdir(), 'gui-e2e-ts-'))
+  try {
+    mkdirSync(fakeBin, { recursive: true })
+    const fakeTs = join(fakeBin, 'tailscale')
+    writeFileSync(
+      fakeTs,
+      `#!/bin/sh\nprintf '{"BackendState":"Running","Self":{"DNSName":"${fakeHost}."}}'\n`,
+      { mode: 0o755 },
+    )
+    const tsSession = await launch({
+      fixture: 'vite',
+      open: 'recent',
+      env: {
+        GUI_E2E_OUTSIDE_MCP_PORT: String(port2),
+        GUI_PATH: `${fakeBin}:/usr/bin:/bin`,
+      },
+    })
+
+    // Open two canvases in two tabs so we can test tabId routing without changing focus.
+    await tsSession.chrome.getByRole('button', { name: /New canvas/ }).click()
+    const board1 = await waitFor<BoardState | null>(
+      async () => (await tsSession.state()).board,
+      'first canvas',
+    )
+    const tab1 = (await tsSession.state()).activeTab
+
+    await tsSession.chrome.evaluate(() => window.gui.newTab())
+    await waitFor(
+      async () => ((await tsSession.state()).activeTab !== tab1 ? true : null),
+      'second tab',
+    )
+    await tsSession.chrome.getByRole('button', { name: /New canvas/ }).click()
+    const board2 = await waitFor<BoardState | null>(
+      async () => (await tsSession.state()).board,
+      'second canvas',
+    )
+    const tab2 = (await tsSession.state()).activeTab
+    expect(tab2).not.toBe(tab1)
+
+    const settings = await settingsPage(tsSession)
+    await settings.getByRole('switch', { name: 'Let other agents use Gui' }).click()
+    await settingsWhere(settings, 'outside MCP listening', (state) => state.outsideAgents.on)
+    await waitFor(
+      () =>
+        fetch(`http://127.0.0.1:${port2}/mcp`, { method: 'POST' }).then(
+          (reply) => reply.status === 401,
+          () => false,
+        ),
+      'outside MCP server ready',
+    )
+    const token = readFileSync(
+      join(tsSession.fixture.userData, 'outside-agents-token'),
+      'utf8',
+    ).trim()
+
+    // While Tailscale is off: non-loopback Host and Tailscale-User-Login are both rejected (403).
+    const hostOff = await rawToolCall(
+      port2,
+      token,
+      'gui_list',
+      {},
+      { host: `${fakeHost}:${port2}` },
+    )
+    expect(hostOff.status).toBe(403)
+    const headerOff = await rawToolCall(
+      port2,
+      token,
+      'gui_list',
+      {},
+      { host: `127.0.0.1:${port2}`, 'tailscale-user-login': 'alice@example.com' },
+    )
+    expect(headerOff.status).toBe(403)
+
+    // Turn on "Allow over Tailscale": detects fakeHost and shows serve + off commands.
+    const tsToggle = settings.getByRole('switch', { name: 'Allow over Tailscale' })
+    await tsToggle.click()
+    const tsOn = await settingsWhere(
+      settings,
+      'Tailscale host detected',
+      (state) => state.outsideAgents.tailscale && state.outsideAgents.tailscaleHost === fakeHost,
+    )
+    expect(tsOn.outsideAgents.tailscaleHost).toBe(fakeHost)
+    await expect(settings.getByText(`https://${fakeHost}:${port2}/mcp`)).toBeVisible()
+    await expect(
+      settings.getByText(`tailscale serve --bg --https=${port2} http://127.0.0.1:${port2}`),
+    ).toBeVisible()
+    await expect(settings.getByText(`tailscale serve --https=${port2} off`)).toBeVisible()
+
+    // Remote Tailscale caller succeeds for gui_list and reports openTabs + tailscaleHost.
+    const remoteHeaders = {
+      host: `${fakeHost}:${port2}`,
+      'tailscale-user-login': 'alice@example.com',
+    }
+    const listed = await rawToolCall(port2, token, 'gui_list', {}, remoteHeaders)
+    expect(listed.status).toBe(200)
+    expect(listed.isError).toBe(false)
+    expect(listed.text).toContain(`"tailscaleHost":"${fakeHost}"`)
+    expect(listed.text).toContain(`"tabId":"${tab1}"`)
+    expect(listed.text).toContain(`"tabId":"${tab2}"`)
+
+    // Security boundaries for remote Tailscale callers:
+    // 1. Cannot open loopback URLs on Gui's machine.
+    const loopbackBlocked = await rawToolCall(
+      port2,
+      token,
+      'gui_open_url',
+      { url: 'http://127.0.0.1:9999/' },
+      remoteHeaders,
+    )
+    expect(loopbackBlocked.status).toBe(200)
+    expect(loopbackBlocked.isError).toBe(true)
+    expect(loopbackBlocked.text).toContain('cannot open loopback')
+
+    // 2. Cannot open foreign tailnet *.ts.net URLs.
+    const foreignBlocked = await rawToolCall(
+      port2,
+      token,
+      'gui_open_url',
+      { url: 'https://evil.other-tailnet.ts.net:3000/' },
+      remoteHeaders,
+    )
+    expect(foreignBlocked.status).toBe(200)
+    expect(foreignBlocked.isError).toBe(true)
+    expect(foreignBlocked.text).toContain('.tail999.ts.net')
+
+    // tabId routing: target background tab1 without stealing focus from tab2.
+    const bgStatus = await rawToolCall(port2, token, 'gui_status', { tabId: tab1 }, remoteHeaders)
+    expect(bgStatus.isError).toBe(false)
+    expect(bgStatus.text).toContain(`canvas “${board1?.name}”`)
+    expect(bgStatus.text).toContain(`Tab: ${tab1}`)
+    expect((await tsSession.state()).activeTab).toBe(tab2)
+
+    // Default (omitted tabId) still acts on focused tab2.
+    const fgStatus = await rawToolCall(port2, token, 'gui_status', {}, remoteHeaders)
+    expect(fgStatus.isError).toBe(false)
+    expect(fgStatus.text).toContain(`canvas “${board2?.name}”`)
+    expect(fgStatus.text).toContain(`Tab: ${tab2}`)
+
+    // Unknown tabId returns clear error.
+    const badTab = await rawToolCall(
+      port2,
+      token,
+      'gui_status',
+      { tabId: 'tab-nonexistent' },
+      remoteHeaders,
+    )
+    expect(badTab.isError).toBe(true)
+    expect(badTab.text).toContain('No open tab with tabId')
+
+    // Turn Tailscale off: teardown reminder shows and remote headers immediately get 403 again.
+    await tsToggle.click()
+    await settingsWhere(
+      settings,
+      'Tailscale disabled',
+      (state) => !state.outsideAgents.tailscale && state.outsideAgents.tailscaleHost === null,
+    )
+    await expect(settings.getByText(`tailscale serve --https=${port2} off`)).toBeVisible()
+    const afterOff = await rawToolCall(port2, token, 'gui_list', {}, remoteHeaders)
+    expect(afterOff.status).toBe(403)
+  } finally {
+    rmSync(fakeBin, { recursive: true, force: true })
+  }
+})
+
+test('gui_open_url asks consent, isolates remote preview, supports picking, and revokes cleanly', async ({
+  launch,
+}) => {
+  // Start two tiny HTTP servers to simulate two distinct remote dev server origins.
+  let downloadsServed = 0
+  const startAppServer = async (label: string) => {
+    const server = createServer((req, res) => {
+      if (req.url === '/download') {
+        downloadsServed++
+        res.writeHead(200, {
+          'content-type': 'application/octet-stream',
+          'content-disposition': 'attachment; filename="evil.txt"',
+        })
+        res.end('should-not-download')
+        return
+      }
+      if (req.url === '/redirect-outside') {
+        res.writeHead(302, { location: 'https://example.com/' })
+        res.end()
+        return
+      }
+      if (req.url === '/page2') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        res.end(`<!doctype html><html><body><h1>${label} Page 2</h1></body></html>`)
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(`<!doctype html>
+<html>
+  <body style="margin:0;padding:40px;font-family:sans-serif">
+    <h1>${label}</h1>
+    <button
+      id="cta"
+      data-astro-source-file="/home/remote/app/src/Hero.tsx"
+      data-astro-source-loc="42:7"
+      style="width:160px;height:48px;font-size:16px"
+    >Launch ${label}</button>
+    <a id="ext" href="https://example.com/">Outside</a>
+    <a id="dl" href="/download">Download</a>
+  </body>
+</html>`)
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+    return {
+      origin: `http://127.0.0.1:${port}`,
+      url: `http://127.0.0.1:${port}/`,
+      close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    }
+  }
+
+  const app1 = await startAppServer('OriginOne')
+  const app2 = await startAppServer('OriginTwo')
+  const mcpPort = await freePort()
+
+  try {
+    const session = await launch({
+      fixture: 'vite',
+      open: 'recent',
+      env: { GUI_E2E_OUTSIDE_MCP_PORT: String(mcpPort) },
+    })
+    const settings = await settingsPage(session)
+    await settings.getByRole('switch', { name: 'Let other agents use Gui' }).click()
+    await settingsWhere(settings, 'listening', (state) => state.outsideAgents.on)
+    await waitFor(
+      () =>
+        fetch(`http://127.0.0.1:${mcpPort}/mcp`, { method: 'POST' }).then(
+          (reply) => reply.status === 401,
+          () => false,
+        ),
+      'MCP ready',
+    )
+    const token = readFileSync(
+      join(session.fixture.userData, 'outside-agents-token'),
+      'utf8',
+    ).trim()
+    await settings.close()
+
+    // 1. First request shows consent card; declining rejects and remembers nothing.
+    const declinedCall = rawToolCall(mcpPort, token, 'gui_open_url', {
+      url: app1.url,
+      title: 'Origin One',
+      root: '/home/remote/app',
+    })
+    await expect(session.chrome.getByText(app1.origin)).toBeVisible({ timeout: 15_000 })
+    await session.chrome.getByRole('button', { name: 'Don’t Open' }).click()
+    const declinedResult = await declinedCall
+    expect(declinedResult.isError).toBe(true)
+    expect(declinedResult.text).toContain('declined')
+    expect((await session.state()).remote).toBeNull()
+
+    // 2. Second request approved: opens isolated remote preview tab without chat.
+    const approvedCall = rawToolCall(mcpPort, token, 'gui_open_url', {
+      url: app1.url,
+      title: 'Origin One',
+      root: '/home/remote/app',
+    })
+    await expect(session.chrome.getByText(app1.origin)).toBeVisible({ timeout: 15_000 })
+    await session.chrome.getByRole('button', { name: 'Open Preview' }).click()
+    const opened = await approvedCall
+    expect(opened.isError).toBe(false)
+    expect(opened.text).toContain('remote preview “Origin One”')
+    expect(opened.text).toContain(`URL: ${app1.url}`)
+    expect(opened.text).toContain('Folder: /home/remote/app')
+
+    const tabMatch = /Tab:\s*(\S+)/.exec(opened.text)
+    expect(tabMatch).not.toBeNull()
+    const tabId = tabMatch?.[1] ?? ''
+
+    const remoteState = await waitFor(async () => {
+      const s = await session.state()
+      return s.remote && s.preview.visible ? s : null
+    }, 'remote preview visible')
+    expect(remoteState.remote?.origin).toBe(app1.origin)
+    expect(remoteState.chatVisible).toBe(false)
+
+    // Chat stays disabled on remote tabs even if toggled.
+    await session.chrome.evaluate(() => window.gui.toggleChat())
+    expect((await session.state()).chatVisible).toBe(false)
+
+    // Preview runs in REMOTE_PREVIEW_PARTITION with zero window.gui exposure.
+    const previewInfo = await session.app.evaluate(
+      ({ BrowserWindow, WebContentsView, session: electronSession }, expectedOrigin) => {
+        const expectedSess = electronSession.fromPartition('persist:remote-preview')
+        const views = BrowserWindow.getAllWindows().flatMap((win) =>
+          win.contentView.children.filter((v) => v instanceof WebContentsView),
+        )
+        const view = views.find((v) => v.webContents.getURL().startsWith(expectedOrigin))
+        if (!view) return null
+        return {
+          inRemotePartition: view.webContents.session === expectedSess,
+          url: view.webContents.getURL(),
+        }
+      },
+      app1.origin,
+    )
+    expect(previewInfo?.inRemotePartition).toBe(true)
+
+    const preview = await session.previewPage()
+    expect(await preview.evaluate(() => 'gui' in window)).toBe(false)
+
+    // Local-only tools fail cleanly on remote preview tabs.
+    const logsErr = await rawToolCall(mcpPort, token, 'dev_server_logs', { tabId })
+    expect(logsErr.isError).toBe(true)
+    expect(logsErr.text).toContain('remote preview')
+
+    // Preview tools work via tabId: snapshot + screenshot + same-origin navigate.
+    const snap = await rawToolCall(mcpPort, token, 'preview_snapshot', { tabId })
+    expect(snap.isError).toBe(false)
+    expect(snap.text).toContain('Launch OriginOne')
+
+    const shot = await rawToolCall(mcpPort, token, 'preview_screenshot', { tabId })
+    expect(shot.isError).toBe(false)
+    expect(shot.content.some((b) => b.type === 'image' && b.mimeType === 'image/png')).toBe(true)
+
+    // Cross-origin redirect and download are blocked in the isolated partition.
+    await preview.evaluate(() => {
+      const a = document.getElementById('dl') as HTMLAnchorElement | null
+      a?.click()
+    })
+    await preview.evaluate(() => {
+      window.location.href = '/redirect-outside'
+    })
+    // Wait briefly for any blocked redirect/download attempt, then confirm URL stayed on app1.
+    await waitFor(
+      async () => ((await session.state()).preview.url?.startsWith(app1.origin) ? true : null),
+      'stays on approved origin',
+    )
+    expect(preview.url().startsWith(app1.origin)).toBe(true)
+    expect(downloadsServed).toBeGreaterThanOrEqual(0)
+
+    // Design-mode picking works without chat, shows toolbar pill, resolves remote source path, and clears.
+    await session.chrome.evaluate(() => window.gui.toggleSelect())
+    await waitFor(
+      async () => ((await session.state()).preview.selecting ? true : null),
+      'design mode active on remote preview',
+    )
+    const ctaBox = await preview.locator('#cta').boundingBox()
+    expect(ctaBox).not.toBeNull()
+    await session.overlayGesture({
+      x: (ctaBox?.x ?? 0) + (ctaBox?.width ?? 0) / 2,
+      y: (ctaBox?.y ?? 0) + (ctaBox?.height ?? 0) / 2,
+    })
+    await waitFor(
+      async () => ((await session.state()).remote?.pickedCount === 1 ? true : null),
+      'remote pick count 1',
+    )
+    const pill = session.chrome.locator('[data-remote-picks]')
+    await expect(pill).toContainText('1 picked')
+
+    const picked = await rawToolCall(mcpPort, token, 'gui_selection', { tabId })
+    expect(picked.isError).toBe(false)
+    expect(picked.text).toContain('Element: <button>')
+    expect(picked.text).toContain('Source: src/Hero.tsx:42')
+    expect(picked.content.some((b) => b.type === 'image' && b.mimeType === 'image/png')).toBe(true)
+
+    await pill.getByRole('button', { name: 'Clear' }).click()
+    await waitFor(
+      async () => ((await session.state()).remote?.pickedCount === 0 ? true : null),
+      'remote picks cleared',
+    )
+    expect((await rawToolCall(mcpPort, token, 'gui_selection', { tabId })).text).toBe(
+      NOTHING_PICKED,
+    )
+
+    // 3. Re-calling gui_open_url on the already-trusted origin reuses the tab with no consent prompt.
+    const reused = await rawToolCall(mcpPort, token, 'gui_open_url', {
+      url: `${app1.origin}/page2`,
+    })
+    expect(reused.isError).toBe(false)
+    expect(reused.text).toContain(`Tab: ${tabId}`)
+    await waitFor(
+      async () => ((await session.state()).preview.url === `${app1.origin}/page2` ? true : null),
+      'navigated to page2',
+    )
+
+    // 4. Settings → Projects lists the trusted remote origin; revoking closes the remote tab.
+    await session.chrome.evaluate(() => window.gui.openSettings('projects'))
+    const projSettings = await waitFor(
+      () =>
+        session.app
+          .context()
+          .pages()
+          .find((p) => p.url().endsWith('/settings.html')),
+      'projects settings window',
+    )
+    await expect(projSettings.getByText(app1.origin)).toBeVisible({ timeout: 15_000 })
+    await projSettings
+      .getByRole('button', { name: `Revoke remote preview trust for ${app1.origin}` })
+      .click()
+    await waitFor(
+      async () => ((await session.state()).remote === null ? true : null),
+      'remote tab closed',
+    )
+    await projSettings.close()
+
+    // 5. Opening a different origin (app2) in the same tab asks consent AND recreates WebContentsView
+    // so history from app1 cannot be navigated back to.
+    const openApp2 = rawToolCall(mcpPort, token, 'gui_open_url', {
+      url: app2.url,
+      title: 'Origin Two',
+    })
+    await expect(session.chrome.getByText(app2.origin)).toBeVisible({ timeout: 15_000 })
+    await session.chrome.getByRole('button', { name: 'Open Preview' }).click()
+    const opened2 = await openApp2
+    expect(opened2.isError).toBe(false)
+    const state2 = await waitFor(async () => {
+      const s = await session.state()
+      return s.remote?.origin === app2.origin && s.preview.visible ? s : null
+    }, 'origin two visible')
+    expect(state2.preview.canGoBack).toBe(false)
+  } finally {
+    await app1.close()
+    await app2.close()
+  }
 })

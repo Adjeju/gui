@@ -19,6 +19,9 @@ test('isAllowedSourceMapUrl permits localhost and exact allowedOrigin only (neve
   expect(isAllowedSourceMapUrl(new URL('http://localhost:5173/a.js'))).toBe(true)
   expect(isAllowedSourceMapUrl(new URL(`${remote}/src/App.js`))).toBe(false)
   expect(isAllowedSourceMapUrl(new URL(`${remote}/src/App.js`), remote)).toBe(true)
+  // When scoped to a remote allowedOrigin, loopback URLs on Gui's machine are also rejected
+  expect(isAllowedSourceMapUrl(new URL('http://127.0.0.1:3000/a.js'), remote)).toBe(false)
+  expect(isAllowedSourceMapUrl(new URL('http://localhost:5173/a.js'), remote)).toBe(false)
 
   // Different port, scheme, subdomain, wildcard, path-polluted allowedOrigin, or credentials: all rejected
   expect(
@@ -175,10 +178,18 @@ test('resolveFrame and resolveStack resolve remote source paths without local fi
     approximate: true,
   })
 
-  // Any different origin is strictly rejected
+  // Any different origin — including loopback on Gui's machine — is strictly rejected
   expect(
     await resolveFrame(
       { url: 'http://other-box.tail1234.ts.net:5173/assets/main.js', line: 1, column: 1 },
+      remoteRoot,
+      remote,
+      { allowedOrigin: remote, remote: true, map: fakeMap },
+    ),
+  ).toBeNull()
+  expect(
+    await resolveFrame(
+      { url: 'http://127.0.0.1:8080/src/secret.tsx', line: 10, column: 1 },
       remoteRoot,
       remote,
       { allowedOrigin: remote, remote: true, map: fakeMap },
