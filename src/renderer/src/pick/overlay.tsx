@@ -143,8 +143,11 @@ export function PickOverlay() {
   const openNote = (id: string) => {
     if (id === 'pending') return
     const current = editingRef.current
-    if (current.id && current.id !== id && current.draft.trim()) {
-      gui.setPickNote(current.id, current.draft)
+    if (current.id && current.id !== id) {
+      const prev = state.picked.find((each) => each.id === current.id)
+      if (current.draft.trim() !== (prev?.note ?? '')) {
+        gui.setPickNote(current.id, current.draft)
+      }
     }
     const target = state.picked.find((each) => each.id === id)
     if (!target) return
@@ -160,10 +163,13 @@ export function PickOverlay() {
     setEditingId(null)
   }
 
-  const dismissNote = (saveNonEmpty: boolean) => {
+  const dismissNote = (saveChanges: boolean) => {
     const current = editingRef.current
-    if (saveNonEmpty && current.id && current.draft.trim()) {
-      gui.setPickNote(current.id, current.draft)
+    if (saveChanges && current.id) {
+      const prev = state.picked.find((each) => each.id === current.id)
+      if (current.draft.trim() !== (prev?.note ?? '')) {
+        gui.setPickNote(current.id, current.draft)
+      }
     }
     setEditingId(null)
   }
@@ -350,7 +356,7 @@ export function PickOverlay() {
 
 /** Width and estimated height of the inline note popover, for viewport clamping. */
 const NOTE_POPOVER_WIDTH = 256
-const NOTE_POPOVER_HEIGHT = 88
+const NOTE_POPOVER_HEIGHT = 120
 const NOTE_POPOVER_GAP = 10
 const NOTE_POPOVER_EDGE = 8
 /** Up to ~3 lines of text-small (16px line-height) plus vertical padding. */

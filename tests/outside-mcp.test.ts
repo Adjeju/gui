@@ -1291,7 +1291,8 @@ test('trustedTailscaleUser allows tokenless Tailscale POSTs only when every secu
     ).status,
   ).toBe(401)
 
-  // 6. Rejects GET and OPTIONS probes without a bearer token.
+  // 6. Authenticated tokenless GET/OPTIONS return 405 (matching bearer-token MCP Streamable HTTP
+  // so clients don't trigger OAuth discovery), while unauthenticated GET still returns 401.
   expect(
     (
       await sendRaw('GET', {
@@ -1299,12 +1300,20 @@ test('trustedTailscaleUser allows tokenless Tailscale POSTs only when every secu
         'tailscale-user-login': 'alice@example.com',
       })
     ).status,
-  ).toBe(401)
+  ).toBe(405)
   expect(
     (
       await sendRaw('OPTIONS', {
         host: `${selfHost}:${harness.port}`,
         'tailscale-user-login': 'alice@example.com',
+      })
+    ).status,
+  ).toBe(405)
+  expect(
+    (
+      await sendRaw('GET', {
+        host: `${selfHost}:${harness.port}`,
+        'tailscale-user-login': 'bob@example.com',
       })
     ).status,
   ).toBe(401)

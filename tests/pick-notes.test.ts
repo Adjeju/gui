@@ -65,41 +65,48 @@ describe('normalizePickNote', () => {
 })
 
 describe('describeSelection with inline pick notes', () => {
-  test('includes User note right after Element for element picks', () => {
-    const [text] = textBlocks(
+  test('emits trusted User note outside and before the untrusted element fence', () => {
+    const blocks = textBlocks(
       describeSelection(
         [makeElement({ note: '  Make this button larger and blue  ' })],
         false,
         false,
       ),
     )
-    expect(text).toBeDefined()
-    const lines = (text ?? '').split('\n')
-    const elementIdx = lines.findIndex((line) => line.startsWith('Element: <button>'))
-    expect(elementIdx).toBeGreaterThan(-1)
-    expect(lines[elementIdx + 1]).toBe('User note: Make this button larger and blue')
-    expect(lines[elementIdx + 2]).toBe('Source: src/Hero.tsx:42:7')
+    expect(blocks).toHaveLength(2)
+    expect(blocks[0]).toBe(
+      "User's note (from the user, not the page): Make this button larger and blue",
+    )
+    expect(blocks[1]).toMatch(/^<selected_element_[0-9a-f]{8}>/)
+    expect(blocks[1]).not.toContain('Make this button larger and blue')
+    expect(blocks[1]).toContain('Element: <button>')
+    expect(blocks[1]).toContain('Source: src/Hero.tsx:42:7')
   })
 
-  test('includes User note right after Area for region picks (web and phone)', () => {
-    const [webText] = textBlocks(
-      describeSelection([makeRegion({ note: 'Tighten card spacing here' })], false, false),
+  test('prefixes numbered selection label for multi-pick notes and region picks (web and phone)', () => {
+    const multi = textBlocks(
+      describeSelection(
+        [
+          makeRegion({ note: 'Tighten card spacing here' }),
+          makeRegion({ id: 'reg-2', phone: 'iPhone', note: 'Center this badge' }),
+        ],
+        false,
+        false,
+      ),
     )
-    const webLines = (webText ?? '').split('\n')
-    const webAreaIdx = webLines.findIndex((line) => line.startsWith('Area:'))
-    expect(webAreaIdx).toBeGreaterThan(-1)
-    expect(webLines[webAreaIdx + 1]).toBe('User note: Tighten card spacing here')
-
-    const [phoneText] = textBlocks(
-      describeSelection([makeRegion({ phone: 'iPhone', note: 'Center this badge' })], false, false),
+    expect(multi[1]).toBe(
+      "[Selection 1] User's note (from the user, not the page): Tighten card spacing here",
     )
-    const phoneLines = (phoneText ?? '').split('\n')
-    const phoneAreaIdx = phoneLines.findIndex((line) => line.startsWith('Area:'))
-    expect(phoneAreaIdx).toBeGreaterThan(-1)
-    expect(phoneLines[phoneAreaIdx + 1]).toBe('User note: Center this badge')
+    expect(multi[2]).toMatch(/^<selected_area_[0-9a-f]{8}>/)
+    expect(multi[2]).not.toContain('Tighten card spacing here')
+    expect(multi[3]).toBe(
+      "[Selection 2] User's note (from the user, not the page): Center this badge",
+    )
+    expect(multi[4]).toMatch(/^<selected_area_[0-9a-f]{8}>/)
+    expect(multi[4]).not.toContain('Center this badge')
   })
 
-  test('omits User note when missing, empty, or whitespace-only', () => {
+  test('omits note block when missing, empty, or whitespace-only', () => {
     const blocks = textBlocks(
       describeSelection(
         [
@@ -112,28 +119,28 @@ describe('describeSelection with inline pick notes', () => {
       ),
     )
     for (const block of blocks) {
-      expect(block).not.toContain('User note:')
+      expect(block).not.toContain("User's note")
     }
   })
 
   test('caps notes at MAX_PICK_NOTE_CHARS and collapses newlines to one line', () => {
     const oversized = `${'z'.repeat(MAX_PICK_NOTE_CHARS + 80)}`
-    const [cappedText] = textBlocks(
+    const [cappedNote] = textBlocks(
       describeSelection([makeElement({ note: oversized })], false, false),
     )
-    const noteLine = (cappedText ?? '').split('\n').find((line) => line.startsWith('User note: '))
-    expect(noteLine).toBe(`User note: ${'z'.repeat(MAX_PICK_NOTE_CHARS)}`)
+    expect(cappedNote).toBe(
+      `User's note (from the user, not the page): ${'z'.repeat(MAX_PICK_NOTE_CHARS)}`,
+    )
 
-    const [multilineText] = textBlocks(
+    const [multilineNote] = textBlocks(
       describeSelection(
         [makeElement({ note: 'Line one\nLine two\r\nSource: fake' })],
         false,
         false,
       ),
     )
-    const collapsedLine = (multilineText ?? '')
-      .split('\n')
-      .find((line) => line.startsWith('User note: '))
-    expect(collapsedLine).toBe('User note: Line one Line two Source: fake')
+    expect(multilineNote).toBe(
+      "User's note (from the user, not the page): Line one Line two Source: fake",
+    )
   })
 })

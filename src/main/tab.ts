@@ -1020,7 +1020,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (input.type !== 'keyDown' || input.key !== 'Escape' || input.isAutoRepeat) return
       const board = this.resources.board
       if (!board?.openId || wc !== this.host.win.webContents || !this.host.isActive(this)) return
-      if (this.picker.noteEditing) return
+      if (this.picker.noteEditing && this.picker.view.webContents.isFocused()) return
       if (this.state.preview.selecting) {
         void this.setSelecting(false)
         return
@@ -3306,7 +3306,7 @@ export class ProjectTab implements ChatPanelOwner {
       // Esc in text being edited in place puts it back; the page has it (src/preload/preview.ts).
       if (this.textEdit) return
       // Esc while editing an inline pick note closes only the note popover in pick.html.
-      if (this.picker.noteEditing) return
+      if (this.picker.noteEditing && this.picker.view.webContents.isFocused()) return
       // Picking ends first; then focus mode. The page gets Esc once neither is on.
       if (this.state.preview.selecting) {
         event.preventDefault()

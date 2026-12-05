@@ -1063,7 +1063,9 @@ test('remote preview Design-mode picks auto-open inline notes, edit cleanly, and
 
     const firstSelection = await rawToolCall(mcpPort, token, 'gui_selection', { tabId })
     expect(firstSelection.isError).toBe(false)
-    expect(firstSelection.text).toContain('User note: Make this button larger and blue')
+    expect(firstSelection.text).toContain(
+      "User's note (from the user, not the page): Make this button larger and blue",
+    )
     expect(firstSelection.text).toContain('Element: <button>')
     expect(firstSelection.text).toContain('Source: src/Hero.tsx:42')
     expect(
@@ -1083,7 +1085,9 @@ test('remote preview Design-mode picks auto-open inline notes, edit cleanly, and
 
     const updatedSelection = await rawToolCall(mcpPort, token, 'gui_selection', { tabId })
     expect(updatedSelection.isError).toBe(false)
-    expect(updatedSelection.text).toContain('User note: Change label to Ship Now')
+    expect(updatedSelection.text).toContain(
+      "User's note (from the user, not the page): Change label to Ship Now",
+    )
     expect(updatedSelection.text).not.toContain('Make this button larger and blue')
 
     // Reopen popover and press Escape -> closes popover without exiting Design mode or losing the pick.
@@ -1096,7 +1100,7 @@ test('remote preview Design-mode picks auto-open inline notes, edit cleanly, and
     expect((await session.state()).remote?.pickedCount).toBe(1)
     await expect(notePill).toHaveText('Change label to Ship Now')
     expect((await rawToolCall(mcpPort, token, 'gui_selection', { tabId })).text).toContain(
-      'User note: Change label to Ship Now',
+      "User's note (from the user, not the page): Change label to Ship Now",
     )
 
     // Pressing Escape again with no popover open exits Design mode while keeping the pick.

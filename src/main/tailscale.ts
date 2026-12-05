@@ -1,5 +1,5 @@
 import { IS_MAC } from '../shared/platform'
-import { execFile } from './process'
+import { execFile, execFileSync } from './process'
 
 /**
  * Tailscale detection and Serve management for "Allow over Tailscale" (outside-agents.ts).
@@ -59,6 +59,15 @@ export function validateTailscaleUserLogin(raw: unknown): string | null {
   return normalized
 }
 
+/** Extracts raw integer digits for `Self.UserID` so int64 IDs > 2^53 don't lose precision in JSON.parse. */
+function rawSelfUserId(output: string): string | null {
+  const selfIdx = output.indexOf('"Self"')
+  if (selfIdx === -1) return null
+  const slice = output.slice(selfIdx, selfIdx + 4096)
+  const match = /"UserID"\s*:\s*(\d+)/.exec(slice)
+  return match?.[1] ?? null
+}
+
 /**
  * Extracts and validates both `Self.DNSName` and `User[Self.UserID].LoginName` from
  * `tailscale status --json` output. Returns nulls if JSON is invalid or Tailscale isn't running.
@@ -85,9 +94,15 @@ export function parseTailscaleInfo(output: string): TailscaleInfo {
       ((typeof userId === 'number' && Number.isFinite(userId)) ||
         (typeof userId === 'string' && userId.trim().length > 0))
     ) {
-      const key = String(userId)
-      if (Object.hasOwn(parsed.User, key)) {
-        userLogin = validateTailscaleUserLogin(parsed.User[key]?.LoginName)
+      const candidates = [
+        ...(typeof userId === 'number' ? [rawSelfUserId(output)] : []),
+        String(userId).trim(),
+      ].filter((key): key is string => Boolean(key))
+      for (const key of candidates) {
+        if (Object.hasOwn(parsed.User, key)) {
+          userLogin = validateTailscaleUserLogin(parsed.User[key]?.LoginName)
+          break
+        }
       }
     }
     return { host, userLogin }
@@ -258,12 +273,15 @@ function firstErrorLine(detail: string, fallback: string): string {
 function formatServeStartError(result: ExecTailscaleResult): string {
   if (result.missing) return 'Tailscale CLI was not found.'
   const detail = (result.stderr || result.stdout || result.errorMessage || '').trim()
+  const enableUrl = /https:\/\/login\.tailscale\.com\/[^\s"'<>]+/i.exec(detail)?.[0]
   if (
     (/\b(?:https|cert(?:ificate)?s?)\b/i.test(detail) &&
       /\b(?:enable|disabled|not enabled|admin|dns|tailnet|cert(?:ificate)?s?)\b/i.test(detail)) ||
     /serve is not enabled/i.test(detail)
   ) {
-    return 'Enable HTTPS certificates in your Tailscale admin DNS settings, then try again.'
+    return enableUrl
+      ? `Enable HTTPS / Serve in Tailscale (${enableUrl}), then try again.`
+      : 'Enable HTTPS certificates in your Tailscale admin DNS settings, then try again.'
   }
   return firstErrorLine(detail, 'Could not start Tailscale Serve.')
 }
@@ -326,6 +344,29 @@ export async function stopTailscaleServe(
   if (result.missing) return { ok: false, error: 'Tailscale CLI was not found.' }
   const detail = (result.stderr || result.stdout || result.errorMessage || '').trim()
   return { ok: false, error: firstErrorLine(detail, 'Could not stop Tailscale Serve.') }
+}
+
+/**
+ * Best-effort synchronous teardown on app quit so the Serve route isn't left exposing the port
+ * after Gui closes. Never throws.
+ */
+export function stopTailscaleServeSync(port: number, options: DetectTailscaleOptions = {}): void {
+  if (!Number.isInteger(port) || port <= 0 || port > 65_535) return
+  const timeout = options.timeoutMs ?? 1500
+  const commands = options.commands ?? (IS_MAC ? ['tailscale', MAC_TAILSCALE_CLI] : ['tailscale'])
+  for (const command of commands) {
+    try {
+      execFileSync(command, ['serve', `--https=${port}`, 'off'], {
+        timeout,
+        stdio: 'ignore',
+        ...(options.env ? { env: options.env } : {}),
+      })
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT') return
+    }
+  }
 }
 
 /**

@@ -96,7 +96,7 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
         {on && (
           <ListItem
             heading={<label htmlFor="outside-agents-tailscale">Allow over Tailscale</label>}
-            detail="Expose Gui on your tailnet via Tailscale Serve. Gui still listens only on 127.0.0.1."
+            detail="Expose Gui on your tailnet via Tailscale Serve while Gui is open. Gui still listens only on 127.0.0.1 and removes the route when you quit or switch this off."
             trailing={
               <Switch
                 checked={tailscale}
@@ -120,7 +120,7 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
                 Trust my Tailscale account ({tailscaleUserLogin})
               </label>
             }
-            detail={`Skip the token for Tailscale Serve requests signed in as ${tailscaleUserLogin}. Only use on single-user computers.`}
+            detail={`Skip the token for Tailscale Serve requests signed in as ${tailscaleUserLogin}. Any app or user on this computer can then use Gui without a token. Turn on only if you trust everything running here.`}
             trailing={
               <Switch
                 checked={tailscaleTrustSelf}

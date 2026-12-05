@@ -158,8 +158,10 @@ export class Picker {
     loadRenderer(this.view.webContents, 'pick').catch((error) =>
       console.error('[gui] failed to load the pick overlay', error),
     )
-    // A reloaded overlay draws from the next state; send it one now.
+    // A reloaded overlay starts with fresh local UI state; reset main's editing/prompt flags too.
     this.view.webContents.on('did-finish-load', () => {
+      this.editingNote = false
+      this.notePrompt = null
       this.lastSent = null
       this.redraw()
     })

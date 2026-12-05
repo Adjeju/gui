@@ -301,9 +301,18 @@ exit 1
     )
     const res = await startTailscaleServe(29_417, { commands: [fakeCli], timeoutMs: 3000 })
     expect(res.ok).toBe(false)
-    expect(res.error).toContain('Enable HTTPS certificates')
-    expect(res.error).toContain('Tailscale admin DNS')
+    expect(res.error).toContain('Enable HTTPS')
+    expect(res.error).toContain('https://login.tailscale.com/admin/dns')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('parseTailscaleInfo preserves int64 UserIDs above Number.MAX_SAFE_INTEGER', () => {
+  const hugeId = '99007199254740993'
+  const raw = `{"BackendState":"Running","Self":{"DNSName":"studio.tail1234.ts.net.","UserID":${hugeId}},"User":{"${hugeId}":{"LoginName":"HugeId@Example.com"}}}`
+  expect(parseTailscaleInfo(raw)).toEqual({
+    host: 'studio.tail1234.ts.net',
+    userLogin: 'hugeid@example.com',
+  })
 })

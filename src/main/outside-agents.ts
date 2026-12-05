@@ -25,6 +25,7 @@ import {
   detectTailscaleInfo,
   startTailscaleServe,
   stopTailscaleServe,
+  stopTailscaleServeSync,
 } from './tailscale'
 import { allTabs, lastFocusedWindow } from './window'
 
@@ -58,6 +59,8 @@ let tailscaleServeActive = false
 let tailscaleServeError: string | null = null
 /** True when Tailscale (or outside agents while Tailscale was on) was just switched off */
 let pendingServeStop = false
+/** Last resolved login-shell env, kept for synchronous Serve teardown on app quit. */
+let lastShellEnv: NodeJS.ProcessEnv | undefined
 /** Starting and stopping happen one at a time, in the order asked. */
 let queue: Promise<void> = Promise.resolve()
 let onChange: () => void = () => {}
@@ -134,6 +137,7 @@ function activeTrustedTailscaleUser(): string | null {
 async function stopServeIfActive() {
   const wasActive = tailscaleServeActive
   const env = await getShellEnv().catch(() => undefined)
+  lastShellEnv = env
   const shouldStop = wasActive || (await checkTailscaleServe(port(), { env }))
   if (!shouldStop) {
     tailscaleServeActive = false
@@ -163,6 +167,7 @@ async function syncTailscale() {
   }
   pendingServeStop = false
   const env = await getShellEnv().catch(() => undefined)
+  lastShellEnv = env
   const detected = await detectTailscaleInfo({ env })
   const afterProbe = getPrefs()
   if (!afterProbe.outsideAgents || !afterProbe.outsideAgentsTailscale) {
@@ -266,11 +271,12 @@ export function setOutsideAgents(on: boolean) {
   if (!on) {
     tailscaleHost = null
     tailscaleUserLogin = null
+    setPrefs({ outsideAgents: false, outsideAgentsTailscaleTrustSelf: false })
   } else {
     pendingServeStop = false
     tailscaleServeError = null
+    setPrefs({ outsideAgents: true })
   }
-  setPrefs({ outsideAgents: on })
   return sync()
 }
 
@@ -283,16 +289,19 @@ export function setOutsideAgentsTailscale(on: boolean) {
     }
     tailscaleHost = null
     tailscaleUserLogin = null
+    setPrefs({ outsideAgentsTailscale: false, outsideAgentsTailscaleTrustSelf: false })
   } else {
     pendingServeStop = false
     tailscaleServeError = null
+    setPrefs({ outsideAgentsTailscale: true })
   }
-  setPrefs({ outsideAgentsTailscale: on })
   return sync()
 }
 
 /** Opt-in: skip bearer token for Tailscale Serve requests signed in as this machine's user. */
 export async function setOutsideAgentsTailscaleTrustSelf(on: boolean) {
+  const prefs = getPrefs()
+  if (on && (!prefs.outsideAgents || !prefs.outsideAgentsTailscale)) return
   setPrefs({ outsideAgentsTailscaleTrustSelf: on })
   onChange()
 }
@@ -355,8 +364,12 @@ export function outsideAgentsBusy() {
   return server?.busy() ?? false
 }
 
-/** At quit. */
+/** At quit: stop the local MCP listener and tear down any Serve route Gui started. */
 export function stopOutsideAgents() {
   server?.close()
   server = null
+  if (tailscaleServeActive) {
+    tailscaleServeActive = false
+    stopTailscaleServeSync(port(), { env: lastShellEnv, timeoutMs: 1500 })
+  }
 }
