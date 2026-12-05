@@ -17,6 +17,7 @@ import {
   startOutsideMcpServer,
 } from '../src/main/outside-mcp'
 import type { PreviewActivityOptions } from '../src/main/preview-presence'
+import { VITE_ALLOWED_HOSTS_HINT } from '../src/main/preview-tools'
 import {
   OUTSIDE_CLIENTS,
   outsideMcpUrl,
@@ -47,6 +48,7 @@ interface Harness {
   tabs: OutsideTarget[]
   extraHosts: string[]
   tailscaleHost: string | null
+  trustedTailscaleUser: string | null
   host: string
   signedIn: boolean
   token: string | null
@@ -71,6 +73,7 @@ async function start(initial: Partial<Harness> = {}) {
     tabs: [],
     extraHosts: [],
     tailscaleHost: null,
+    trustedTailscaleUser: null,
     host: 'test-mac.local',
     signedIn: true,
     token: TOKEN,
@@ -102,6 +105,7 @@ async function start(initial: Partial<Harness> = {}) {
           })),
       extraHosts: () => harness.extraHosts,
       tailscaleHost: () => harness.tailscaleHost,
+      trustedTailscaleUser: () => harness.trustedTailscaleUser,
       host: () => harness.host,
       opener: {
         list: () => harness.opener.list(),
@@ -438,8 +442,8 @@ test('an opening that closed, or closes mid-call, answers that it closed', async
   expect(await answer).toEqual({ isError: true, text: CLOSED_MID_CALL })
 })
 
-test('setup for each agent carries the address and token', () => {
-  expect(OUTSIDE_CLIENTS).toEqual(['claude', 'codex', 'cursor'])
+test('setup for each agent carries the address and token, or omits auth headers when token is null', () => {
+  expect(OUTSIDE_CLIENTS).toEqual(['claude', 'codex', 'cursor', 't3'])
   expect(outsideSetup('claude', 29_417, 'TOKEN')).toBe(
     'claude mcp add --transport http gui http://127.0.0.1:29417/mcp --header "Authorization: Bearer TOKEN"',
   )
@@ -451,6 +455,25 @@ test('setup for each agent carries the address and token', () => {
       gui: { url: 'http://127.0.0.1:29417/mcp', headers: { Authorization: 'Bearer TOKEN' } },
     },
   })
+  expect(JSON.parse(outsideSetup('t3', 29_417, 'TOKEN'))).toEqual({
+    url: 'http://127.0.0.1:29417/mcp',
+    headers: { Authorization: 'Bearer TOKEN' },
+  })
+
+  // Tokenless mode (e.g. Tailscale same-account trust) omits auth headers for every client.
+  const tsHost = 'studio.tail99.ts.net'
+  expect(outsideSetup('claude', 29_417, null, tsHost)).toBe(
+    'claude mcp add --transport http gui https://studio.tail99.ts.net:29417/mcp',
+  )
+  expect(outsideSetup('codex', 29_417, null, tsHost)).toBe(
+    '[mcp_servers.gui]\nurl = "https://studio.tail99.ts.net:29417/mcp"',
+  )
+  expect(JSON.parse(outsideSetup('cursor', 29_417, null, tsHost))).toEqual({
+    mcpServers: {
+      gui: { url: 'https://studio.tail99.ts.net:29417/mcp' },
+    },
+  })
+  expect(outsideSetup('t3', 29_417, null, tsHost)).toBe('https://studio.tail99.ts.net:29417/mcp')
 })
 
 test('with nothing open, gui_list and gui_open still answer: they are the way to open something', async () => {
@@ -1141,4 +1164,263 @@ test('gui_open_url over Tailscale blocks loopback URLs and foreign tailnet *.ts.
   expect(openedRequests).toEqual([
     { url: 'https://hp-server.tail1234.ts.net:5173/', remoteRequest: true },
   ])
+})
+
+test('trustedTailscaleUser allows tokenless Tailscale POSTs only when every security check passes', async () => {
+  const selfHost = 'mac-studio.tail1234.ts.net'
+  const remoteTab = opening(
+    'app · hp-server',
+    'remote',
+    undefined,
+    'tab-ts',
+    'https://hp-server.tail1234.ts.net:5173/',
+  )
+  const openedRequests: unknown[] = []
+  const harness = await start({
+    target: null,
+    tabs: [remoteTab.target],
+    tailscaleHost: selfHost,
+    extraHosts: [selfHost, `${selfHost}:0`],
+    trustedTailscaleUser: 'alice@example.com',
+    opener: {
+      list: async () => [],
+      open: async (req) => {
+        openedRequests.push(req)
+        return remoteTab.target
+      },
+    },
+  })
+  harness.extraHosts = [selfHost, `${selfHost}:${harness.port}`]
+
+  const sendRaw = (
+    method: string,
+    headers: Record<string, string>,
+    body?: Record<string, unknown>,
+  ) =>
+    new Promise<{ status: number; raw: string }>((resolve, reject) => {
+      const payload = body ? JSON.stringify(body) : undefined
+      const req = httpRequest(
+        {
+          host: '127.0.0.1',
+          port: harness.port,
+          path: '/mcp',
+          method,
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream',
+            ...headers,
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = []
+          res.on('data', (chunk: Buffer) => chunks.push(chunk))
+          res.on('end', () =>
+            resolve({ status: res.statusCode ?? 0, raw: Buffer.concat(chunks).toString('utf8') }),
+          )
+        },
+      )
+      req.on('error', reject)
+      req.end(payload)
+    })
+
+  const listBody = { jsonrpc: '2.0', id: ++id, method: 'tools/list', params: {} }
+
+  // 1. Valid tokenless POST with exact *.ts.net Host + matching Tailscale-User-Login (case-insensitive) + no Origin succeeds.
+  const ok = await sendRaw(
+    'POST',
+    { host: `${selfHost}:${harness.port}`, 'tailscale-user-login': ' Alice@Example.com ' },
+    listBody,
+  )
+  expect(ok.status).toBe(200)
+
+  const okBareHost = await sendRaw(
+    'POST',
+    { host: selfHost, 'tailscale-user-login': 'alice@example.com' },
+    listBody,
+  )
+  expect(okBareHost.status).toBe(200)
+
+  // 2. Rejects wrong user login.
+  expect(
+    (
+      await sendRaw(
+        'POST',
+        { host: `${selfHost}:${harness.port}`, 'tailscale-user-login': 'bob@example.com' },
+        listBody,
+      )
+    ).status,
+  ).toBe(401)
+
+  // 3. Rejects missing Tailscale-User-Login header.
+  expect((await sendRaw('POST', { host: `${selfHost}:${harness.port}` }, listBody)).status).toBe(
+    401,
+  )
+
+  // 4. Rejects loopback Host even when Tailscale-User-Login matches!
+  expect(
+    (
+      await sendRaw(
+        'POST',
+        { host: `127.0.0.1:${harness.port}`, 'tailscale-user-login': 'alice@example.com' },
+        listBody,
+      )
+    ).status,
+  ).toBe(401)
+  expect(
+    (
+      await sendRaw(
+        'POST',
+        { host: `localhost:${harness.port}`, 'tailscale-user-login': 'alice@example.com' },
+        listBody,
+      )
+    ).status,
+  ).toBe(401)
+
+  // 5. Rejects requests with an Origin header (no browser CORS/CSRF).
+  expect(
+    (
+      await sendRaw(
+        'POST',
+        {
+          host: `${selfHost}:${harness.port}`,
+          'tailscale-user-login': 'alice@example.com',
+          origin: 'https://evil.example',
+        },
+        listBody,
+      )
+    ).status,
+  ).toBe(401)
+
+  // 6. Rejects GET and OPTIONS probes without a bearer token.
+  expect(
+    (
+      await sendRaw('GET', {
+        host: `${selfHost}:${harness.port}`,
+        'tailscale-user-login': 'alice@example.com',
+      })
+    ).status,
+  ).toBe(401)
+  expect(
+    (
+      await sendRaw('OPTIONS', {
+        host: `${selfHost}:${harness.port}`,
+        'tailscale-user-login': 'alice@example.com',
+      })
+    ).status,
+  ).toBe(401)
+
+  // 7. Still enforces signedIn() for trusted-Tailscale-user requests.
+  harness.signedIn = false
+  const signedOut = await sendRaw(
+    'POST',
+    { host: `${selfHost}:${harness.port}`, 'tailscale-user-login': 'alice@example.com' },
+    listBody,
+  )
+  expect(signedOut.status).toBe(401)
+  expect(JSON.parse(signedOut.raw).error.message).toBe('Sign in to Gui to use its tools.')
+  harness.signedIn = true
+
+  // 8. Still enforces remoteRequest boundaries (blocks loopback gui_open_url and foreign tailnets).
+  const loopback = await sendRaw(
+    'POST',
+    { host: `${selfHost}:${harness.port}`, 'tailscale-user-login': 'alice@example.com' },
+    {
+      jsonrpc: '2.0',
+      id: ++id,
+      method: 'tools/call',
+      params: { name: 'gui_open_url', arguments: { url: 'http://127.0.0.1:5432/' } },
+    },
+  )
+  expect(loopback.status).toBe(200)
+  expect(JSON.parse(loopback.raw).result.isError).toBe(true)
+  expect(JSON.parse(loopback.raw).result.content[0].text).toContain('cannot open loopback')
+
+  const foreign = await sendRaw(
+    'POST',
+    { host: `${selfHost}:${harness.port}`, 'tailscale-user-login': 'alice@example.com' },
+    {
+      jsonrpc: '2.0',
+      id: ++id,
+      method: 'tools/call',
+      params: { name: 'gui_open_url', arguments: { url: 'https://other.tail9999.ts.net:5173/' } },
+    },
+  )
+  expect(foreign.status).toBe(200)
+  expect(JSON.parse(foreign.raw).result.isError).toBe(true)
+  expect(JSON.parse(foreign.raw).result.content[0].text).toContain('.tail1234.ts.net')
+  expect(openedRequests).toEqual([])
+
+  // 9. Rejects when trustedTailscaleUser is disabled (null) or when Tailscale extraHosts is empty.
+  harness.trustedTailscaleUser = null
+  expect(
+    (
+      await sendRaw(
+        'POST',
+        { host: `${selfHost}:${harness.port}`, 'tailscale-user-login': 'alice@example.com' },
+        listBody,
+      )
+    ).status,
+  ).toBe(401)
+
+  harness.trustedTailscaleUser = 'alice@example.com'
+  harness.extraHosts = []
+  expect(
+    (
+      await sendRaw(
+        'POST',
+        { host: `${selfHost}:${harness.port}`, 'tailscale-user-login': 'alice@example.com' },
+        listBody,
+      )
+    ).status,
+  ).toBe(401)
+})
+
+test('OUTSIDE_INSTRUCTIONS, gui_open_url, and preview_snapshot surface Vite allowedHosts guidance', async () => {
+  const remoteTab = opening(
+    'vite · hp-server',
+    'remote',
+    undefined,
+    'tab-vite',
+    'http://hp-server.tail1234.ts.net:5173/',
+  )
+  remoteTab.target.backends = {
+    ...remoteTab.target.backends,
+    tools: {
+      phone: () => null,
+      shown: () => ({
+        kind: 'app',
+        url: () => 'http://hp-server.tail1234.ts.net:5173/',
+        takeNotice: () => null,
+        snapshot: async () => ({
+          snapshot: {
+            title: '',
+            text: 'Blocked request. This host ("hp-server.tail1234.ts.net") is not allowed. Add to allowedHosts.',
+            elements: [],
+          },
+          hint: VITE_ALLOWED_HOSTS_HINT,
+        }),
+        interactions: { snapshot: async () => ({}) },
+      }),
+    } as never,
+  }
+  const harness = await start({ target: remoteTab.target })
+
+  const init = await post(harness, 'initialize', {
+    protocolVersion: '2025-06-18',
+    capabilities: {},
+    clientInfo: { name: 'test', version: '1' },
+  })
+  const initJson = await init.json()
+  expect(initJson.result.instructions).toContain('allowedHosts')
+  expect(initJson.result.instructions).toContain('100.x.x.x')
+
+  const listed = await post(harness, 'tools/list')
+  const tools = (await listed.json()).result.tools as { name: string; description?: string }[]
+  const openUrl = tools.find((tool) => tool.name === 'gui_open_url')
+  expect(openUrl?.description).toContain('allowedHosts')
+  expect(openUrl?.description).toContain('100.x.x.x')
+
+  const snap = await callTool(harness, 'preview_snapshot')
+  expect(snap.isError).toBe(false)
+  expect(snap.text).toContain(VITE_ALLOWED_HOSTS_HINT)
 })

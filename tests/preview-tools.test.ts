@@ -28,7 +28,8 @@ class FakeImage implements EncodableImage {
 }
 
 const { encodeWithin, MAX_AGENT_IMAGE_BYTES } = await import('../src/main/agent-image')
-const { changedStyles, PreviewTools, withinBytes } = await import('../src/main/preview-tools')
+const { changedStyles, PreviewTools, VITE_ALLOWED_HOSTS_HINT, viteAllowedHostsHint, withinBytes } =
+  await import('../src/main/preview-tools')
 const { describeClip } = await import('../src/main/mcp-preview-tools')
 const { logTail, LOG_LINE_MAX, LOG_TAIL_MAX } = await import('../src/main/startup')
 type Deps = ConstructorParameters<typeof PreviewTools>[0]
@@ -59,6 +60,8 @@ function page(options: {
   focusedCenter?: { x: number; y: number }
   /** What Runtime.evaluate returns when evaluating snapshot */
   snapshotValue?: unknown
+  /** Approved remote origin when previewing a remote dev server */
+  remoteOrigin?: string | null
 }) {
   const sent: { method: string; params?: Record<string, unknown> }[] = []
   let withoutHighlightCalls = 0
@@ -148,6 +151,9 @@ function page(options: {
     inspector,
     live: options.live ?? (() => true),
     origins: () => options.origins ?? ['http://localhost:5173'],
+    ...(options.remoteOrigin !== undefined
+      ? { remoteOrigin: () => options.remoteOrigin ?? null }
+      : {}),
     elsewhere: "The preview is not showing the user's app.",
     inspectNode: async () => ({
       id: 'random',
@@ -548,5 +554,43 @@ describe('preview polish: no highlight strobe, no off-screen screenshot scroll, 
     await tools.shown().input((interactions) => interactions.press('Enter'))
     expect(pointerShowAts).toEqual([{ x: 120, y: 240 }])
     expect(pointerKeys).toEqual(['Enter'])
+  })
+})
+
+describe('Vite allowedHosts hint on remote preview snapshots', () => {
+  const blockedSnapshot = {
+    title: '',
+    text: 'Blocked request. This host ("hp-server.tail1234.ts.net") is not allowed. To allow this host, add "hp-server.tail1234.ts.net" to `server.allowedHosts` in vite.config.js.',
+    elements: [],
+  }
+
+  test('appends hint when remoteOrigin is set and page text shows Vite host block', async () => {
+    const { tools } = page({
+      url: 'http://hp-server.tail1234.ts.net:5173/',
+      origins: ['http://hp-server.tail1234.ts.net:5173'],
+      remoteOrigin: 'http://hp-server.tail1234.ts.net:5173',
+      snapshotValue: blockedSnapshot,
+    })
+    const result = await tools.shown().snapshot()
+    expect(result.snapshot).toEqual(blockedSnapshot)
+    expect(result.hint).toBe(VITE_ALLOWED_HOSTS_HINT)
+  })
+
+  test('omits hint on local previews and non-blocked remote pages', async () => {
+    const local = page({
+      url: 'http://localhost:5173/',
+      origins: ['http://localhost:5173'],
+      snapshotValue: blockedSnapshot,
+    })
+    expect((await local.tools.shown().snapshot()).hint).toBeNull()
+
+    const healthyRemote = page({
+      url: 'http://hp-server.tail1234.ts.net:5173/',
+      origins: ['http://hp-server.tail1234.ts.net:5173'],
+      remoteOrigin: 'http://hp-server.tail1234.ts.net:5173',
+      snapshotValue: { title: 'Dashboard', text: 'Welcome home', elements: [] },
+    })
+    expect((await healthyRemote.tools.shown().snapshot()).hint).toBeNull()
+    expect(viteAllowedHostsHint(blockedSnapshot, null)).toBeNull()
   })
 })

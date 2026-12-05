@@ -1613,7 +1613,7 @@ export interface SettingsState {
 }
 
 /** An agent the user runs outside Gui, which Settings shows how to connect. */
-export type OutsideClient = 'claude' | 'codex' | 'cursor'
+export type OutsideClient = 'claude' | 'codex' | 'cursor' | 't3'
 
 export interface OutsideAgentsState {
   /** The setting: Gui serves its tools to other agents */
@@ -1626,4 +1626,12 @@ export interface OutsideAgentsState {
   tailscale: boolean
   /** Detected `*.ts.net` hostname while Tailscale is enabled and running; null otherwise */
   tailscaleHost: string | null
+  /** Detected Tailscale user login for this machine (null if absent or a tagged node) */
+  tailscaleUserLogin: string | null
+  /** Opt-in: skip bearer token for Tailscale Serve requests signed in as `tailscaleUserLogin` */
+  tailscaleTrustSelf: boolean
+  /** Whether `tailscale serve` is currently proxying `port` on this machine */
+  tailscaleServeActive: boolean
+  /** Error from auto-starting or auto-stopping `tailscale serve`, if any */
+  tailscaleServeError: string | null
 }

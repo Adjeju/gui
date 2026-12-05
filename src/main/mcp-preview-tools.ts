@@ -211,14 +211,19 @@ export function registerPreviewTools(
       try {
         const page = tools.shown()
         return await withActivity({ label: 'Reading preview', silent: true }, async () => {
-          const snapshot = await page.interactions.snapshot()
+          const { snapshot, hint } =
+            typeof page.snapshot === 'function'
+              ? await page.snapshot()
+              : { snapshot: await page.interactions.snapshot(), hint: null }
           if (page.kind === 'website')
             return fromWebsite(
               'website_page',
               page,
               JSON.stringify({ url: page.url(), ...(snapshot as object) }),
             )
-          return untrusted('preview_page', JSON.stringify(snapshot))
+          const result = untrusted('preview_page', JSON.stringify(snapshot))
+          if (hint) result.content.push({ type: 'text', text: hint })
+          return result
         })
       } catch (error) {
         return failure(error)

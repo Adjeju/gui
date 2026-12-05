@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { createServer, type Server } from 'node:http'
+import { timingSafeEqual } from 'node:crypto'
+import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { hostname } from 'node:os'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
@@ -356,7 +357,7 @@ export function describeTarget(
   return lines.join('\n')
 }
 
-export const OUTSIDE_INSTRUCTIONS = `Gui is a ${IS_MAC ? 'Mac' : 'desktop'} app for designing real interfaces. These tools act on what is open in the focused Gui window: a canvas, a project, or a remote preview. Call gui_status first to see which, and again when the user switches. With nothing open, gui_list lists Gui's projects, canvases, and open tabs. Use gui_open for a local project or canvas on the same machine as Gui, or gui_open_url to preview a dev server running on a remote machine over Tailscale (or a loopback URL) in an isolated tab. Pass optional \`tabId\` (from gui_list or gui_status) to target a specific open tab without changing focus.
+export const OUTSIDE_INSTRUCTIONS = `Gui is a ${IS_MAC ? 'Mac' : 'desktop'} app for designing real interfaces. These tools act on what is open in the focused Gui window: a canvas, a project, or a remote preview. Call gui_status first to see which, and again when the user switches. With nothing open, gui_list lists Gui's projects, canvases, and open tabs. Use gui_open for a local project or canvas on the same machine as Gui, or gui_open_url to preview a dev server running on a remote machine over Tailscale (or a loopback URL) in an isolated tab. For Vite or Astro dev servers, prefer your machine's Tailscale IP (\`http://100.x.x.x:<port>\`) which Vite accepts by default, or add \`'.ts.net'\` to \`server.allowedHosts\` when using a \`*.ts.net\` URL. Pass optional \`tabId\` (from gui_list or gui_status) to target a specific open tab without changing focus.
 A canvas is a board of frames; each frame is one HTML page (frames/<id>.html in the canvas folder). Place, size and remove frames with the canvas_ tools, and write their pages yourself.
 In a project or remote preview, the preview shows the user's app from its dev server.
 When the user says "this" or "here", gui_selection gives what they picked in Gui's design mode.
@@ -514,7 +515,7 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
     {
       title: 'Open a remote dev server URL in Gui',
       description:
-        'Opens a running remote dev server URL (over Tailscale `*.ts.net`, `100.64.0.0/10`, `fd7a:115c:a1e0::/48`, or loopback) in an isolated remote preview tab without Gui’s chat or local dev server. Use this when the dev server runs on another machine than Gui (use gui_open for local folders on Gui’s machine). First-time origins ask the user once in Gui and fail if declined. Reuses an open tab with the same origin. Returns what gui_status returns (including `Tab:` for `tabId` targeting).',
+        "Opens a running remote dev server URL (over Tailscale `*.ts.net`, `100.64.0.0/10`, `fd7a:115c:a1e0::/48`, or loopback) in an isolated remote preview tab without Gui’s chat or local dev server. Use this when the dev server runs on another machine than Gui (use gui_open for local folders on Gui’s machine). For Vite/Astro dev servers, prefer your machine’s Tailscale IP (`http://100.x.x.x:<port>`) which Vite accepts by default, or add `'.ts.net'` to `server.allowedHosts` when using a `*.ts.net` URL. First-time origins ask the user once in Gui and fail if declined. Reuses an open tab with the same origin. Returns what gui_status returns (including `Tab:` for `tabId` targeting).",
       inputSchema: {
         url: z
           .string()
@@ -626,6 +627,11 @@ export interface OutsideServerOptions {
   extraHosts?: () => readonly string[]
   /** Detected Tailscale DNS name when Tailscale access is enabled, for `gui_status` / `gui_list` */
   tailscaleHost?: () => string | null
+  /**
+   * Opt-in: this machine's own Tailscale user login (`Tailscale-User-Login`) allowed without a
+   * bearer token for Tailscale Serve POST requests targeting this machine's `*.ts.net` Host.
+   */
+  trustedTailscaleUser?: () => string | null
   /** Machine hostname override (defaults to `os.hostname()`) */
   host?: () => string
   opener: OutsideOpener
@@ -638,6 +644,33 @@ export interface RunningOutsideServer {
 }
 
 const SIGN_IN = 'Sign in to Gui to use its tools.'
+
+function equalConstantTime(a: string, b: string): boolean {
+  const left = Buffer.from(a)
+  const right = Buffer.from(b)
+  return left.length === right.length && timingSafeEqual(left, right)
+}
+
+function trustedTailscaleMatches(
+  req: IncomingMessage,
+  extra: readonly string[],
+  baseAllowedHosts: readonly string[],
+  hostHeader: string,
+  trustedUser: string | null | undefined,
+): boolean {
+  const expected = trustedUser?.trim().toLowerCase()
+  if (!expected) return false
+  if (extra.length === 0) return false
+  if (req.headers.origin !== undefined) return false
+  if (req.method !== 'POST') return false
+  if (baseAllowedHosts.includes(hostHeader)) return false
+  if (!extra.some((allowed) => allowed.toLowerCase() === hostHeader)) return false
+  const rawLogin = req.headers['tailscale-user-login']
+  if (typeof rawLogin !== 'string') return false
+  const login = rawLogin.trim().toLowerCase()
+  if (!login) return false
+  return equalConstantTime(login, expected)
+}
 
 /**
  * Serves Gui's tools to other agents at `port` on loopback, statelessly, behind the user's
@@ -657,8 +690,20 @@ export async function startOutsideMcpServer(
       res.writeHead(404).end()
       return
     }
+    const extra = options.extraHosts?.() ?? []
+    const hostHeader = (req.headers.host ?? '').toLowerCase()
     const token = options.token()
-    if (!token || !bearerMatches(req.headers.authorization, token)) {
+    const bearerAuthorized = Boolean(token && bearerMatches(req.headers.authorization, token))
+    const tailscaleUserAuthorized =
+      !bearerAuthorized &&
+      trustedTailscaleMatches(
+        req,
+        extra,
+        baseAllowedHosts,
+        hostHeader,
+        options.trustedTailscaleUser?.(),
+      )
+    if (!bearerAuthorized && !tailscaleUserAuthorized) {
       res.writeHead(401).end()
       return
     }
@@ -670,7 +715,6 @@ export async function startOutsideMcpServer(
         )
       return
     }
-    const extra = options.extraHosts?.() ?? []
     // Tailscale Serve injects `Tailscale-User-Login` on tailnet-proxied requests. Reject those
     // when Tailscale access is off, even if a proxy rewrote `Host` to loopback.
     if (extra.length === 0 && req.headers['tailscale-user-login']) {
@@ -678,7 +722,6 @@ export async function startOutsideMcpServer(
       return
     }
     const allowedHosts = extra.length ? [...baseAllowedHosts, ...extra] : baseAllowedHosts
-    const hostHeader = (req.headers.host ?? '').toLowerCase()
     const remoteRequest =
       Boolean(req.headers['tailscale-user-login']) || !baseAllowedHosts.includes(hostHeader)
     answerMcp(

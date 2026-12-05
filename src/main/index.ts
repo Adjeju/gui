@@ -140,6 +140,7 @@ import {
   outsideAgentsBusy,
   setOutsideAgents,
   setOutsideAgentsTailscale,
+  setOutsideAgentsTailscaleTrustSelf,
   startOutsideAgents,
   stopOutsideAgents,
 } from './outside-agents'
@@ -1495,6 +1496,9 @@ function registerIpc() {
   )
   handleSettings(Invoke.setOutsideAgentsTailscale, (_event, on) =>
     typeof on === 'boolean' ? setOutsideAgentsTailscale(on) : undefined,
+  )
+  handleSettings(Invoke.setOutsideAgentsTailscaleTrustSelf, (_event, on) =>
+    typeof on === 'boolean' ? setOutsideAgentsTailscaleTrustSelf(on) : undefined,
   )
   handleSettings(Invoke.newOutsideToken, () => newOutsideToken())
   handleSettings(Invoke.copyOutsideSetup, (_event, client, remote) =>

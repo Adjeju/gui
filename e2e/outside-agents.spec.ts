@@ -81,6 +81,10 @@ test('other agents use the canvas in the front window once Settings lets them', 
     error: null,
     tailscale: false,
     tailscaleHost: null,
+    tailscaleUserLogin: null,
+    tailscaleTrustSelf: false,
+    tailscaleServeActive: false,
+    tailscaleServeError: null,
   })
   // The setting shows at once; the server listens a moment later.
   await waitFor(
@@ -370,7 +374,7 @@ function postRaw(
 
 async function rawToolCall(
   port: number,
-  token: string,
+  token: string | null,
   name: string,
   args: Record<string, unknown> = {},
   headers: Record<string, string> = {},
@@ -383,7 +387,7 @@ async function rawToolCall(
       method: 'tools/call',
       params: { name, arguments: args },
     }),
-    { authorization: `Bearer ${token}`, ...headers },
+    { ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers },
   )
   if (res.status !== 200) return { status: res.status, isError: true, text: res.text, content: [] }
   const parsed = JSON.parse(res.text) as {
@@ -398,18 +402,43 @@ async function rawToolCall(
   }
 }
 
-test('Tailscale setting gates Host/headers, shows teardown note, and tabId routes without changing focus', async ({
+test('Tailscale auto-manages Serve, supports opt-in same-account trust + T3 Code setup, and tabId routes without changing focus', async ({
   launch,
 }) => {
   const fakeHost = 'gui-e2e.tail999.ts.net'
+  const fakeLogin = 'alice@example.com'
   const port2 = await freePort()
   const fakeBin = mkdtempSync(join(tmpdir(), 'gui-e2e-ts-'))
   try {
     mkdirSync(fakeBin, { recursive: true })
+    const serveStateFile = join(fakeBin, 'serve-active')
     const fakeTs = join(fakeBin, 'tailscale')
     writeFileSync(
       fakeTs,
-      `#!/bin/sh\nprintf '{"BackendState":"Running","Self":{"DNSName":"${fakeHost}."}}'\n`,
+      `#!/bin/sh
+if [ "$1" = "status" ] && [ "$2" = "--json" ]; then
+  printf '{"BackendState":"Running","Self":{"DNSName":"${fakeHost}.","UserID":42},"User":{"42":{"LoginName":"${fakeLogin}"}}}'
+  exit 0
+fi
+if [ "$1" = "serve" ] && [ "$2" = "status" ] && [ "$3" = "--json" ]; then
+  if [ -f '${serveStateFile}' ]; then
+    printf '{"TCP":{"${port2}":{"HTTPS":true}},"Web":{"${fakeHost}:${port2}":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:${port2}"}}}}}'
+  else
+    printf '{}'
+  fi
+  exit 0
+fi
+if [ "$1" = "serve" ] && [ "$2" = "--bg" ] && [ "$3" = "--https=${port2}" ] && [ "$4" = "http://127.0.0.1:${port2}" ]; then
+  touch '${serveStateFile}'
+  exit 0
+fi
+if [ "$1" = "serve" ] && [ "$2" = "--https=${port2}" ] && [ "$3" = "off" ]; then
+  rm -f '${serveStateFile}'
+  exit 0
+fi
+echo "unexpected tailscale args: $*" >&2
+exit 1
+`,
       { mode: 0o755 },
     )
     const tsSession = await launch({
@@ -472,28 +501,48 @@ test('Tailscale setting gates Host/headers, shows teardown note, and tabId route
       token,
       'gui_list',
       {},
-      { host: `127.0.0.1:${port2}`, 'tailscale-user-login': 'alice@example.com' },
+      { host: `127.0.0.1:${port2}`, 'tailscale-user-login': fakeLogin },
     )
     expect(headerOff.status).toBe(403)
+    expect(existsSync(serveStateFile)).toBe(false)
 
-    // Turn on "Allow over Tailscale": detects fakeHost and shows serve + off commands.
+    // Turn on "Allow over Tailscale": auto-starts serve, detects host + login, shows "Live on your tailnet",
+    // and auto-selects "Over Tailscale" for setup.
     const tsToggle = settings.getByRole('switch', { name: 'Allow over Tailscale' })
     await tsToggle.click()
     const tsOn = await settingsWhere(
       settings,
-      'Tailscale host detected',
-      (state) => state.outsideAgents.tailscale && state.outsideAgents.tailscaleHost === fakeHost,
+      'Tailscale host detected and Serve active',
+      (state) =>
+        state.outsideAgents.tailscale &&
+        state.outsideAgents.tailscaleHost === fakeHost &&
+        state.outsideAgents.tailscaleServeActive,
     )
     expect(tsOn.outsideAgents.tailscaleHost).toBe(fakeHost)
-    await expect(settings.getByText(`https://${fakeHost}:${port2}/mcp`)).toBeVisible()
+    expect(tsOn.outsideAgents.tailscaleUserLogin).toBe(fakeLogin)
+    expect(tsOn.outsideAgents.tailscaleServeActive).toBe(true)
+    expect(tsOn.outsideAgents.tailscaleServeError).toBeNull()
+    expect(existsSync(serveStateFile)).toBe(true)
+
+    await expect(settings.getByText('Live on your tailnet')).toBeVisible()
+    await expect(
+      settings.getByText(`https://${fakeHost}:${port2}/mcp`, { exact: true }),
+    ).toBeVisible()
+    // Connection was auto-selected to "Over Tailscale" without needing an extra click!
+    const readClipboard = () => tsSession.app.evaluate(({ clipboard }) => clipboard.readText())
+    await settings.getByRole('button', { name: 'Copy Tailscale setup' }).click()
+    await expect
+      .poll(readClipboard)
+      .toBe(
+        `claude mcp add --transport http gui https://${fakeHost}:${port2}/mcp --header "Authorization: Bearer ${token}"`,
+      )
+
+    // Manual command disclosure holds both serve and remove commands + Copy buttons.
+    await settings.getByText('Manual command').click()
     await expect(
       settings.getByText(`tailscale serve --bg --https=${port2} http://127.0.0.1:${port2}`),
     ).toBeVisible()
     await expect(settings.getByText(`tailscale serve --https=${port2} off`)).toBeVisible()
-
-    // All Copy buttons (Tailscale Serve, remove route, Tailscale setup, and Copy token) work
-    // via main-process clipboard without needing renderer clipboard permissions.
-    const readClipboard = () => tsSession.app.evaluate(({ clipboard }) => clipboard.readText())
     await settings.getByRole('button', { name: 'Copy Tailscale Serve command' }).click()
     await expect
       .poll(readClipboard)
@@ -502,31 +551,102 @@ test('Tailscale setting gates Host/headers, shows teardown note, and tabId route
     await expect.poll(readClipboard).toBe(`tailscale serve --https=${port2} off`)
     await settings.getByRole('button', { name: 'Copy token' }).click()
     await expect.poll(readClipboard).toBe(token)
-    await settings.getByText('Over Tailscale', { exact: true }).click()
+
+    // T3 Code segment shows JSON with masked token and copies real JSON with token.
+    await settings.getByRole('button', { name: 'T3 Code', exact: true }).click()
+    await settings.getByRole('button', { name: 'Copy Tailscale setup' }).click()
+    await expect.poll(readClipboard).toBe(
+      JSON.stringify(
+        {
+          url: `https://${fakeHost}:${port2}/mcp`,
+          headers: { Authorization: `Bearer ${token}` },
+        },
+        null,
+        2,
+      ),
+    )
+
+    // Before trusting self: tokenless Tailscale request is rejected (401).
+    const remoteHeaders = {
+      host: `${fakeHost}:${port2}`,
+      'tailscale-user-login': fakeLogin,
+    }
+    expect((await rawToolCall(port2, null, 'gui_list', {}, remoteHeaders)).status).toBe(401)
+
+    // Turn on "Trust my Tailscale account": setup omits Authorization and tokenless Tailscale calls succeed!
+    const trustSelfToggle = settings.getByRole('switch', {
+      name: `Trust my Tailscale account (${fakeLogin})`,
+    })
+    await expect(trustSelfToggle).toHaveAttribute('aria-checked', 'false')
+    await trustSelfToggle.click()
+    await settingsWhere(
+      settings,
+      'Tailscale trust self enabled',
+      (state) => state.outsideAgents.tailscaleTrustSelf,
+    )
+
+    // T3 Code snippet now shows just the clean URL with zero-token description.
+    await expect(
+      settings.getByText('Add as an HTTP MCP server in T3 Code (no token needed on your tailnet).'),
+    ).toBeVisible()
+    await settings.getByRole('button', { name: 'Copy Tailscale setup' }).click()
+    await expect.poll(readClipboard).toBe(`https://${fakeHost}:${port2}/mcp`)
+
+    // Claude Code snippet also omits --header when tokenless.
+    await settings.getByRole('button', { name: 'Claude Code', exact: true }).click()
     await settings.getByRole('button', { name: 'Copy Tailscale setup' }).click()
     await expect
       .poll(readClipboard)
-      .toBe(
-        `claude mcp add --transport http gui https://${fakeHost}:${port2}/mcp --header "Authorization: Bearer ${token}"`,
-      )
+      .toBe(`claude mcp add --transport http gui https://${fakeHost}:${port2}/mcp`)
 
-    // Remote Tailscale caller succeeds for gui_list and reports openTabs + tailscaleHost.
-    const remoteHeaders = {
-      host: `${fakeHost}:${port2}`,
-      'tailscale-user-login': 'alice@example.com',
-    }
-    const listed = await rawToolCall(port2, token, 'gui_list', {}, remoteHeaders)
-    expect(listed.status).toBe(200)
-    expect(listed.isError).toBe(false)
-    expect(listed.text).toContain(`"tailscaleHost":"${fakeHost}"`)
-    expect(listed.text).toContain(`"tabId":"${tab1}"`)
-    expect(listed.text).toContain(`"tabId":"${tab2}"`)
+    // Tokenless MCP call over Tailscale Host + matching Tailscale-User-Login succeeds!
+    const tokenlessList = await rawToolCall(port2, null, 'gui_list', {}, remoteHeaders)
+    expect(tokenlessList.status).toBe(200)
+    expect(tokenlessList.isError).toBe(false)
+    expect(tokenlessList.text).toContain(`"tailscaleHost":"${fakeHost}"`)
+    expect(tokenlessList.text).toContain(`"tabId":"${tab1}"`)
+    expect(tokenlessList.text).toContain(`"tabId":"${tab2}"`)
 
-    // Security boundaries for remote Tailscale callers:
+    // Tokenless call still rejects wrong login, Origin header, and loopback Host!
+    expect(
+      (
+        await rawToolCall(
+          port2,
+          null,
+          'gui_list',
+          {},
+          { host: `${fakeHost}:${port2}`, 'tailscale-user-login': 'mallory@example.com' },
+        )
+      ).status,
+    ).toBe(401)
+    expect(
+      (
+        await rawToolCall(
+          port2,
+          null,
+          'gui_list',
+          {},
+          { ...remoteHeaders, origin: 'https://evil.example' },
+        )
+      ).status,
+    ).toBe(401)
+    expect(
+      (
+        await rawToolCall(
+          port2,
+          null,
+          'gui_list',
+          {},
+          { host: `127.0.0.1:${port2}`, 'tailscale-user-login': fakeLogin },
+        )
+      ).status,
+    ).toBe(401)
+
+    // Security boundaries for remote Tailscale callers (including tokenless):
     // 1. Cannot open loopback URLs on Gui's machine.
     const loopbackBlocked = await rawToolCall(
       port2,
-      token,
+      null,
       'gui_open_url',
       { url: 'http://127.0.0.1:9999/' },
       remoteHeaders,
@@ -538,7 +658,7 @@ test('Tailscale setting gates Host/headers, shows teardown note, and tabId route
     // 2. Cannot open foreign tailnet *.ts.net URLs.
     const foreignBlocked = await rawToolCall(
       port2,
-      token,
+      null,
       'gui_open_url',
       { url: 'https://evil.other-tailnet.ts.net:3000/' },
       remoteHeaders,
@@ -571,18 +691,24 @@ test('Tailscale setting gates Host/headers, shows teardown note, and tabId route
     expect(badTab.isError).toBe(true)
     expect(badTab.text).toContain('No open tab with tabId')
 
-    // Turn Tailscale off: teardown reminder shows and remote headers immediately get 403 again.
+    // Turn Tailscale off: auto-stops serve cleanly (no error note!) and remote headers get 403/401.
     await tsToggle.click()
-    await settingsWhere(
+    const tsOff = await settingsWhere(
       settings,
-      'Tailscale disabled',
-      (state) => !state.outsideAgents.tailscale && state.outsideAgents.tailscaleHost === null,
+      'Tailscale disabled and Serve stopped',
+      (state) =>
+        !state.outsideAgents.tailscale &&
+        state.outsideAgents.tailscaleHost === null &&
+        !state.outsideAgents.tailscaleServeActive &&
+        !existsSync(serveStateFile),
     )
-    await expect(settings.getByText(`tailscale serve --https=${port2} off`)).toBeVisible()
-    await settings.getByRole('button', { name: 'Copy remove route command' }).click()
-    await expect.poll(readClipboard).toBe(`tailscale serve --https=${port2} off`)
+    expect(tsOff.outsideAgents.tailscaleServeError).toBeNull()
+    expect(existsSync(serveStateFile)).toBe(false)
+    await expect(settings.getByText('Gui couldn’t stop the')).toHaveCount(0)
     const afterOff = await rawToolCall(port2, token, 'gui_list', {}, remoteHeaders)
     expect(afterOff.status).toBe(403)
+    const afterOffTokenless = await rawToolCall(port2, null, 'gui_list', {}, remoteHeaders)
+    expect(afterOffTokenless.status).toBe(401)
   } finally {
     rmSync(fakeBin, { recursive: true, force: true })
   }
