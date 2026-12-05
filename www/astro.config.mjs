@@ -6,4 +6,9 @@ export default defineConfig({
   // sends /brand/ there. (A directory makes /brand a redirect to /brand/.)
   build: { format: 'file' },
   trailingSlash: 'never',
+  vite: {
+    server: {
+      allowedHosts: ['.ts.net'],
+    },
+  },
 })

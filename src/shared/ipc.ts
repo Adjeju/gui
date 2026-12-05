@@ -107,6 +107,8 @@ export const Invoke = {
   setOutsideAgentsTailscale: 'settings:outside-agents-tailscale',
   newOutsideToken: 'settings:outside-token',
   copyOutsideSetup: 'settings:outside-setup',
+  copyOutsideToken: 'settings:outside-token-copy',
+  copyOutsideTailscaleCommand: 'settings:outside-tailscale-command-copy',
   boardChatCover: 'board:chat-cover',
   boardSharpen: 'board:sharpen',
   getRulers: 'rulers:get',
@@ -921,6 +923,10 @@ export interface GuiApi {
   newOutsideToken(): Promise<void>
   /** Puts an agent's setup, token included, on the clipboard (`remote`: Tailscale HTTPS URL) */
   copyOutsideSetup(client: OutsideClient, remote?: boolean): Promise<void>
+  /** Puts the raw outside-agents bearer token on the clipboard without exposing it to the page */
+  copyOutsideToken(): Promise<void>
+  /** Puts the `tailscale serve` start or stop command on the clipboard */
+  copyOutsideTailscaleCommand(kind: 'serve' | 'off'): Promise<void>
   /** An error in one of Gui's own windows, for a crash report (main decides whether to send it) */
   reportError(error: { message: string; stack?: string }): void
   /** Adds or replaces a custom agent; rejects with a message when the entry is invalid */

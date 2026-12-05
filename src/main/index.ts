@@ -134,6 +134,8 @@ import { createProject, createProjectFromFrame, projectName } from './new-projec
 import { nodeRuntime } from './node-runtime'
 import {
   copyOutsideSetup,
+  copyOutsideTailscaleCommand,
+  copyOutsideToken,
   newOutsideToken,
   outsideAgentsBusy,
   setOutsideAgents,
@@ -1498,6 +1500,10 @@ function registerIpc() {
   handleSettings(Invoke.copyOutsideSetup, (_event, client, remote) =>
     OUTSIDE_CLIENTS.includes(client) ? copyOutsideSetup(client, remote === true) : undefined,
   )
+  handleSettings(Invoke.copyOutsideToken, () => copyOutsideToken())
+  handleSettings(Invoke.copyOutsideTailscaleCommand, (_event, kind) =>
+    kind === 'serve' || kind === 'off' ? copyOutsideTailscaleCommand(kind) : undefined,
+  )
   onAppUi(Send.openSettings, (section) =>
     openSettings(
       SECTIONS.includes(section as SettingsSection) ? (section as SettingsSection) : undefined,
@@ -1762,6 +1768,10 @@ function lockDownSessions() {
   // Only an explicitly started preview recording may request display media from Gui's UI.
   // A narrated one may also open the microphone, once, and never a camera.
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+    if (permission === 'clipboard-sanitized-write' && wc && isAppContents(wc)) {
+      callback(true)
+      return
+    }
     const capture = wc ? captures.get(wc.id) : undefined
     const types = 'mediaTypes' in details ? (details.mediaTypes ?? []) : []
     if (capture?.mic && permission === 'media' && types.length === 1 && types[0] === 'audio') {
@@ -1775,6 +1785,7 @@ function lockDownSessions() {
     )
   })
   session.defaultSession.setPermissionCheckHandler((wc, permission, _origin, details) => {
+    if (permission === 'clipboard-sanitized-write' && wc && isAppContents(wc)) return true
     const capture = wc ? captures.get(wc.id) : undefined
     if (!capture) return false
     if (capture.mic && permission === 'media' && details.mediaType === 'audio') return true

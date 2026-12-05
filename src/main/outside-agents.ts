@@ -2,7 +2,11 @@ import { randomBytes } from 'node:crypto'
 import { chmod, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, clipboard } from 'electron'
-import { outsideSetup } from '../shared/outside-setup'
+import {
+  outsideSetup,
+  tailscaleServeCommand,
+  tailscaleServeOffCommand,
+} from '../shared/outside-setup'
 import type { OutsideAgentsState, OutsideClient } from '../shared/types'
 import { mustSignIn } from './account'
 import { writeFileAtomic } from './atomic-file'
@@ -197,6 +201,20 @@ export async function copyOutsideSetup(client: OutsideClient, remote = false) {
   if (remote && !host) return
   const current = token ?? (await readToken()) ?? (await makeToken())
   clipboard.writeText(outsideSetup(client, port(), current, host))
+}
+
+/** Puts only the outside-agents bearer token on the clipboard. The token never goes to a page. */
+export async function copyOutsideToken() {
+  if (!getPrefs().outsideAgents) return
+  const current = token ?? (await readToken()) ?? (await makeToken())
+  clipboard.writeText(current)
+}
+
+/** Puts the `tailscale serve` start or teardown command on the clipboard. */
+export function copyOutsideTailscaleCommand(kind: 'serve' | 'off') {
+  clipboard.writeText(
+    kind === 'serve' ? tailscaleServeCommand(port()) : tailscaleServeOffCommand(port()),
+  )
 }
 
 export function outsideAgentsState(): OutsideAgentsState {

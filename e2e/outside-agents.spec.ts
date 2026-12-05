@@ -491,6 +491,25 @@ test('Tailscale setting gates Host/headers, shows teardown note, and tabId route
     ).toBeVisible()
     await expect(settings.getByText(`tailscale serve --https=${port2} off`)).toBeVisible()
 
+    // All Copy buttons (Tailscale Serve, remove route, Tailscale setup, and Copy token) work
+    // via main-process clipboard without needing renderer clipboard permissions.
+    const readClipboard = () => tsSession.app.evaluate(({ clipboard }) => clipboard.readText())
+    await settings.getByRole('button', { name: 'Copy Tailscale Serve command' }).click()
+    await expect
+      .poll(readClipboard)
+      .toBe(`tailscale serve --bg --https=${port2} http://127.0.0.1:${port2}`)
+    await settings.getByRole('button', { name: 'Copy remove route command' }).click()
+    await expect.poll(readClipboard).toBe(`tailscale serve --https=${port2} off`)
+    await settings.getByRole('button', { name: 'Copy token' }).click()
+    await expect.poll(readClipboard).toBe(token)
+    await settings.getByText('Over Tailscale', { exact: true }).click()
+    await settings.getByRole('button', { name: 'Copy Tailscale setup' }).click()
+    await expect
+      .poll(readClipboard)
+      .toBe(
+        `claude mcp add --transport http gui https://${fakeHost}:${port2}/mcp --header "Authorization: Bearer ${token}"`,
+      )
+
     // Remote Tailscale caller succeeds for gui_list and reports openTabs + tailscaleHost.
     const remoteHeaders = {
       host: `${fakeHost}:${port2}`,
@@ -560,6 +579,8 @@ test('Tailscale setting gates Host/headers, shows teardown note, and tabId route
       (state) => !state.outsideAgents.tailscale && state.outsideAgents.tailscaleHost === null,
     )
     await expect(settings.getByText(`tailscale serve --https=${port2} off`)).toBeVisible()
+    await settings.getByRole('button', { name: 'Copy remove route command' }).click()
+    await expect.poll(readClipboard).toBe(`tailscale serve --https=${port2} off`)
     const afterOff = await rawToolCall(port2, token, 'gui_list', {}, remoteHeaders)
     expect(afterOff.status).toBe(403)
   } finally {

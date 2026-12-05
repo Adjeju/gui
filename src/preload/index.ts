@@ -268,6 +268,8 @@ const api: GuiApi = {
   setOutsideAgentsTailscale: (on) => legacyInvoke(Invoke.setOutsideAgentsTailscale, on),
   newOutsideToken: () => legacyInvoke(Invoke.newOutsideToken),
   copyOutsideSetup: (client, remote) => legacyInvoke(Invoke.copyOutsideSetup, client, remote),
+  copyOutsideToken: () => legacyInvoke(Invoke.copyOutsideToken),
+  copyOutsideTailscaleCommand: (kind) => legacyInvoke(Invoke.copyOutsideTailscaleCommand, kind),
 }
 
 contextBridge.exposeInMainWorld('gui', api)

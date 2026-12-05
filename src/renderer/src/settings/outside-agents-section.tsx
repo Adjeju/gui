@@ -119,6 +119,7 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
 
 function TailscaleTeardownNote({ port }: { port: number }) {
   const [copied, setCopied] = useState(false)
+  const copy = useAction()
   useEffect(() => {
     if (!copied) return
     const timer = setTimeout(() => setCopied(false), 1500)
@@ -136,13 +137,19 @@ function TailscaleTeardownNote({ port }: { port: number }) {
           {stopCommand}
         </pre>
         <Button
-          onClick={() => {
-            void navigator.clipboard.writeText(stopCommand).then(() => setCopied(true))
-          }}
+          aria-label="Copy remove route command"
+          loading={copy.pending}
+          onClick={() =>
+            void copy.run(async () => {
+              await gui.copyOutsideTailscaleCommand('off')
+              setCopied(true)
+            })
+          }
         >
           {copied ? 'Copied' : 'Copy'}
         </Button>
       </div>
+      {copy.error && <InlineError>{copy.error}</InlineError>}
     </Card>
   )
 }
@@ -150,6 +157,8 @@ function TailscaleTeardownNote({ port }: { port: number }) {
 function TailscaleDetails({ port, tailscaleHost }: { port: number; tailscaleHost: string | null }) {
   const [copiedCommand, setCopiedCommand] = useState(false)
   const [copiedStop, setCopiedStop] = useState(false)
+  const copyServe = useAction()
+  const copyStop = useAction()
   useEffect(() => {
     if (!copiedCommand) return
     const timer = setTimeout(() => setCopiedCommand(false), 1500)
@@ -192,13 +201,19 @@ function TailscaleDetails({ port, tailscaleHost }: { port: number; tailscaleHost
             {serveCommand}
           </pre>
           <Button
-            onClick={() => {
-              void navigator.clipboard.writeText(serveCommand).then(() => setCopiedCommand(true))
-            }}
+            aria-label="Copy Tailscale Serve command"
+            loading={copyServe.pending}
+            onClick={() =>
+              void copyServe.run(async () => {
+                await gui.copyOutsideTailscaleCommand('serve')
+                setCopiedCommand(true)
+              })
+            }
           >
             {copiedCommand ? 'Copied' : 'Copy'}
           </Button>
         </div>
+        {copyServe.error && <InlineError>{copyServe.error}</InlineError>}
       </div>
       <div className="flex flex-col gap-1.5">
         <p className="text-pretty text-small text-muted">To remove the route later:</p>
@@ -207,13 +222,19 @@ function TailscaleDetails({ port, tailscaleHost }: { port: number; tailscaleHost
             {stopCommand}
           </pre>
           <Button
-            onClick={() => {
-              void navigator.clipboard.writeText(stopCommand).then(() => setCopiedStop(true))
-            }}
+            aria-label="Copy remove route command"
+            loading={copyStop.pending}
+            onClick={() =>
+              void copyStop.run(async () => {
+                await gui.copyOutsideTailscaleCommand('off')
+                setCopiedStop(true)
+              })
+            }
           >
             {copiedStop ? 'Copied' : 'Copy'}
           </Button>
         </div>
+        {copyStop.error && <InlineError>{copyStop.error}</InlineError>}
       </div>
     </Card>
   )
@@ -231,7 +252,9 @@ function Setup({
   const [client, setClient] = useState<OutsideClient>('claude')
   const [target, setTarget] = useState<SetupTarget>('local')
   const [copied, setCopied] = useState(false)
+  const [copiedToken, setCopiedToken] = useState(false)
   const copy = useAction()
+  const copyToken = useAction()
   const remoteAvailable = tailscale && tailscaleHost !== null
   const remote = remoteAvailable && target === 'tailscale'
   useEffect(() => {
@@ -239,6 +262,11 @@ function Setup({
     const timer = setTimeout(() => setCopied(false), 1500)
     return () => clearTimeout(timer)
   }, [copied])
+  useEffect(() => {
+    if (!copiedToken) return
+    const timer = setTimeout(() => setCopiedToken(false), 1500)
+    return () => clearTimeout(timer)
+  }, [copiedToken])
   const { where } = CLIENTS.find((item) => item.value === client) ?? CLIENTS[0]
 
   return (
@@ -271,19 +299,32 @@ function Setup({
       <pre className="select-text overflow-x-auto whitespace-pre-wrap wrap-anywhere rounded-md bg-fill px-2 py-1.5 font-mono text-small text-fg">
         {outsideSetup(client, port, HIDDEN_TOKEN, remote ? tailscaleHost : null)}
       </pre>
-      <Button
-        className="self-start"
-        loading={copy.pending}
-        onClick={() =>
-          void copy.run(async () => {
-            await gui.copyOutsideSetup(client, remote)
-            setCopied(true)
-          })
-        }
-      >
-        {copied ? 'Copied' : remote ? 'Copy Tailscale setup' : 'Copy'}
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          loading={copy.pending}
+          onClick={() =>
+            void copy.run(async () => {
+              await gui.copyOutsideSetup(client, remote)
+              setCopied(true)
+            })
+          }
+        >
+          {copied ? 'Copied' : remote ? 'Copy Tailscale setup' : 'Copy'}
+        </Button>
+        <Button
+          loading={copyToken.pending}
+          onClick={() =>
+            void copyToken.run(async () => {
+              await gui.copyOutsideToken()
+              setCopiedToken(true)
+            })
+          }
+        >
+          {copiedToken ? 'Token copied' : 'Copy token'}
+        </Button>
+      </div>
       {copy.error && <InlineError>{copy.error}</InlineError>}
+      {copyToken.error && <InlineError>{copyToken.error}</InlineError>}
     </div>
   )
 }
