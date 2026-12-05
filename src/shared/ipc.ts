@@ -147,6 +147,7 @@ export const Send = {
   setPickNote: 'pick:set-note',
   removePick: 'pick:remove',
   setPickNoteEditing: 'pick:note-editing',
+  submitPickFeedback: 'pick:submit-feedback',
   pickDeviceArea: 'pick:device-area',
   pickDeviceView: 'pick:device-view',
   editPreviewText: 'pick:edit-text',
@@ -592,6 +593,8 @@ export interface GuiApi {
   removePick(id: string): void
   /** Whether the inline note popover in the pick overlay is open (keeps keyboard focus and Esc) */
   setPickNoteEditing(editing: boolean): void
+  /** Submits current Design-mode picks/notes to any outside agent waiting on `gui_wait_for_feedback` */
+  submitPickFeedback(): void
   /** The same over the phone's screen, in its pixels; the chrome only */
   pickDeviceArea(session: string, rect: DeviceRect): void
   /** A click there picks the Expo app's view at `at`; the chrome only */

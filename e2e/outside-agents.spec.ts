@@ -1111,3 +1111,165 @@ test('remote preview Design-mode picks auto-open inline notes, edit cleanly, and
     await new Promise<void>((resolve) => server.close(() => resolve()))
   }
 })
+
+test('gui_wait_for_feedback delivers Enter-to-send notes and Shift+Enter batched toolbar Send', async ({
+  launch,
+}) => {
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    res.end(`<!doctype html>
+<html>
+  <body style="margin:0;padding:40px;font-family:sans-serif">
+    <h1>Feedback Demo</h1>
+    <button
+      id="cta"
+      data-astro-source-file="/home/remote/app/src/Hero.tsx"
+      data-astro-source-loc="42:7"
+      style="width:160px;height:48px;font-size:16px"
+    >Launch Now</button>
+  </body>
+</html>`)
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port: appPort } = server.address() as AddressInfo
+  const appOrigin = `http://127.0.0.1:${appPort}`
+  const appUrl = `${appOrigin}/`
+  const mcpPort = await freePort()
+
+  try {
+    const session = await launch({
+      fixture: 'vite',
+      open: 'recent',
+      env: { GUI_E2E_OUTSIDE_MCP_PORT: String(mcpPort) },
+    })
+    const settings = await settingsPage(session)
+    await settings.getByRole('switch', { name: 'Let other agents use Gui' }).click()
+    await settingsWhere(settings, 'listening', (state) => state.outsideAgents.on)
+    await waitFor(
+      () =>
+        fetch(`http://127.0.0.1:${mcpPort}/mcp`, { method: 'POST' }).then(
+          (reply) => reply.status === 401,
+          () => false,
+        ),
+      'MCP ready',
+    )
+    const token = readFileSync(
+      join(session.fixture.userData, 'outside-agents-token'),
+      'utf8',
+    ).trim()
+    await settings.close()
+
+    const openCall = rawToolCall(mcpPort, token, 'gui_open_url', {
+      url: appUrl,
+      title: 'Feedback Preview',
+      root: '/home/remote/app',
+    })
+    await expect(session.chrome.getByText(appOrigin)).toBeVisible({ timeout: 15_000 })
+    await session.chrome.getByRole('button', { name: 'Open Preview' }).click()
+    const opened = await openCall
+    expect(opened.isError).toBe(false)
+    const tabId = /Tab:\s*(\S+)/.exec(opened.text)?.[1] ?? ''
+    expect(tabId).not.toBe('')
+
+    await waitFor(async () => {
+      const s = await session.state()
+      return s.remote?.origin === appOrigin && s.preview.visible ? s : null
+    }, 'remote preview visible')
+    expect((await session.state()).remote?.feedbackListening).toBe(false)
+
+    const preview = await session.previewPage()
+    const overlay = await session.pickPage()
+    const ctaBox = await preview.locator('#cta').boundingBox()
+    expect(ctaBox).not.toBeNull()
+    const ctaCenter = {
+      x: (ctaBox?.x ?? 0) + (ctaBox?.width ?? 0) / 2,
+      y: (ctaBox?.y ?? 0) + (ctaBox?.height ?? 0) / 2,
+    }
+
+    // 1. Start gui_wait_for_feedback in the background -> feedbackListening becomes true.
+    const waitOne = rawToolCall(mcpPort, token, 'gui_wait_for_feedback', {
+      tabId,
+      timeoutSeconds: 30,
+    })
+    await waitFor(
+      async () => ((await session.state()).remote?.feedbackListening === true ? true : null),
+      'feedbackListening active',
+    )
+
+    // Enter Design mode and pick #cta -> popover shows Send hint, typing + Enter sends immediately.
+    await session.startPicking()
+    await session.overlayGesture(ctaCenter)
+
+    const popover = overlay.locator('[data-pick-note-popover]')
+    const noteInput = overlay.locator('[data-pick-note-input]')
+    await expect(noteInput).toBeVisible({ timeout: 10_000 })
+    await expect(popover).toContainText('Send')
+    await expect(popover).toContainText('Add more')
+
+    await noteInput.fill('Ship it!')
+    await noteInput.press('Enter')
+
+    const feedbackOne = await waitOne
+    expect(feedbackOne.isError).toBe(false)
+    expect(feedbackOne.text).toContain("User's note (from the user, not the page): Ship it!")
+    expect(feedbackOne.text).toContain('Element: <button>')
+    expect(feedbackOne.text).toContain('Source: src/Hero.tsx:42')
+    expect(
+      feedbackOne.content.some((block) => block.type === 'image' && block.mimeType === 'image/png'),
+    ).toBe(true)
+
+    await waitFor(async () => {
+      const s = await session.state()
+      return s.remote?.pickedCount === 0 && s.remote?.feedbackListening === false ? s : null
+    }, 'picks cleared and feedbackListening reset')
+
+    // 2. Batching: Shift+Enter saves without resolving gui_wait_for_feedback, then toolbar Send delivers it.
+    let waitTwoResolved = false
+    const waitTwo = rawToolCall(mcpPort, token, 'gui_wait_for_feedback', {
+      tabId,
+      timeoutSeconds: 30,
+    }).then((result) => {
+      waitTwoResolved = true
+      return result
+    })
+    await waitFor(
+      async () => ((await session.state()).remote?.feedbackListening === true ? true : null),
+      'second feedbackListening active',
+    )
+
+    await session.overlayGesture(ctaCenter)
+    await expect(noteInput).toBeVisible({ timeout: 10_000 })
+    await noteInput.fill('Batch note')
+    await noteInput.press('Shift+Enter')
+    await expect(noteInput).toBeHidden()
+
+    await waitFor(
+      async () => ((await session.state()).remote?.pickedCount === 1 ? true : null),
+      'batched pick saved',
+    )
+    expect(waitTwoResolved).toBe(false)
+    expect((await session.state()).remote?.feedbackListening).toBe(true)
+
+    const pill = session.chrome.locator('[data-remote-picks]')
+    await expect(pill).toContainText('1 picked')
+    const sendButton = pill.getByRole('button', { name: 'Send' })
+    await expect(sendButton).toBeVisible()
+    await sendButton.click()
+
+    const feedbackTwo = await waitTwo
+    expect(feedbackTwo.isError).toBe(false)
+    expect(feedbackTwo.text).toContain("User's note (from the user, not the page): Batch note")
+    expect(feedbackTwo.text).toContain('Element: <button>')
+    expect(feedbackTwo.text).toContain('Source: src/Hero.tsx:42')
+    expect(
+      feedbackTwo.content.some((block) => block.type === 'image' && block.mimeType === 'image/png'),
+    ).toBe(true)
+
+    await waitFor(async () => {
+      const s = await session.state()
+      return s.remote?.pickedCount === 0 && s.remote?.feedbackListening === false ? s : null
+    }, 'batched picks cleared and feedbackListening reset')
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})

@@ -43,6 +43,8 @@ export const OPEN_TOOL = 'gui_open'
 export const OPEN_URL_TOOL = 'gui_open_url'
 /** What the user picked in design mode, as Gui's own agent gets it with their message. */
 export const SELECTION_TOOL = 'gui_selection'
+/** Waits for the user to submit Design-mode feedback via Enter or Send in Gui. */
+export const WAIT_FEEDBACK_TOOL = 'gui_wait_for_feedback'
 
 /** Gui's own tools for other agents, beside the ones its own agents have. */
 type OutsideOnly =
@@ -51,6 +53,7 @@ type OutsideOnly =
   | typeof OPEN_TOOL
   | typeof OPEN_URL_TOOL
   | typeof SELECTION_TOOL
+  | typeof WAIT_FEEDBACK_TOOL
 /** These answer with nothing open: they're how the agent gets something open. */
 const ANYWHERE: ReadonlySet<string> = new Set([LIST_TOOL, OPEN_TOOL, OPEN_URL_TOOL])
 
@@ -68,6 +71,7 @@ export const OUTSIDE_TOOL_NAMES = [
   OPEN_TOOL,
   OPEN_URL_TOOL,
   SELECTION_TOOL,
+  WAIT_FEEDBACK_TOOL,
   'preview_screenshot',
   'preview_snapshot',
   'preview_inspect',
@@ -128,6 +132,11 @@ export interface OutsideTarget {
   closed: AbortSignal
   /** What the user has picked in design mode, waiting for their next message in Gui's chat */
   selection: () => Picked[]
+  /** Waits until the user submits Design-mode picks/notes (or timeout/abort). */
+  waitForFeedback?: (
+    signal: AbortSignal,
+    timeoutMs: number,
+  ) => Promise<{ status: 'submitted'; picks: Picked[] } | { status: 'timeout' }>
   backends: Pick<McpBackends, 'tools' | 'recordings' | 'board' | 'onActivity'>
   /**
    * A call finished. What Gui does when its own agent's turn ends: a walkthrough's pointer
@@ -182,6 +191,7 @@ export interface OutsideOpener {
 const REMOTE_TOOLS = [
   STATUS_TOOL,
   SELECTION_TOOL,
+  WAIT_FEEDBACK_TOOL,
   'preview_screenshot',
   'preview_snapshot',
   'preview_inspect',
@@ -205,8 +215,18 @@ const REMOTE_TOOLS = [
 ] as const
 
 const AVAILABLE: Record<OutsideTarget['kind'], ReadonlySet<string>> = {
-  canvas: new Set<string>([STATUS_TOOL, SELECTION_TOOL, ...sessionToolNames(true)]),
-  project: new Set<string>([STATUS_TOOL, SELECTION_TOOL, ...sessionToolNames(false)]),
+  canvas: new Set<string>([
+    STATUS_TOOL,
+    SELECTION_TOOL,
+    WAIT_FEEDBACK_TOOL,
+    ...sessionToolNames(true),
+  ]),
+  project: new Set<string>([
+    STATUS_TOOL,
+    SELECTION_TOOL,
+    WAIT_FEEDBACK_TOOL,
+    ...sessionToolNames(false),
+  ]),
   remote: new Set<string>(REMOTE_TOOLS),
 }
 
@@ -228,6 +248,7 @@ function wrongKind(tool: string, target: OutsideTarget, targeted = false) {
 interface CallContext {
   target: OutsideTarget
   targeted: boolean
+  signal: AbortSignal
 }
 
 /** Per-tool-call target binding so tabId routing isolates each call's backends safely. */
@@ -271,6 +292,7 @@ function guard(
   name: string,
   resolveTarget: (tabId?: string) => OutsideTarget | null,
   callback: Callback,
+  requestSignal?: AbortSignal,
 ): Callback {
   if (ANYWHERE.has(name)) return callback
   return async (rawArgs?: unknown, ...rest: unknown[]) => {
@@ -285,6 +307,25 @@ function guard(
     const forwardArgs = record
       ? Object.fromEntries(Object.entries(record).filter(([key]) => key !== 'tabId'))
       : rawArgs
+    const callAbort = new AbortController()
+    const onCallAbort = () => callAbort.abort()
+    const extraSignal =
+      rest[0] &&
+      typeof rest[0] === 'object' &&
+      'signal' in rest[0] &&
+      (rest[0] as { signal?: unknown }).signal instanceof AbortSignal
+        ? (rest[0] as { signal: AbortSignal }).signal
+        : undefined
+    const upstreamSignals: AbortSignal[] = [target.closed]
+    if (requestSignal) upstreamSignals.push(requestSignal)
+    if (extraSignal) upstreamSignals.push(extraSignal)
+    for (const sig of upstreamSignals) {
+      if (sig.aborted) {
+        callAbort.abort()
+        break
+      }
+      sig.addEventListener('abort', onCallAbort, { once: true })
+    }
     let stop = () => {}
     const closed = new Promise<null>((resolve) => {
       const onAbort = () => resolve(null)
@@ -293,7 +334,7 @@ function guard(
     })
     try {
       const result = await Promise.race([
-        callTarget.run({ target, targeted }, () =>
+        callTarget.run({ target, targeted, signal: callAbort.signal }, () =>
           Promise.resolve()
             .then(() => (hasArgs ? callback(forwardArgs, ...rest) : callback(rawArgs, ...rest)))
             .catch(failure),
@@ -303,6 +344,8 @@ function guard(
       return result !== null && target.live() ? result : failure(CLOSED_MID_CALL)
     } finally {
       stop()
+      for (const sig of upstreamSignals) sig.removeEventListener('abort', onCallAbort)
+      callAbort.abort()
       if (target.live()) target.settled?.()
     }
   }
@@ -315,6 +358,7 @@ function guard(
 function allowlisted(
   server: McpServer,
   resolveTarget: (tabId?: string) => OutsideTarget | null,
+  requestSignal?: AbortSignal,
 ): ToolServer {
   const register = server.registerTool.bind(server) as unknown as (
     name: string,
@@ -327,7 +371,7 @@ function allowlisted(
         ? register(
             name,
             ANYWHERE.has(name) ? config : withTabIdSchema(config),
-            guard(name, resolveTarget, callback),
+            guard(name, resolveTarget, callback, requestSignal),
           )
         : undefined) as unknown as McpServer['registerTool'],
   }
@@ -360,7 +404,7 @@ export function describeTarget(
 export const OUTSIDE_INSTRUCTIONS = `Gui is a ${IS_MAC ? 'Mac' : 'desktop'} app for designing real interfaces. These tools act on what is open in the focused Gui window: a canvas, a project, or a remote preview. Call gui_status first to see which, and again when the user switches. With nothing open, gui_list lists Gui's projects, canvases, and open tabs. Use gui_open for a local project or canvas on the same machine as Gui, or gui_open_url to preview a dev server running on a remote machine over Tailscale (or a loopback URL) in an isolated tab. For Vite or Astro dev servers, prefer your machine's Tailscale IP (\`http://100.x.x.x:<port>\`) which Vite accepts by default, or add \`'.ts.net'\` to \`server.allowedHosts\` when using a \`*.ts.net\` URL. Pass optional \`tabId\` (from gui_list or gui_status) to target a specific open tab without changing focus.
 A canvas is a board of frames; each frame is one HTML page (frames/<id>.html in the canvas folder). Place, size and remove frames with the canvas_ tools, and write their pages yourself.
 In a project or remote preview, the preview shows the user's app from its dev server.
-When the user says "this" or "here", gui_selection gives what they picked in Gui's design mode.
+When the user says "this" or "here", gui_selection gives what they picked in Gui's design mode, and gui_wait_for_feedback waits until they press Enter or Send to submit Design-mode notes.
 The user watches the preview as you act. Screenshot (canvas_screenshot, preview_screenshot) to check your work.`
 
 export interface OutsideBuildContext {
@@ -371,7 +415,24 @@ export interface OutsideBuildContext {
   tailscaleHost?: () => string | null
   /** True when the HTTP request arrived over Tailscale rather than direct loopback */
   remoteRequest?: boolean
+  /** Aborts if the HTTP caller disconnects before the tool call completes */
+  requestSignal?: AbortSignal
   opener: OutsideOpener
+}
+
+function formatSelection(selection: Picked[]): CallToolResult {
+  // No message names the picks here (named: false), and the agent sees images.
+  // describeSelection gives only text and images; ACP's blocks aren't MCP's type.
+  const content = describeSelection(selection, false, true).flatMap<
+    CallToolResult['content'][number]
+  >((block) =>
+    block.type === 'text'
+      ? [{ type: 'text' as const, text: block.text }]
+      : block.type === 'image'
+        ? [{ type: 'image' as const, data: block.data, mimeType: block.mimeType }]
+        : [],
+  )
+  return { content }
 }
 
 /** Gui's tools for other agents, for one request, resolving the target per tool call. */
@@ -392,7 +453,7 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
     }
     return context.target()
   }
-  const tools = allowlisted(server, resolveTarget)
+  const tools = allowlisted(server, resolveTarget, context.requestSignal)
   tools.registerTool(
     STATUS_TOOL,
     {
@@ -582,18 +643,39 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
     async () => {
       const selection = callTarget.getStore()?.target.selection() ?? []
       if (!selection.length) return text(NOTHING_PICKED)
-      // No message names the picks here (named: false), and the agent sees images.
-      // describeSelection gives only text and images; ACP's blocks aren't MCP's type.
-      const content = describeSelection(selection, false, true).flatMap<
-        CallToolResult['content'][number]
-      >((block) =>
-        block.type === 'text'
-          ? [{ type: 'text' as const, text: block.text }]
-          : block.type === 'image'
-            ? [{ type: 'image' as const, data: block.data, mimeType: block.mimeType }]
-            : [],
-      )
-      return { content }
+      return formatSelection(selection)
+    },
+  )
+  tools.registerTool(
+    WAIT_FEEDBACK_TOOL,
+    {
+      title: 'Wait for the user to send Design-mode feedback',
+      description:
+        'Waits until the user submits their Design-mode picks and notes in Gui (by pressing Enter on a note or clicking Send), then returns the submitted picks (fenced page data, any "User\'s note" lines outside the fenced blocks, and screenshots — identical to gui_selection) and clears them in Gui. Returns cleanly on timeout so you can call it again to keep waiting.',
+      inputSchema: {
+        timeoutSeconds: z
+          .number()
+          .int()
+          .min(1)
+          .max(300)
+          .optional()
+          .describe('Seconds to wait for feedback (default 120, max 300)'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ timeoutSeconds }: { timeoutSeconds?: number }) => {
+      const current = callTarget.getStore()
+      const wait = current?.target.waitForFeedback
+      if (!current || !wait) return failure(NOTHING_OPEN)
+      const seconds = timeoutSeconds ?? 120
+      const result = await wait(current.signal, seconds * 1000)
+      if (result.status === 'timeout') {
+        return text(
+          `No feedback sent within ${seconds}s. Call gui_wait_for_feedback again to keep waiting, or gui_selection to read unsent picks.`,
+        )
+      }
+      if (!result.picks.length) return text(NOTHING_PICKED)
+      return formatSelection(result.picks)
     },
   )
   // Project descriptions (a canvas's tools say where they differ); never preview_open_website.
@@ -684,7 +766,17 @@ export async function startOutsideMcpServer(
   let answering = 0
   const http: Server = createServer((req, res) => {
     answering++
-    res.once('close', () => answering--)
+    const socket = req.socket
+    const requestAbort = new AbortController()
+    const abortIfOpen = () => {
+      if (!res.writableEnded) requestAbort.abort()
+    }
+    socket?.once('close', abortIfOpen)
+    res.once('close', () => {
+      answering--
+      socket?.off('close', abortIfOpen)
+      abortIfOpen()
+    })
     if (req.url !== OUTSIDE_MCP_PATH) {
       res.writeHead(404).end()
       return
@@ -734,6 +826,7 @@ export async function startOutsideMcpServer(
           host: options.host,
           tailscaleHost: options.tailscaleHost,
           remoteRequest,
+          requestSignal: requestAbort.signal,
           opener: options.opener,
         }),
       allowedHosts,

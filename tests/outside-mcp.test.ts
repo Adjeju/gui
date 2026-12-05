@@ -15,6 +15,7 @@ import {
   type RunningOutsideServer,
   STATUS_TOOL,
   startOutsideMcpServer,
+  WAIT_FEEDBACK_TOOL,
 } from '../src/main/outside-mcp'
 import type { PreviewActivityOptions } from '../src/main/preview-presence'
 import { VITE_ALLOWED_HOSTS_HINT } from '../src/main/preview-tools'
@@ -221,6 +222,7 @@ test('other agents get exactly the allowlisted tools, and nothing that runs comm
       'gui_open_url',
       'gui_selection',
       'gui_status',
+      'gui_wait_for_feedback',
       'preview_back',
       'preview_click',
       'preview_console',
@@ -1432,4 +1434,238 @@ test('OUTSIDE_INSTRUCTIONS, gui_open_url, and preview_snapshot surface Vite allo
   const snap = await callTool(harness, 'preview_snapshot')
   expect(snap.isError).toBe(false)
   expect(snap.text).toContain(VITE_ALLOWED_HOSTS_HINT)
+})
+
+function createFeedbackQueue() {
+  const waiters = new Set<{ resolve: (picks: Picked[]) => void; cancel: () => void }>()
+  let pending: { picks: Picked[]; expiresAt: number } | null = null
+  let selection: Picked[] = []
+
+  const waitForFeedback: NonNullable<OutsideTarget['waitForFeedback']> = (signal, timeoutMs) => {
+    if (signal.aborted) return Promise.resolve({ status: 'timeout' })
+    if (pending && pending.expiresAt > Date.now() && pending.picks.length > 0) {
+      const picks = pending.picks
+      pending = null
+      const ids = new Set(picks.map((p) => p.id))
+      selection = selection.filter((p) => !ids.has(p.id))
+      return Promise.resolve({ status: 'submitted', picks })
+    }
+    pending = null
+    return new Promise((resolve) => {
+      let settled = false
+      const cleanup = () => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', onAbort)
+        waiters.delete(waiter)
+      }
+      const finish = (result: { status: 'submitted'; picks: Picked[] } | { status: 'timeout' }) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(result)
+      }
+      const onAbort = () => finish({ status: 'timeout' })
+      const waiter = {
+        resolve: (picks: Picked[]) => finish({ status: 'submitted', picks }),
+        cancel: () => finish({ status: 'timeout' }),
+      }
+      const timer = setTimeout(() => finish({ status: 'timeout' }), timeoutMs)
+      signal.addEventListener('abort', onAbort, { once: true })
+      waiters.add(waiter)
+    })
+  }
+
+  const submit = () => {
+    if (!selection.length) return
+    const submitted = selection.map((p) => ({ ...p }))
+    if (waiters.size > 0) {
+      pending = null
+      const current = [...waiters]
+      waiters.clear()
+      selection = []
+      for (const w of current) w.resolve(submitted)
+      return
+    }
+    pending = { picks: submitted, expiresAt: Date.now() + 60_000 }
+  }
+
+  return {
+    get selection() {
+      return selection
+    },
+    setSelection(next: Picked[]) {
+      selection = next
+      if (next.length === 0) pending = null
+    },
+    isListening: () => waiters.size > 0,
+    waiterCount: () => waiters.size,
+    waitForFeedback,
+    submit,
+  }
+}
+
+test('gui_wait_for_feedback works on remote, project, and canvas tabs, delivers notes outside fences + screenshots, and handles queued feedback', async () => {
+  const png = 'iVBORw0KGgo='
+  const makePick = (id: string, note: string): Picked => ({
+    kind: 'element',
+    id,
+    url: 'http://127.0.0.1:5173/',
+    viewport: { width: 1280, height: 800 },
+    tag: 'button',
+    selector: '#cta',
+    text: 'Ship',
+    attributes: {},
+    outerHTML: '<button id="cta">Ship</button>',
+    rect: { x: 10, y: 20, width: 120, height: 40 },
+    styles: { color: 'white' },
+    componentStack: ['Hero'],
+    source: { file: 'src/Hero.tsx', line: 42, approximate: false },
+    screenshot: `data:image/png;base64,${png}`,
+    note,
+  })
+
+  const remote = opening('Remote App', 'remote', undefined, 'tab-remote')
+  const project = opening('Local App', 'project', undefined, 'tab-project')
+  const canvas = opening('Board', 'canvas', undefined, 'tab-canvas')
+  const remoteQueue = createFeedbackQueue()
+  const projectQueue = createFeedbackQueue()
+  const canvasQueue = createFeedbackQueue()
+  remote.target.selection = () => remoteQueue.selection
+  remote.target.waitForFeedback = remoteQueue.waitForFeedback
+  project.target.selection = () => projectQueue.selection
+  project.target.waitForFeedback = projectQueue.waitForFeedback
+  canvas.target.selection = () => canvasQueue.selection
+  canvas.target.waitForFeedback = canvasQueue.waitForFeedback
+
+  const harness = await start({
+    target: remote.target,
+    tabs: [remote.target, project.target, canvas.target],
+  })
+
+  expect(OUTSIDE_TOOL_NAMES).toContain(WAIT_FEEDBACK_TOOL)
+
+  const init = await post(harness, 'initialize', {
+    protocolVersion: '2025-06-18',
+    capabilities: {},
+    clientInfo: { name: 'test', version: '1' },
+  })
+  expect((await init.json()).result.instructions).toContain(WAIT_FEEDBACK_TOOL)
+
+  // 1. Waiting call resolves immediately when submit() fires, with trusted note outside fence + PNG.
+  const waitingRemote = post(harness, 'tools/call', {
+    name: WAIT_FEEDBACK_TOOL,
+    arguments: { tabId: 'tab-remote', timeoutSeconds: 10 },
+  })
+  while (!remoteQueue.isListening()) await sleep(10)
+  expect(remoteQueue.isListening()).toBe(true)
+
+  remoteQueue.setSelection([makePick('p1', 'Make CTA primary blue')])
+  remoteQueue.submit()
+
+  const remoteReply = await waitingRemote
+  expect(remoteReply.status).toBe(200)
+  const remoteResult = (await remoteReply.json()).result as {
+    isError?: boolean
+    content: { type: string; text?: string; data?: string; mimeType?: string }[]
+  }
+  expect(remoteResult.isError).toBeUndefined()
+  const texts = remoteResult.content.filter((b) => b.type === 'text').map((b) => b.text ?? '')
+  const fullText = texts.join('\n')
+  expect(fullText).toContain("User's note (from the user, not the page): Make CTA primary blue")
+  const openFence = fullText.indexOf('<selected_element_')
+  const noteIdx = fullText.indexOf("User's note (from the user, not the page):")
+  expect(openFence).toBeGreaterThan(-1)
+  expect(noteIdx).toBeGreaterThanOrEqual(0)
+  expect(noteIdx).toBeLessThan(openFence)
+  expect(remoteResult.content).toContainEqual({
+    type: 'image',
+    data: png,
+    mimeType: 'image/png',
+  })
+  expect(remoteQueue.isListening()).toBe(false)
+  expect(remoteQueue.selection).toEqual([])
+
+  // 2. Queued pendingFeedback submitted before gui_wait_for_feedback arrives is returned immediately.
+  projectQueue.setSelection([makePick('p2', 'Queued before wait')])
+  projectQueue.submit()
+  const queuedProject = await callTool(harness, WAIT_FEEDBACK_TOOL, {
+    tabId: 'tab-project',
+    timeoutSeconds: 10,
+  })
+  expect(queuedProject.isError).toBe(false)
+  expect(queuedProject.text).toContain(
+    "User's note (from the user, not the page): Queued before wait",
+  )
+  expect(projectQueue.selection).toEqual([])
+
+  // 3. Also works on canvas tabs.
+  canvasQueue.setSelection([makePick('p3', 'Canvas feedback')])
+  canvasQueue.submit()
+  const queuedCanvas = await callTool(harness, WAIT_FEEDBACK_TOOL, {
+    tabId: 'tab-canvas',
+    timeoutSeconds: 10,
+  })
+  expect(queuedCanvas.isError).toBe(false)
+  expect(queuedCanvas.text).toContain("User's note (from the user, not the page): Canvas feedback")
+})
+
+test('gui_wait_for_feedback returns non-error on timeout and cleans up waiters on HTTP disconnect or tab close', async () => {
+  const tab = opening('Remote App', 'remote', undefined, 'tab-timeout')
+  const queue = createFeedbackQueue()
+  tab.target.selection = () => queue.selection
+  tab.target.waitForFeedback = queue.waitForFeedback
+
+  const harness = await start({ target: tab.target })
+
+  // 1. Timeout returns clean non-error text and cleans up waiter.
+  const timedOut = await callTool(harness, WAIT_FEEDBACK_TOOL, { timeoutSeconds: 1 })
+  expect(timedOut.isError).toBe(false)
+  expect(timedOut.text).toContain('No feedback sent within 1s.')
+  expect(timedOut.text).toContain('gui_wait_for_feedback')
+  expect(timedOut.text).toContain('gui_selection')
+  expect(queue.isListening()).toBe(false)
+  expect(queue.waiterCount()).toBe(0)
+
+  // 2. Client disconnecting HTTP mid-wait aborts the waiter cleanly with no leak.
+  const req = httpRequest({
+    host: '127.0.0.1',
+    port: harness.port,
+    path: '/mcp',
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${TOKEN}`,
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+    },
+  })
+  req.on('error', () => {})
+  req.end(
+    JSON.stringify({
+      jsonrpc: '2.0',
+      id: ++id,
+      method: 'tools/call',
+      params: { name: WAIT_FEEDBACK_TOOL, arguments: { timeoutSeconds: 30 } },
+    }),
+  )
+  const deadline = Date.now() + 5000
+  while (!queue.isListening() && Date.now() < deadline) await sleep(10)
+  expect(queue.isListening()).toBe(true)
+  expect(queue.waiterCount()).toBe(1)
+
+  req.destroy()
+  const cleanupDeadline = Date.now() + 5000
+  while (queue.isListening() && Date.now() < cleanupDeadline) await sleep(10)
+  expect(queue.isListening()).toBe(false)
+  expect(queue.waiterCount()).toBe(0)
+
+  // 3. Closing the tab mid-wait aborts the waiter cleanly and returns CLOSED_MID_CALL.
+  const pendingClose = callTool(harness, WAIT_FEEDBACK_TOOL, { timeoutSeconds: 30 })
+  const waitStart = Date.now() + 5000
+  while (!queue.isListening() && Date.now() < waitStart) await sleep(10)
+  expect(queue.isListening()).toBe(true)
+
+  tab.close()
+  expect(await pendingClose).toEqual({ isError: true, text: CLOSED_MID_CALL })
+  expect(queue.isListening()).toBe(false)
+  expect(queue.waiterCount()).toBe(0)
 })

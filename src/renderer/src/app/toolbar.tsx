@@ -253,7 +253,10 @@ export function Toolbar({ state }: { state: WindowState }) {
               <SelectButton unavailable={uncapturable} selecting={preview.selecting} />
             )}
             {state.remote && state.remote.pickedCount > 0 && (
-              <RemotePicksPill count={state.remote.pickedCount} />
+              <RemotePicksPill
+                count={state.remote.pickedCount}
+                feedbackListening={state.remote.feedbackListening}
+              />
             )}
             {/* Mounted while it's in the "…" menu too: ⇧⌘S opens its menu from here. */}
             <ScreenshotButton unavailable={uncapturable} hidden={!shown('screenshot')} />
@@ -325,9 +328,16 @@ function UpdateButton({ offer, words }: { offer: UpdateOffer | null; words: bool
 
 /**
  * Quiet toolbar pill showing queued Design-mode picks on a remote preview tab (where there is no
- * Gui chat), so the user can see and clear what `gui_selection` returns to their remote agent.
+ * Gui chat), so the user can see, send (when an outside agent is waiting), and clear what
+ * `gui_selection` / `gui_wait_for_feedback` returns to their remote agent.
  */
-function RemotePicksPill({ count }: { count: number }) {
+function RemotePicksPill({
+  count,
+  feedbackListening,
+}: {
+  count: number
+  feedbackListening: boolean
+}) {
   return (
     <span
       data-remote-picks=""
@@ -336,6 +346,20 @@ function RemotePicksPill({ count }: { count: number }) {
       className="no-drag inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-accent-soft px-2 text-caption font-medium whitespace-nowrap text-accent-text select-none"
     >
       <span className="tabular-nums">{count} picked</span>
+      {feedbackListening && (
+        <>
+          <span aria-hidden="true" className="opacity-50">
+            ·
+          </span>
+          <button
+            type="button"
+            onClick={() => gui.submitPickFeedback()}
+            className="cursor-pointer rounded-xs px-0.5 font-semibold text-accent-text transition-opacity hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+          >
+            Send
+          </button>
+        </>
+      )}
       <span aria-hidden="true" className="opacity-50">
         ·
       </span>

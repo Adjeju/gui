@@ -1588,6 +1588,7 @@ function registerIpc() {
   on(Send.setPickNoteEditing, (tab, editing) => {
     if (typeof editing === 'boolean') tab.setPickNoteEditing(editing)
   })
+  on(Send.submitPickFeedback, (tab) => tab.submitPickFeedback())
   onWindow(Send.pickDeviceArea, (win, session, rect) => {
     if (isString(session) && isRect(rect))
       win.activeTab.pickDeviceArea(session, deviceRect(rect.x, rect.y, rect.width, rect.height))
