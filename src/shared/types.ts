@@ -917,6 +917,8 @@ export interface ElementContext {
    * pixels), so a later image of the element can be framed the same way. Null without one.
    */
   crop?: { area: Rect; element: Rect } | null
+  /** Optional inline design note attached to this pick in Design mode */
+  note?: string
 }
 
 /**
@@ -943,6 +945,8 @@ export interface RegionContext {
     componentStack: string[]
     source: SourceLocation | null
   } | null
+  /** Optional inline design note attached to this pick in Design mode */
+  note?: string
 }
 
 /** Something the user picked in the preview to talk about: an element, or an area. */
@@ -968,7 +972,11 @@ export interface PickOverlayState {
   mode: 'idle' | 'pick' | 'guide' | 'variations'
   /** The element under the pointer: what it is (`name`, h1), its component, and its size */
   hover: { rect: Rect; name: string; component: string | null; size: string } | null
-  picked: { id: string; rect: Rect; kind: 'element' | 'region' }[]
+  picked: { id: string; rect: Rect; kind: 'element' | 'region'; note?: string }[]
+  /** Open the inline note popover automatically when a new pick lands (remote preview tabs) */
+  autoNote?: boolean
+  /** Main asks the overlay to open the inline note popover for this newly landed pick */
+  notePrompt?: { id: string; seq: number } | null
   /** A pick is being read */
   busy: boolean
   /** How large the page is drawn: its CSS pixels times this are the overlay's */

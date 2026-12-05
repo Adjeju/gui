@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { ReactNode, PointerEvent as ReactPointerEvent } from 'react'
 import type { Point, Rect } from '../../../shared/types'
 import { cn } from '../lib/cn'
 import { Counter, Kbd } from '../lib/ui'
@@ -187,20 +187,72 @@ export function Outline({
   )
 }
 
-/** Something picked, with the number its marker in the message box shows. */
-export function PickedOutline({ rect, number }: { rect: Rect; number: number }) {
+/** Something picked, with the number its marker in the message box shows and optional inline note. */
+export function PickedOutline({
+  rect,
+  number,
+  note,
+  editing = false,
+  onEditNote,
+}: {
+  rect: Rect
+  number: number
+  note?: string
+  editing?: boolean
+  onEditNote?: () => void
+}) {
+  // Inside the corner when the element is at the view's edge, where it'd be cut off.
+  const corner = rect.x < 8 || rect.y < 8 ? 'top-0.5 left-0.5' : '-top-2 -left-2'
+  if (!onEditNote) {
+    return (
+      <Outline rect={rect} kind="picked">
+        <Counter data-pick-badge={number} className={cn('absolute shadow-raised', corner)}>
+          {number}
+        </Counter>
+      </Outline>
+    )
+  }
+  const stop = (event: ReactPointerEvent) => event.stopPropagation()
   return (
     <Outline rect={rect} kind="picked">
-      <Counter
-        data-pick-badge={number}
-        className={cn(
-          'absolute shadow-raised',
-          // Inside the corner when the element is at the view's edge, where it'd be cut off.
-          rect.x < 8 || rect.y < 8 ? 'top-0.5 left-0.5' : '-top-2 -left-2',
+      <div className={cn('absolute flex items-center gap-1', corner)}>
+        <button
+          type="button"
+          data-pick-badge={number}
+          title={note ? 'Edit note' : 'Add a note'}
+          aria-label={
+            note ? `Edit note for selection ${number}` : `Add a note to selection ${number}`
+          }
+          onPointerDown={stop}
+          onPointerMove={stop}
+          onPointerUp={stop}
+          onClick={(event) => {
+            event.stopPropagation()
+            onEditNote()
+          }}
+          className="pointer-events-auto flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full bg-accent text-caption font-medium text-accent-fg tabular-nums shadow-raised transition-[transform,opacity] hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+        >
+          {number}
+        </button>
+        {note && !editing && (
+          <button
+            type="button"
+            data-pick-note-pill=""
+            title={note}
+            aria-label={`Edit note for selection ${number}: ${note}`}
+            onPointerDown={stop}
+            onPointerMove={stop}
+            onPointerUp={stop}
+            onClick={(event) => {
+              event.stopPropagation()
+              onEditNote()
+            }}
+            className="pointer-events-auto max-w-44 cursor-pointer truncate rounded-md border border-line bg-overlay px-1.5 py-0.5 text-caption font-medium text-fg shadow-raised transition-[background-color,border-color] hover:border-line-strong hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+          >
+            {note}
+          </button>
         )}
-      >
-        {number}
-      </Counter>
+      </div>
     </Outline>
   )
 }

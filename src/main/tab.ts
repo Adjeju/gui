@@ -31,6 +31,7 @@ import {
   isFrameId,
   parseManifest,
 } from '../shared/board'
+import { normalizePickNote } from '../shared/bounded'
 import {
   type DevicePoint,
   type DeviceRect,
@@ -1019,6 +1020,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (input.type !== 'keyDown' || input.key !== 'Escape' || input.isAutoRepeat) return
       const board = this.resources.board
       if (!board?.openId || wc !== this.host.win.webContents || !this.host.isActive(this)) return
+      if (this.picker.noteEditing) return
       if (this.state.preview.selecting) {
         void this.setSelecting(false)
         return
@@ -3303,6 +3305,8 @@ export class ProjectTab implements ChatPanelOwner {
       if (this.agentInput) return
       // Esc in text being edited in place puts it back; the page has it (src/preload/preview.ts).
       if (this.textEdit) return
+      // Esc while editing an inline pick note closes only the note popover in pick.html.
+      if (this.picker.noteEditing) return
       // Picking ends first; then focus mode. The page gets Esc once neither is on.
       if (this.state.preview.selecting) {
         event.preventDefault()
@@ -3450,13 +3454,41 @@ export class ProjectTab implements ChatPanelOwner {
     this.resources.chat?.addToSelection(picked)
   }
 
-  private removePick(id: string) {
+  removePick(id: string) {
     if (this.state.remote) {
       this.remoteSelection = this.remoteSelection.filter((each) => each.id !== id)
       this.syncRemoteSelection()
       return
     }
     this.resources.chat?.removeFromSelection(id)
+  }
+
+  setPickNote(id: string, note: string) {
+    const normalized = normalizePickNote(note)
+    if (this.state.remote) {
+      let changed = false
+      const next = this.remoteSelection.map((picked) => {
+        if (picked.id !== id) return picked
+        if (picked.note === normalized) return picked
+        changed = true
+        if (normalized === undefined) {
+          const { note: _removed, ...rest } = picked
+          return rest
+        }
+        return { ...picked, note: normalized }
+      })
+      if (changed) {
+        this.remoteSelection = next
+        this.syncRemoteSelection()
+      }
+      return
+    }
+    this.resources.chat?.setPickNote(id, note)
+    this.syncOutlined()
+  }
+
+  setPickNoteEditing(editing: boolean) {
+    this.picker.setNoteEditing(editing)
   }
 
   private setPicks(selection: Picked[]) {
@@ -4057,6 +4089,8 @@ export class ProjectTab implements ChatPanelOwner {
           const { bounds, scale } = placeFrame(picked.viewport, this.previewArea())
           this.panel.dodge(picked.rect, bounds, scale)
         }
+      } else if (pending) {
+        this.picker.requestNote(picked.id)
       }
     } catch (error) {
       if (isRemote || !chat || chat !== this.resources.chat || dropped()) return
@@ -4211,15 +4245,19 @@ export class ProjectTab implements ChatPanelOwner {
   /** What the overlay outlines while the user picks: the selection, and a pick being read. */
   private syncOutlined() {
     const outlined = this.currentSelection().flatMap((picked): Outlined[] => {
+      const note = normalizePickNote(picked.note)
       if (isRegion(picked)) {
         return picked.crop && !picked.phone
-          ? [{ id: picked.id, kind: 'region', area: picked.crop.area }]
+          ? [{ id: picked.id, kind: 'region', area: picked.crop.area, ...(note ? { note } : {}) }]
           : []
       }
       const node = this.pickedNodes.get(picked.id)
-      return node === undefined ? [] : [{ id: picked.id, kind: 'element', node }]
+      return node === undefined
+        ? []
+        : [{ id: picked.id, kind: 'element', node, ...(note ? { note } : {}) }]
     })
     if (this.pendingPick) outlined.push(this.pendingPick)
+    this.picker.setAutoNote(this.state.remote !== null)
     this.picker.setOutlined(outlined)
     this.syncPhonePicks()
   }

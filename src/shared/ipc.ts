@@ -144,6 +144,9 @@ export const Send = {
   pickHover: 'pick:hover',
   pickElement: 'pick:element',
   pickArea: 'pick:area',
+  setPickNote: 'pick:set-note',
+  removePick: 'pick:remove',
+  setPickNoteEditing: 'pick:note-editing',
   pickDeviceArea: 'pick:device-area',
   pickDeviceView: 'pick:device-view',
   editPreviewText: 'pick:edit-text',
@@ -583,6 +586,12 @@ export interface GuiApi {
   pickElement(at: Point): void
   /** A drag picks the area `rect` as a screenshot, after what's picked */
   pickArea(rect: Rect): void
+  /** Sets or clears the inline design note on a picked item (empty clears it) */
+  setPickNote(id: string, note: string): void
+  /** Removes a picked item from the current Design-mode selection */
+  removePick(id: string): void
+  /** Whether the inline note popover in the pick overlay is open (keeps keyboard focus and Esc) */
+  setPickNoteEditing(editing: boolean): void
   /** The same over the phone's screen, in its pixels; the chrome only */
   pickDeviceArea(session: string, rect: DeviceRect): void
   /** A click there picks the Expo app's view at `at`; the chrome only */
