@@ -266,6 +266,8 @@ const api: GuiApi = {
   clearStorage: (kind) => legacyInvoke(Invoke.clearStorage, kind),
   setOutsideAgents: (on) => legacyInvoke(Invoke.setOutsideAgents, on),
   setOutsideAgentsTailscale: (on) => legacyInvoke(Invoke.setOutsideAgentsTailscale, on),
+  setOutsideAgentsTailscaleTrustSelf: (on) =>
+    legacyInvoke(Invoke.setOutsideAgentsTailscaleTrustSelf, on),
   newOutsideToken: () => legacyInvoke(Invoke.newOutsideToken),
   copyOutsideSetup: (client, remote) => legacyInvoke(Invoke.copyOutsideSetup, client, remote),
   copyOutsideToken: () => legacyInvoke(Invoke.copyOutsideToken),

@@ -421,6 +421,16 @@ export class PageTools {
   }
 
   /**
+   * Reads the preview page snapshot and returns any Gui-level hint (such as Vite's 403
+   * `allowedHosts` block when previewing a remote dev server over `*.ts.net`).
+   */
+  async snapshot(): Promise<{ snapshot: unknown; hint: string | null }> {
+    const snapshot = await this.interactions.snapshot()
+    const hint = viteAllowedHostsHint(snapshot, this.page.remoteOrigin?.() ?? null)
+    return { snapshot, hint }
+  }
+
+  /**
    * Points the user at `selector` (scrolled into view) with `caption`, then waits about as
    * long as reading it takes, so a walkthrough goes at the user's pace.
    */
@@ -860,6 +870,25 @@ export async function withinBytes<T extends Screenshot>(
     width: encoded.width,
     height: encoded.height,
   }
+}
+
+export const VITE_ALLOWED_HOSTS_HINT =
+  "Hint: Vite blocked this *.ts.net Host header. Add '.ts.net' to server.allowedHosts in vite.config/astro.config, or open the dev server by its Tailscale IP (http://100.x.x.x:<port>)."
+
+/**
+ * Detects Vite's 403 host-header block page on remote previews so `preview_snapshot` can
+ * append a concise remediation hint for the agent.
+ */
+export function viteAllowedHostsHint(
+  snapshot: unknown,
+  remoteOrigin: string | null,
+): string | null {
+  if (!remoteOrigin || !snapshot || typeof snapshot !== 'object') return null
+  const text = (snapshot as { text?: unknown }).text
+  if (typeof text !== 'string') return null
+  return text.includes('Blocked request. This host') && text.includes('allowedHosts')
+    ? VITE_ALLOWED_HOSTS_HINT
+    : null
 }
 
 /**

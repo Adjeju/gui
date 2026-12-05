@@ -73,6 +73,8 @@ export interface Prefs {
   outsideAgents: boolean
   /** Opt-in: allow this machine's Tailscale hostname in outside MCP Host header checks */
   outsideAgentsTailscale: boolean
+  /** Opt-in: skip bearer token for Tailscale Serve requests signed in as this machine's Tailscale user */
+  outsideAgentsTailscaleTrustSelf: boolean
   /** Remote preview origins approved for `gui_open_url` without asking again */
   trustedRemoteOrigins: string[]
   /** Where the last new canvas went, where New Canvas's sheet starts; null for Gui's own data */
@@ -114,6 +116,7 @@ const DEFAULTS: Prefs = {
   previewTargets: {},
   outsideAgents: false,
   outsideAgentsTailscale: false,
+  outsideAgentsTailscaleTrustSelf: false,
   trustedRemoteOrigins: [],
   canvasFolder: null,
   commitAfterTurn: [],
@@ -280,6 +283,7 @@ export function getPrefs(): Prefs {
       previewTargets: previewTargets(parsed.previewTargets),
       outsideAgents: parsed.outsideAgents === true,
       outsideAgentsTailscale: parsed.outsideAgentsTailscale === true,
+      outsideAgentsTailscaleTrustSelf: parsed.outsideAgentsTailscaleTrustSelf === true,
       trustedRemoteOrigins: remoteOrigins(parsed.trustedRemoteOrigins),
       canvasFolder:
         typeof parsed.canvasFolder === 'string' && isAbsolute(parsed.canvasFolder)

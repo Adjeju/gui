@@ -105,6 +105,7 @@ export const Invoke = {
   clearStorage: 'settings:clear-storage',
   setOutsideAgents: 'settings:outside-agents',
   setOutsideAgentsTailscale: 'settings:outside-agents-tailscale',
+  setOutsideAgentsTailscaleTrustSelf: 'settings:outside-agents-tailscale-trust-self',
   newOutsideToken: 'settings:outside-token',
   copyOutsideSetup: 'settings:outside-setup',
   copyOutsideToken: 'settings:outside-token-copy',
@@ -919,6 +920,8 @@ export interface GuiApi {
   setOutsideAgents(on: boolean): Promise<void>
   /** Opt-in: allow this machine's detected Tailscale DNS name on the outside MCP server */
   setOutsideAgentsTailscale(on: boolean): Promise<void>
+  /** Opt-in: skip bearer token for Tailscale Serve requests signed in as this machine's Tailscale user */
+  setOutsideAgentsTailscaleTrustSelf(on: boolean): Promise<void>
   /** A new token for other agents; the old one stops working */
   newOutsideToken(): Promise<void>
   /** Puts an agent's setup, token included, on the clipboard (`remote`: Tailscale HTTPS URL) */

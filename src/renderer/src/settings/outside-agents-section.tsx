@@ -8,6 +8,7 @@ import {
 import type { OutsideClient, SettingsState } from '../../../shared/types'
 import { gui } from '../lib/api'
 import { InlineError } from '../lib/field'
+import { StatusDot } from '../lib/status'
 import { Card, List, ListItem } from '../lib/surface'
 import { Button, Code, SegmentedControl, Switch } from '../lib/ui'
 import { GroupAction, SettingsGroup } from './settings-group'
@@ -17,6 +18,7 @@ const CLIENTS: { value: OutsideClient; label: string; where: string }[] = [
   { value: 'claude', label: 'Claude Code', where: 'Run this in Terminal.' },
   { value: 'codex', label: 'Codex', where: 'Add this to ~/.codex/config.toml.' },
   { value: 'cursor', label: 'Cursor', where: 'Add this to ~/.cursor/mcp.json.' },
+  { value: 't3', label: 'T3 Code', where: 'Add as an HTTP MCP server in T3 Code.' },
 ]
 
 type SetupTarget = 'local' | 'tailscale'
@@ -34,14 +36,26 @@ const HIDDEN_TOKEN = '••••••••'
  * with the setup to paste into each. The token stays in main; Copy puts it on the clipboard.
  */
 export function OutsideAgentsSection({ settings }: { settings: SettingsState }) {
-  const { on, port, error, tailscale, tailscaleHost } = settings.outsideAgents
+  const {
+    on,
+    port,
+    error,
+    tailscale,
+    tailscaleHost,
+    tailscaleUserLogin,
+    tailscaleTrustSelf,
+    tailscaleServeActive,
+    tailscaleServeError,
+  } = settings.outsideAgents
   const toggle = useAction()
   const tailscaleToggle = useAction()
+  const trustSelfToggle = useAction()
   const renew = useAction()
   // Nothing on the page shows the token, so say it changed.
   const [renewed, setRenewed] = useState(false)
-  // Remember if Tailscale was just switched off so we remind the user how to remove the route.
-  const [tailscaleTurnedOff, setTailscaleTurnedOff] = useState(false)
+  const [target, setTarget] = useState<SetupTarget>(
+    tailscale && tailscaleHost ? 'tailscale' : 'local',
+  )
   return (
     <SettingsGroup
       heading="Other agents"
@@ -64,14 +78,13 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
       <List>
         <ListItem
           heading={<label htmlFor="outside-agents">Let other agents use Gui</label>}
-          detail="Claude Code, Codex, or Cursor running outside Gui can see and edit what’s open in Gui’s front window."
+          detail="Claude Code, Codex, Cursor, or T3 Code running outside Gui can see and edit what’s open in Gui’s front window."
           trailing={
             <Switch
               checked={on}
               disabled={toggle.pending}
               onCheckedChange={(value) =>
                 void toggle.run(async () => {
-                  if (!value && tailscale) setTailscaleTurnedOff(true)
                   await gui.setOutsideAgents(value)
                 })
               }
@@ -83,14 +96,14 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
         {on && (
           <ListItem
             heading={<label htmlFor="outside-agents-tailscale">Allow over Tailscale</label>}
-            detail="Accept requests routed from another machine on your tailnet via Tailscale Serve. Gui still listens only on 127.0.0.1."
+            detail="Expose Gui on your tailnet via Tailscale Serve. Gui still listens only on 127.0.0.1."
             trailing={
               <Switch
                 checked={tailscale}
                 disabled={tailscaleToggle.pending}
                 onCheckedChange={(value) =>
                   void tailscaleToggle.run(async () => {
-                    setTailscaleTurnedOff(!value)
+                    setTarget(value ? 'tailscale' : 'local')
                     await gui.setOutsideAgentsTailscale(value)
                   })
                 }
@@ -100,24 +113,65 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
             }
           />
         )}
+        {on && tailscale && tailscaleHost && tailscaleUserLogin && (
+          <ListItem
+            heading={
+              <label htmlFor="outside-agents-tailscale-trust-self">
+                Trust my Tailscale account ({tailscaleUserLogin})
+              </label>
+            }
+            detail={`Skip the token for Tailscale Serve requests signed in as ${tailscaleUserLogin}. Only use on single-user computers.`}
+            trailing={
+              <Switch
+                checked={tailscaleTrustSelf}
+                disabled={trustSelfToggle.pending}
+                onCheckedChange={(value) =>
+                  void trustSelfToggle.run(() => gui.setOutsideAgentsTailscaleTrustSelf(value))
+                }
+                id="outside-agents-tailscale-trust-self"
+                label={`Trust my Tailscale account (${tailscaleUserLogin})`}
+              />
+            }
+          />
+        )}
       </List>
       {error && <InlineError>{error}</InlineError>}
       {toggle.error && <InlineError>{toggle.error}</InlineError>}
       {tailscaleToggle.error && <InlineError>{tailscaleToggle.error}</InlineError>}
+      {trustSelfToggle.error && <InlineError>{trustSelfToggle.error}</InlineError>}
       {renew.error && <InlineError>{renew.error}</InlineError>}
       {on && renewed && (
         <p role="status" className="text-pretty text-small text-muted">
           New token made. Agents set up before need the setup copied again.
         </p>
       )}
-      {on && tailscale && <TailscaleDetails port={port} tailscaleHost={tailscaleHost} />}
-      {tailscaleTurnedOff && (!on || !tailscale) && <TailscaleTeardownNote port={port} />}
-      {on && <Setup port={port} tailscale={tailscale} tailscaleHost={tailscaleHost} />}
+      {on && tailscale && (
+        <TailscaleDetails
+          port={port}
+          tailscaleHost={tailscaleHost}
+          tailscaleServeActive={tailscaleServeActive}
+          tailscaleServeError={tailscaleServeError}
+        />
+      )}
+      {(!on || !tailscale) && tailscaleServeError && (
+        <TailscaleTeardownNote port={port} error={tailscaleServeError} />
+      )}
+      {on && (
+        <Setup
+          port={port}
+          tailscale={tailscale}
+          tailscaleHost={tailscaleHost}
+          tailscaleUserLogin={tailscaleUserLogin}
+          tailscaleTrustSelf={tailscaleTrustSelf}
+          target={target}
+          onTargetChange={setTarget}
+        />
+      )}
     </SettingsGroup>
   )
 }
 
-function TailscaleTeardownNote({ port }: { port: number }) {
+function TailscaleTeardownNote({ port, error }: { port: number; error: string }) {
   const [copied, setCopied] = useState(false)
   const copy = useAction()
   useEffect(() => {
@@ -128,9 +182,10 @@ function TailscaleTeardownNote({ port }: { port: number }) {
   const stopCommand = tailscaleServeOffCommand(port)
   return (
     <Card tone="inset" className="flex flex-col gap-1.5">
+      <InlineError>{error}</InlineError>
       <p className="text-pretty text-small text-muted">
-        Gui no longer accepts Tailscale requests, but a <Code>tailscale serve --bg</Code> route
-        keeps running until you remove it:
+        Gui couldn’t stop the <Code>tailscale serve</Code> route automatically. Run this to remove
+        it:
       </p>
       <div className="flex items-start gap-2">
         <pre className="min-w-0 flex-1 select-text overflow-x-auto whitespace-pre-wrap wrap-anywhere rounded-md bg-fill px-2 py-1.5 font-mono text-small text-fg">
@@ -154,7 +209,17 @@ function TailscaleTeardownNote({ port }: { port: number }) {
   )
 }
 
-function TailscaleDetails({ port, tailscaleHost }: { port: number; tailscaleHost: string | null }) {
+function TailscaleDetails({
+  port,
+  tailscaleHost,
+  tailscaleServeActive,
+  tailscaleServeError,
+}: {
+  port: number
+  tailscaleHost: string | null
+  tailscaleServeActive: boolean
+  tailscaleServeError: string | null
+}) {
   const [copiedCommand, setCopiedCommand] = useState(false)
   const [copiedStop, setCopiedStop] = useState(false)
   const copyServe = useAction()
@@ -183,19 +248,10 @@ function TailscaleDetails({ port, tailscaleHost }: { port: number; tailscaleHost
   const serveCommand = tailscaleServeCommand(port)
   const stopCommand = tailscaleServeOffCommand(port)
 
-  return (
-    <Card tone="inset" className="flex flex-col gap-2">
-      <div className="flex flex-col gap-0.5">
-        <p className="text-small font-medium">Tailscale address</p>
-        <p className="select-text text-small text-muted">
-          <Code>{address}</Code>
-        </p>
-      </div>
-      <div className="flex flex-col gap-1.5">
-        <p className="text-pretty text-small text-muted">
-          Run this once on this machine (with Tailscale HTTPS certificates enabled) to proxy tailnet
-          HTTPS traffic to Gui. The route stays active across restarts until you stop it:
-        </p>
+  const commands = (
+    <div className="flex flex-col gap-2 pt-1.5">
+      <div className="flex flex-col gap-1">
+        <p className="text-pretty text-small text-muted">Start route:</p>
         <div className="flex items-start gap-2">
           <pre className="min-w-0 flex-1 select-text overflow-x-auto whitespace-pre-wrap wrap-anywhere rounded-md bg-fill px-2 py-1.5 font-mono text-small text-fg">
             {serveCommand}
@@ -215,8 +271,8 @@ function TailscaleDetails({ port, tailscaleHost }: { port: number; tailscaleHost
         </div>
         {copyServe.error && <InlineError>{copyServe.error}</InlineError>}
       </div>
-      <div className="flex flex-col gap-1.5">
-        <p className="text-pretty text-small text-muted">To remove the route later:</p>
+      <div className="flex flex-col gap-1">
+        <p className="text-pretty text-small text-muted">Remove route:</p>
         <div className="flex items-start gap-2">
           <pre className="min-w-0 flex-1 select-text overflow-x-auto whitespace-pre-wrap wrap-anywhere rounded-md bg-fill px-2 py-1.5 font-mono text-small text-fg">
             {stopCommand}
@@ -236,6 +292,69 @@ function TailscaleDetails({ port, tailscaleHost }: { port: number; tailscaleHost
         </div>
         {copyStop.error && <InlineError>{copyStop.error}</InlineError>}
       </div>
+    </div>
+  )
+
+  if (tailscaleServeActive) {
+    return (
+      <Card tone="inset" className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-small">
+          <StatusDot status="ready" />
+          <span className="font-medium text-fg">Live on your tailnet</span>
+          <span className="select-text text-muted">
+            <Code>{address}</Code>
+          </span>
+        </div>
+        <details className="text-small text-muted">
+          <summary className="cursor-pointer select-none hover:text-fg">Manual command</summary>
+          {commands}
+        </details>
+      </Card>
+    )
+  }
+
+  return (
+    <Card tone="inset" className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2 text-small">
+        <StatusDot status={tailscaleServeError ? 'error' : 'busy'} />
+        <span className="font-medium text-fg">
+          {tailscaleServeError ? 'Tailscale Serve didn’t start' : 'Starting Tailscale Serve…'}
+        </span>
+        <span className="select-text text-muted">
+          <Code>{address}</Code>
+        </span>
+      </div>
+      {tailscaleServeError && <InlineError>{tailscaleServeError}</InlineError>}
+      {tailscaleServeError ? (
+        <div className="flex flex-col gap-1.5">
+          <p className="text-pretty text-small text-muted">
+            You can also run this manually on this machine once HTTPS certificates are enabled:
+          </p>
+          <div className="flex items-start gap-2">
+            <pre className="min-w-0 flex-1 select-text overflow-x-auto whitespace-pre-wrap wrap-anywhere rounded-md bg-fill px-2 py-1.5 font-mono text-small text-fg">
+              {serveCommand}
+            </pre>
+            <Button
+              aria-label="Copy Tailscale Serve command"
+              loading={copyServe.pending}
+              onClick={() =>
+                void copyServe.run(async () => {
+                  await gui.copyOutsideTailscaleCommand('serve')
+                  setCopiedCommand(true)
+                })
+              }
+            >
+              {copiedCommand ? 'Copied' : 'Copy'}
+            </Button>
+          </div>
+          {copyServe.error && <InlineError>{copyServe.error}</InlineError>}
+        </div>
+      ) : (
+        <details className="text-small text-muted">
+          <summary className="cursor-pointer select-none hover:text-fg">Manual command</summary>
+          {commands}
+        </details>
+      )}
     </Card>
   )
 }
@@ -244,19 +363,27 @@ function Setup({
   port,
   tailscale,
   tailscaleHost,
+  tailscaleUserLogin,
+  tailscaleTrustSelf,
+  target,
+  onTargetChange,
 }: {
   port: number
   tailscale: boolean
   tailscaleHost: string | null
+  tailscaleUserLogin: string | null
+  tailscaleTrustSelf: boolean
+  target: SetupTarget
+  onTargetChange: (next: SetupTarget) => void
 }) {
   const [client, setClient] = useState<OutsideClient>('claude')
-  const [target, setTarget] = useState<SetupTarget>('local')
   const [copied, setCopied] = useState(false)
   const [copiedToken, setCopiedToken] = useState(false)
   const copy = useAction()
   const copyToken = useAction()
   const remoteAvailable = tailscale && tailscaleHost !== null
   const remote = remoteAvailable && target === 'tailscale'
+  const tokenless = remote && tailscaleTrustSelf && tailscaleUserLogin !== null
   useEffect(() => {
     if (!copied) return
     const timer = setTimeout(() => setCopied(false), 1500)
@@ -268,6 +395,11 @@ function Setup({
     return () => clearTimeout(timer)
   }, [copiedToken])
   const { where } = CLIENTS.find((item) => item.value === client) ?? CLIENTS[0]
+  const note = tokenless
+    ? client === 't3'
+      ? 'Add as an HTTP MCP server in T3 Code (no token needed on your tailnet).'
+      : `${where} No token needed on your tailnet while your Tailscale account is trusted.`
+    : `${where} Copy includes your token; anyone with it can use Gui while it’s open.`
 
   return (
     <div className="flex flex-col gap-2">
@@ -287,17 +419,15 @@ function Setup({
             value={remote ? 'tailscale' : 'local'}
             segments={TARGETS}
             onChange={(value) => {
-              setTarget(value)
+              onTargetChange(value)
               setCopied(false)
             }}
           />
         )}
       </div>
-      <p className="text-pretty text-small text-muted">
-        {where} Copy includes your token; anyone with it can use Gui while it’s open.
-      </p>
+      <p className="text-pretty text-small text-muted">{note}</p>
       <pre className="select-text overflow-x-auto whitespace-pre-wrap wrap-anywhere rounded-md bg-fill px-2 py-1.5 font-mono text-small text-fg">
-        {outsideSetup(client, port, HIDDEN_TOKEN, remote ? tailscaleHost : null)}
+        {outsideSetup(client, port, tokenless ? null : HIDDEN_TOKEN, remote ? tailscaleHost : null)}
       </pre>
       <div className="flex flex-wrap items-center gap-2">
         <Button

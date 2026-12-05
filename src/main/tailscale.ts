@@ -2,18 +2,31 @@ import { IS_MAC } from '../shared/platform'
 import { execFile } from './process'
 
 /**
- * Tailscale detection for "Allow over Tailscale" (outside-agents.ts). Reads this machine's
- * MagicDNS name from `tailscale status --json`, validates it as a `*.ts.net` hostname, and
- * never throws when Tailscale is absent or signed out.
+ * Tailscale detection and Serve management for "Allow over Tailscale" (outside-agents.ts).
+ * Reads this machine's MagicDNS name and user login from `tailscale status --json`, validates
+ * them strictly, manages `tailscale serve`, and never throws when Tailscale is absent or
+ * signed out.
  */
 
 const TAILSCALE_HOST =
   /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.ts\.net$/i
 const MAX_HOST_LENGTH = 253
+const MAX_USER_LOGIN_LENGTH = 256
 const DEFAULT_TIMEOUT_MS = 3000
+const SERVE_TIMEOUT_MS = 10_000
 
 /** macOS app bundle CLI fallback when `tailscale` isn't on PATH. */
 const MAC_TAILSCALE_CLI = '/Applications/Tailscale.app/Contents/MacOS/Tailscale'
+
+export interface TailscaleInfo {
+  host: string | null
+  userLogin: string | null
+}
+
+export interface TailscaleCommandResult {
+  ok: boolean
+  error: string | null
+}
 
 /**
  * Validates a Tailscale MagicDNS name (stripping a single trailing `.` from FQDNs).
@@ -30,20 +43,119 @@ export function validateTailscaleHost(raw: unknown): string | null {
 }
 
 /**
+ * Validates a Tailscale user login (`User[Self.UserID].LoginName`).
+ * Rejects empty strings, whitespace/control chars, overly long values, and tagged nodes.
+ */
+export function validateTailscaleUserLogin(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > MAX_USER_LOGIN_LENGTH) return null
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i)
+    if (code <= 0x20 || code === 0x7f) return null
+  }
+  const normalized = trimmed.toLowerCase()
+  if (normalized === 'tagged-devices' || normalized.startsWith('tag:')) return null
+  return normalized
+}
+
+/**
+ * Extracts and validates both `Self.DNSName` and `User[Self.UserID].LoginName` from
+ * `tailscale status --json` output. Returns nulls if JSON is invalid or Tailscale isn't running.
+ */
+export function parseTailscaleInfo(output: string): TailscaleInfo {
+  try {
+    const parsed = JSON.parse(output) as {
+      BackendState?: unknown
+      Self?: { DNSName?: unknown; UserID?: unknown; Tags?: unknown } | null
+      User?: Record<string, { LoginName?: unknown } | null | undefined> | null
+    }
+    if (!parsed || typeof parsed !== 'object') return { host: null, userLogin: null }
+    if (typeof parsed.BackendState === 'string' && parsed.BackendState !== 'Running') {
+      return { host: null, userLogin: null }
+    }
+    const host = validateTailscaleHost(parsed.Self?.DNSName)
+    let userLogin: string | null = null
+    const isTagged = Array.isArray(parsed.Self?.Tags) && parsed.Self.Tags.length > 0
+    const userId = parsed.Self?.UserID
+    if (
+      !isTagged &&
+      parsed.User &&
+      typeof parsed.User === 'object' &&
+      ((typeof userId === 'number' && Number.isFinite(userId)) ||
+        (typeof userId === 'string' && userId.trim().length > 0))
+    ) {
+      const key = String(userId)
+      if (Object.hasOwn(parsed.User, key)) {
+        userLogin = validateTailscaleUserLogin(parsed.User[key]?.LoginName)
+      }
+    }
+    return { host, userLogin }
+  } catch {
+    return { host: null, userLogin: null }
+  }
+}
+
+/**
  * Extracts and validates `Self.DNSName` from `tailscale status --json` output.
  * Returns null if the JSON is invalid, Tailscale isn't running, or the hostname isn't `*.ts.net`.
  */
 export function parseTailscaleStatus(output: string): string | null {
+  return parseTailscaleInfo(output).host
+}
+
+function isLocalProxyForPort(proxy: unknown, port: number): boolean {
+  if (typeof proxy !== 'string') return false
+  const trimmed = proxy.trim()
+  if (!trimmed) return false
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
+  try {
+    const url = new URL(withScheme)
+    const host = url.hostname.toLowerCase()
+    if (host !== '127.0.0.1' && host !== 'localhost') return false
+    const effectivePort = url.port ? Number(url.port) : url.protocol === 'https:' ? 443 : 80
+    return effectivePort === port
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Checks whether `tailscale serve status --json` output shows an active HTTPS handler on `port`
+ * proxying to `127.0.0.1:<port>` (or `localhost:<port>`).
+ */
+export function parseTailscaleServeStatus(output: string, port: number): boolean {
+  if (!Number.isInteger(port) || port <= 0 || port > 65_535) return false
   try {
     const parsed = JSON.parse(output) as {
-      BackendState?: unknown
-      Self?: { DNSName?: unknown } | null
+      TCP?: Record<string, { HTTPS?: unknown } | null | undefined> | null
+      Web?: Record<
+        string,
+        | { Handlers?: Record<string, { Proxy?: unknown } | null | undefined> | null }
+        | null
+        | undefined
+      > | null
     }
-    if (!parsed || typeof parsed !== 'object') return null
-    if (typeof parsed.BackendState === 'string' && parsed.BackendState !== 'Running') return null
-    return validateTailscaleHost(parsed.Self?.DNSName)
+    if (!parsed || typeof parsed !== 'object') return false
+    if (parsed.TCP && typeof parsed.TCP === 'object' && Object.hasOwn(parsed.TCP, String(port))) {
+      if (parsed.TCP[String(port)]?.HTTPS === false) return false
+    }
+    const web = parsed.Web
+    if (!web || typeof web !== 'object') return false
+    const suffix = `:${port}`
+    for (const [hostPort, entry] of Object.entries(web)) {
+      const matchesPort = hostPort.endsWith(suffix) || (port === 443 && !hostPort.includes(':'))
+      if (!matchesPort) continue
+      const handlers = entry?.Handlers
+      if (!handlers || typeof handlers !== 'object') continue
+      for (const [mount, handler] of Object.entries(handlers)) {
+        if (mount !== '/' && mount !== '/mcp' && mount !== '/mcp/') continue
+        if (isLocalProxyForPort(handler?.Proxy, port)) return true
+      }
+    }
+    return false
   } catch {
-    return null
+    return false
   }
 }
 
@@ -53,34 +165,120 @@ export interface DetectTailscaleOptions {
   commands?: readonly string[]
 }
 
-function runTailscaleStatus(
+interface ExecTailscaleResult {
+  ok: boolean
+  stdout: string
+  stderr: string
+  missing: boolean
+  errorMessage: string | null
+}
+
+function defaultCommands(options: DetectTailscaleOptions): readonly string[] {
+  return options.commands ?? (IS_MAC ? ['tailscale', MAC_TAILSCALE_CLI] : ['tailscale'])
+}
+
+function execTailscaleOnce(
   command: string,
+  args: readonly string[],
   timeoutMs: number,
   env?: NodeJS.ProcessEnv,
-): Promise<{ stdout: string | null; missing: boolean }> {
+): Promise<ExecTailscaleResult> {
   return new Promise((resolve) => {
     try {
       execFile(
         command,
-        ['status', '--json'],
+        args,
         {
           timeout: timeoutMs,
           maxBuffer: 1024 * 1024,
           ...(env ? { env } : {}),
         },
-        (error, stdout) => {
+        (error, stdout, stderr) => {
           if (error) {
             const code = (error as NodeJS.ErrnoException).code
-            resolve({ stdout: null, missing: code === 'ENOENT' })
+            resolve({
+              ok: false,
+              stdout: stdout ?? '',
+              stderr: stderr ?? '',
+              missing: code === 'ENOENT',
+              errorMessage: error.message || null,
+            })
             return
           }
-          resolve({ stdout, missing: false })
+          resolve({
+            ok: true,
+            stdout: stdout ?? '',
+            stderr: stderr ?? '',
+            missing: false,
+            errorMessage: null,
+          })
         },
       )
-    } catch {
-      resolve({ stdout: null, missing: false })
+    } catch (failure) {
+      resolve({
+        ok: false,
+        stdout: '',
+        stderr: '',
+        missing: false,
+        errorMessage: failure instanceof Error ? failure.message : String(failure),
+      })
     }
   })
+}
+
+async function runTailscale(
+  args: readonly string[],
+  options: DetectTailscaleOptions,
+  defaultTimeoutMs: number,
+): Promise<ExecTailscaleResult> {
+  const timeoutMs = options.timeoutMs ?? defaultTimeoutMs
+  const commands = defaultCommands(options)
+  let last: ExecTailscaleResult = {
+    ok: false,
+    stdout: '',
+    stderr: '',
+    missing: true,
+    errorMessage: 'Tailscale CLI was not found.',
+  }
+  for (const command of commands) {
+    last = await execTailscaleOnce(command, args, timeoutMs, options.env)
+    if (last.ok || !last.missing) return last
+  }
+  return last
+}
+
+function firstErrorLine(detail: string, fallback: string): string {
+  const line = detail
+    .split(/\r?\n/)
+    .map((each) => each.trim())
+    .find((each) => each.length > 0)
+  return line ? line.slice(0, 240) : fallback
+}
+
+function formatServeStartError(result: ExecTailscaleResult): string {
+  if (result.missing) return 'Tailscale CLI was not found.'
+  const detail = (result.stderr || result.stdout || result.errorMessage || '').trim()
+  if (
+    (/\b(?:https|cert(?:ificate)?s?)\b/i.test(detail) &&
+      /\b(?:enable|disabled|not enabled|admin|dns|tailnet|cert(?:ificate)?s?)\b/i.test(detail)) ||
+    /serve is not enabled/i.test(detail)
+  ) {
+    return 'Enable HTTPS certificates in your Tailscale admin DNS settings, then try again.'
+  }
+  return firstErrorLine(detail, 'Could not start Tailscale Serve.')
+}
+
+/**
+ * Probes `tailscale status --json` for this machine's `*.ts.net` DNS name and user login.
+ * Resolves to `{ host: null, userLogin: null }` cleanly if Tailscale isn't installed, logged out,
+ * or times out.
+ */
+export async function detectTailscaleInfo(
+  options: DetectTailscaleOptions = {},
+): Promise<TailscaleInfo> {
+  const result = await runTailscale(['status', '--json'], options, DEFAULT_TIMEOUT_MS)
+  if (!result.ok) return { host: null, userLogin: null }
+  return parseTailscaleInfo(result.stdout)
 }
 
 /**
@@ -90,12 +288,56 @@ function runTailscaleStatus(
 export async function detectTailscaleHost(
   options: DetectTailscaleOptions = {},
 ): Promise<string | null> {
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
-  const commands = options.commands ?? (IS_MAC ? ['tailscale', MAC_TAILSCALE_CLI] : ['tailscale'])
-  for (const command of commands) {
-    const { stdout, missing } = await runTailscaleStatus(command, timeoutMs, options.env)
-    if (stdout !== null) return parseTailscaleStatus(stdout)
-    if (!missing) return null
+  return (await detectTailscaleInfo(options)).host
+}
+
+/**
+ * Starts a persistent Tailscale Serve HTTPS proxy on `port` forwarding to `http://127.0.0.1:<port>`.
+ * Never throws; returns a friendly error if HTTPS certificates aren't enabled in Tailscale DNS.
+ */
+export async function startTailscaleServe(
+  port: number,
+  options: DetectTailscaleOptions = {},
+): Promise<TailscaleCommandResult> {
+  if (!Number.isInteger(port) || port <= 0 || port > 65_535) {
+    return { ok: false, error: 'Invalid port.' }
   }
-  return null
+  const result = await runTailscale(
+    ['serve', '--bg', `--https=${port}`, `http://127.0.0.1:${port}`],
+    options,
+    SERVE_TIMEOUT_MS,
+  )
+  if (result.ok) return { ok: true, error: null }
+  return { ok: false, error: formatServeStartError(result) }
+}
+
+/**
+ * Stops the Tailscale Serve HTTPS proxy on `port`. Never throws.
+ */
+export async function stopTailscaleServe(
+  port: number,
+  options: DetectTailscaleOptions = {},
+): Promise<TailscaleCommandResult> {
+  if (!Number.isInteger(port) || port <= 0 || port > 65_535) {
+    return { ok: false, error: 'Invalid port.' }
+  }
+  const result = await runTailscale(['serve', `--https=${port}`, 'off'], options, SERVE_TIMEOUT_MS)
+  if (result.ok) return { ok: true, error: null }
+  if (result.missing) return { ok: false, error: 'Tailscale CLI was not found.' }
+  const detail = (result.stderr || result.stdout || result.errorMessage || '').trim()
+  return { ok: false, error: firstErrorLine(detail, 'Could not stop Tailscale Serve.') }
+}
+
+/**
+ * Checks whether Tailscale Serve is currently proxying HTTPS `port` to loopback `port`.
+ * Never throws.
+ */
+export async function checkTailscaleServe(
+  port: number,
+  options: DetectTailscaleOptions = {},
+): Promise<boolean> {
+  if (!Number.isInteger(port) || port <= 0 || port > 65_535) return false
+  const result = await runTailscale(['serve', 'status', '--json'], options, DEFAULT_TIMEOUT_MS)
+  if (!result.ok) return false
+  return parseTailscaleServeStatus(result.stdout, port)
 }
