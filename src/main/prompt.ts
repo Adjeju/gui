@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import type { ContentBlock } from '@agentclientprotocol/sdk'
+import { normalizePickNote } from '../shared/bounded'
 import { imageRef, pickRef, withoutImageRefs } from '../shared/image-refs'
 import {
   type ElementContext,
@@ -467,6 +468,12 @@ const describeScreen = (
 const describeRect = ({ x, y, width, height }: Rect) =>
   `${Math.round(width)}×${Math.round(height)} points at (${Math.round(x)}, ${Math.round(y)})`
 
+const describeNote = (note: string | undefined): string[] => {
+  const normalized = normalizePickNote(note)
+  const line = normalized ? oneLine(normalized).trim() : ''
+  return line ? [`User note: ${line}`] : []
+}
+
 export function describeElement(el: ElementContext, position: PickPosition = null) {
   // A random tag and an over-long fence mean page content can't close the block early.
   const tag = `selected_element_${randomBytes(4).toString('hex')}`
@@ -477,6 +484,7 @@ export function describeElement(el: ElementContext, position: PickPosition = nul
   if (el.phone) lines.push(describeScreen(el.phone, el))
   else lines.push(`Page: ${oneLine(el.url)} (viewport ${el.viewport.width}×${el.viewport.height})`)
   lines.push(`Element: <${el.tag}>${el.text ? ` "${oneLine(el.text).slice(0, 120)}"` : ''}`)
+  lines.push(...describeNote(el.note))
   if (el.source) lines.push(`Source: ${describeSource(el.source)}`)
   if (el.componentStack.length) {
     lines.push(`Components (innermost first): ${el.componentStack.map(oneLine).join(' < ')}`)
@@ -504,11 +512,13 @@ export function describeElement(el: ElementContext, position: PickPosition = nul
 export function describeRegion(area: RegionContext, position: PickPosition = null) {
   const tag = `selected_area_${randomBytes(4).toString('hex')}`
   const { rect, viewport, container } = area
+  const noteLines = describeNote(area.note)
   if (area.phone) {
     const lines = [
       ...numbered(position),
       describeScreen(area.phone, area),
       `Area: ${describeRect(rect)} of the ${oneLine(area.phone)}'s screen; the screenshot after this block shows it`,
+      ...noteLines,
     ]
     return `<${tag}>\n${lines.join('\n')}\n</${tag}>`
   }
@@ -516,6 +526,7 @@ export function describeRegion(area: RegionContext, position: PickPosition = nul
     ...numbered(position),
     `Page: ${oneLine(area.url)} (viewport ${viewport.width}×${viewport.height})`,
     `Area: ${Math.round(rect.width)}×${Math.round(rect.height)} at (${Math.round(rect.x)}, ${Math.round(rect.y)}) in the viewport; the screenshot after this block shows it`,
+    ...noteLines,
   ]
   if (container) {
     lines.push(`Inside: <${container.tag}>, the smallest element around all of the area`)

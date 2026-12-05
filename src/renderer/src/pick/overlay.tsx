@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { MAX_PICK_NOTE_CHARS } from '../../../shared/bounded'
 import type {
   GuideOverlay,
   PickOverlayState,
@@ -14,9 +15,9 @@ import type {
 } from '../../../shared/types'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
-import { ChevronLeft, ChevronRight, Undo2, X } from '../lib/icons'
+import { ChevronLeft, ChevronRight, Trash2, Undo2, X } from '../lib/icons'
 import { trackDrag } from '../lib/pointer-drag'
-import { Button, IconButton, Kbd } from '../lib/ui'
+import { Button, Counter, IconButton, Kbd } from '../lib/ui'
 import {
   AreaLabel,
   ClickHint,
@@ -55,6 +56,12 @@ export function PickOverlay() {
   const [state, setState] = useState<PickOverlayState>(IDLE)
   const [drag, setDrag] = useState<{ start: Point; end: Point } | null>(null)
   const [hintRun, setHintRun] = useState(0)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [draft, setDraft] = useState('')
+  const editingRef = useRef<{ id: string | null; draft: string }>({ id: null, draft: '' })
+  editingRef.current = { id: editingId, draft }
+  const seenPromptSeq = useRef(0)
+  const sentNoteEditing = useRef(false)
   const press = useRef<{ start: Point; dragging: boolean; second: boolean } | null>(null)
   /**
    * Where a click last picked, and when: a second click there within the double-click
@@ -84,6 +91,7 @@ export function PickOverlay() {
       press.current = null
       setDrag(null)
       setHintRun(0)
+      setEditingId(null)
       return
     }
     if (state.run === 0) return
@@ -101,6 +109,65 @@ export function PickOverlay() {
     })
   }
 
+  // Auto-open the inline note popover when main signals a newly landed pick (remote tabs).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: hover only writes to a ref and schedules an IPC call.
+  useEffect(() => {
+    if (state.mode !== 'pick') return
+    const prompt = state.notePrompt
+    if (!prompt || prompt.seq === seenPromptSeq.current) return
+    const target = state.picked.find((each) => each.id === prompt.id)
+    if (!target) return
+    seenPromptSeq.current = prompt.seq
+    clicked.current = null
+    hover(null)
+    setHintRun(0)
+    setEditingId(target.id)
+    setDraft(target.note ?? '')
+  }, [state.mode, state.notePrompt, state.picked])
+
+  // Close the popover if the pick it's attached to was removed externally (e.g. Clear button).
+  useEffect(() => {
+    if (editingId && !state.picked.some((each) => each.id === editingId)) {
+      setEditingId(null)
+    }
+  }, [editingId, state.picked])
+
+  // Keep main aware of whether the note popover is open (focus + Escape ownership).
+  useEffect(() => {
+    const editing = state.mode === 'pick' && editingId !== null
+    if (editing === sentNoteEditing.current) return
+    sentNoteEditing.current = editing
+    gui.setPickNoteEditing(editing)
+  }, [state.mode, editingId])
+
+  const openNote = (id: string) => {
+    if (id === 'pending') return
+    const current = editingRef.current
+    if (current.id && current.id !== id && current.draft.trim()) {
+      gui.setPickNote(current.id, current.draft)
+    }
+    const target = state.picked.find((each) => each.id === id)
+    if (!target) return
+    clicked.current = null
+    hover(null)
+    setHintRun(0)
+    setEditingId(id)
+    setDraft(target.note ?? '')
+  }
+
+  const saveNote = (id: string, value: string) => {
+    gui.setPickNote(id, value)
+    setEditingId(null)
+  }
+
+  const dismissNote = (saveNonEmpty: boolean) => {
+    const current = editingRef.current
+    if (saveNonEmpty && current.id && current.draft.trim()) {
+      gui.setPickNote(current.id, current.draft)
+    }
+    setEditingId(null)
+  }
+
   const pointAt = (event: ReactPointerEvent): Point => ({
     x: Math.min(Math.max(event.clientX, 0), window.innerWidth),
     y: Math.min(Math.max(event.clientY, 0), window.innerHeight),
@@ -108,6 +175,11 @@ export function PickOverlay() {
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
+    if (editingRef.current.id !== null) {
+      clicked.current = null
+      dismissNote(true)
+      return
+    }
     event.currentTarget.setPointerCapture(event.pointerId)
     const start = pointAt(event)
     press.current = { start, dragging: false, second: secondClick(start) }
@@ -115,6 +187,7 @@ export function PickOverlay() {
   }
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (editingRef.current.id !== null) return
     const at = pointAt(event)
     const pressed = press.current
     if (!pressed) return hover(at)
@@ -149,11 +222,16 @@ export function PickOverlay() {
 
   // Main gives this page the keyboard when picking starts; nothing in it has focus, so Esc is
   // heard on the window.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: dismissNote reads editingRef.
   useEffect(() => {
     if (state.mode !== 'pick') return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       event.preventDefault()
+      if (editingRef.current.id !== null) {
+        dismissNote(false)
+        return
+      }
       if (press.current?.dragging) {
         // Esc mid-drag lets go of the area, and picking goes on.
         press.current = null
@@ -182,6 +260,9 @@ export function PickOverlay() {
     )
   const area = drag ? rectBetween(drag.start, drag.end) : null
   const view = { width: window.innerWidth, height: window.innerHeight }
+  const editingIndex =
+    editingId !== null ? state.picked.findIndex((each) => each.id === editingId) : -1
+  const editingPick = editingIndex >= 0 ? state.picked[editingIndex] : null
 
   return (
     <div
@@ -212,9 +293,16 @@ export function PickOverlay() {
       )}
     >
       {state.picked.map((picked, i) => (
-        <PickedOutline key={picked.id} rect={picked.rect} number={i + 1} />
+        <PickedOutline
+          key={picked.id}
+          rect={picked.rect}
+          number={i + 1}
+          note={picked.note}
+          editing={picked.id === editingId}
+          onEditNote={picked.id === 'pending' ? undefined : () => openNote(picked.id)}
+        />
       ))}
-      {state.hover && !area && (
+      {state.hover && !area && !editingPick && (
         <>
           <Outline rect={state.hover.rect} kind="hover" />
           <AreaLabel rect={state.hover.rect} room={view}>
@@ -227,15 +315,173 @@ export function PickOverlay() {
         </>
       )}
       {area && <DraggedArea area={area} scale={state.scale} room={view} />}
+      {editingPick && (
+        <PickNotePopover
+          key={editingPick.id}
+          number={editingIndex + 1}
+          rect={editingPick.rect}
+          room={view}
+          value={draft}
+          onChange={setDraft}
+          onSave={(note) => saveNote(editingPick.id, note)}
+          onCancel={() => dismissNote(false)}
+          onRemove={() => {
+            setEditingId(null)
+            gui.removePick(editingPick.id)
+          }}
+        />
+      )}
       <PickHint shown={hintRun !== 0 && hintRun === state.run}>
         <ClickHint what="an element" />
         <DragHint />
-        <span>
-          <span className="font-medium text-fg">Double-click</span> text to edit it
-        </span>
+        {state.autoNote ? (
+          <span>
+            <span className="font-medium text-fg">Add notes</span> for your agent
+          </span>
+        ) : (
+          <span>
+            <span className="font-medium text-fg">Double-click</span> text to edit it
+          </span>
+        )}
       </PickHint>
     </div>
   )
+}
+
+/** Width and estimated height of the inline note popover, for viewport clamping. */
+const NOTE_POPOVER_WIDTH = 256
+const NOTE_POPOVER_HEIGHT = 88
+const NOTE_POPOVER_GAP = 10
+const NOTE_POPOVER_EDGE = 8
+/** Up to ~3 lines of text-small (16px line-height) plus vertical padding. */
+const MAX_NOTE_INPUT_HEIGHT = 54
+
+/**
+ * Figma-style inline comment popover anchored beside a picked element or area: Enter saves and
+ * closes, Esc closes without discarding the pick, and clicking the trash icon removes the pick.
+ */
+function PickNotePopover({
+  number,
+  rect,
+  room,
+  value,
+  onChange,
+  onSave,
+  onCancel,
+  onRemove,
+}: {
+  number: number
+  rect: Rect
+  room: { width: number; height: number }
+  value: string
+  onChange: (value: string) => void
+  onSave: (value: string) => void
+  onCancel: () => void
+  onRemove: () => void
+}) {
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.focus()
+    const end = el.value.length
+    el.setSelectionRange(end, end)
+  }, [])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure textarea height whenever the note text changes.
+  useLayoutEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, MAX_NOTE_INPUT_HEIGHT)}px`
+  }, [value])
+
+  const stop = (event: ReactPointerEvent) => event.stopPropagation()
+
+  return (
+    <div
+      role="dialog"
+      aria-label={`Note for selection ${number}`}
+      data-pick-note-popover=""
+      onPointerDown={stop}
+      onPointerMove={stop}
+      onPointerUp={stop}
+      onWheel={(event) => event.stopPropagation()}
+      className="pointer-events-auto absolute z-10 flex w-64 cursor-default flex-col gap-1.5 rounded-lg border border-line bg-overlay p-2 text-small text-fg shadow-popover motion-safe:animate-fade-in motion-reduce:animate-row-fade"
+      style={notePopoverPlace(rect, room)}
+    >
+      <div className="flex items-start gap-2">
+        <Counter className="mt-0.5">{number}</Counter>
+        <textarea
+          ref={inputRef}
+          data-pick-note-input=""
+          rows={1}
+          maxLength={MAX_PICK_NOTE_CHARS}
+          placeholder="Add a note…"
+          aria-label={`Note for selection ${number}`}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return
+            if (event.key === 'Enter' && !event.shiftKey) {
+              event.preventDefault()
+              event.stopPropagation()
+              onSave(value)
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
+              event.stopPropagation()
+              onCancel()
+            }
+          }}
+          className="min-w-0 flex-1 resize-none overflow-y-auto bg-transparent text-small leading-4 text-fg outline-none placeholder:text-subtle"
+        />
+      </div>
+      <div className="flex items-center justify-between gap-2 border-t-hairline border-line pt-1.5">
+        <span className="flex items-center gap-2 text-caption text-subtle select-none">
+          <span className="inline-flex items-center gap-1">
+            <Kbd>↵</Kbd> Save
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <Kbd>Esc</Kbd> Close
+          </span>
+        </span>
+        <IconButton
+          icon={Trash2}
+          size="xs"
+          label={`Remove selection ${number}`}
+          title="Remove pick"
+          onClick={onRemove}
+        />
+      </div>
+    </div>
+  )
+}
+
+/** Places the note popover beside `rect` (right → below → above → left), clamped to `room`. */
+function notePopoverPlace(rect: Rect, room: { width: number; height: number }) {
+  const maxLeft = Math.max(NOTE_POPOVER_EDGE, room.width - NOTE_POPOVER_WIDTH - NOTE_POPOVER_EDGE)
+  const maxTop = Math.max(NOTE_POPOVER_EDGE, room.height - NOTE_POPOVER_HEIGHT - NOTE_POPOVER_EDGE)
+  const clampX = (x: number) => Math.min(Math.max(NOTE_POPOVER_EDGE, x), maxLeft)
+  const clampY = (y: number) => Math.min(Math.max(NOTE_POPOVER_EDGE, y), maxTop)
+
+  const right = rect.x + rect.width + NOTE_POPOVER_GAP
+  if (right + NOTE_POPOVER_WIDTH + NOTE_POPOVER_EDGE <= room.width) {
+    return { left: right, top: clampY(rect.y) }
+  }
+  const below = rect.y + rect.height + NOTE_POPOVER_GAP
+  if (below + NOTE_POPOVER_HEIGHT + NOTE_POPOVER_EDGE <= room.height) {
+    return { left: clampX(rect.x), top: below }
+  }
+  const above = rect.y - NOTE_POPOVER_HEIGHT - NOTE_POPOVER_GAP
+  if (above >= NOTE_POPOVER_EDGE) {
+    return { left: clampX(rect.x), top: above }
+  }
+  const left = rect.x - NOTE_POPOVER_WIDTH - NOTE_POPOVER_GAP
+  if (left >= NOTE_POPOVER_EDGE) {
+    return { left, top: clampY(rect.y) }
+  }
+  return { left: clampX(rect.x + NOTE_POPOVER_GAP), top: clampY(rect.y + NOTE_POPOVER_GAP) }
 }
 
 /** Between the outline and the caption: 8px clear of the outline's 4px ring */

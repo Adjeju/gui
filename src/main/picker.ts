@@ -71,8 +71,8 @@ export type Bar = Omit<VariationsBar, 'at' | 'room'>
  * (`fixed`: of the viewport, for one still being read).
  */
 export type Outlined =
-  | { id: string; kind: 'element'; node: number }
-  | { id: string; kind: 'region'; area: Rect; fixed?: boolean }
+  | { id: string; kind: 'element'; node: number; note?: string }
+  | { id: string; kind: 'region'; area: Rect; fixed?: boolean; note?: string }
 
 /**
  * Picking in the preview. A transparent view of Gui's own lies over the page while the user
@@ -86,6 +86,10 @@ export class Picker {
   private active = false
   private pointer: Point | null = null
   private outlined: Outlined[] = []
+  private autoNote = false
+  private notePrompt: { id: string; seq: number } | null = null
+  private noteSeq = 0
+  private editingNote = false
   private busy = false
   private refreshing = false
   /** Something changed while a refresh ran; it runs again when that one ends. */
@@ -169,6 +173,33 @@ export class Picker {
     return this.active
   }
 
+  get noteEditing() {
+    return this.editingNote
+  }
+
+  focus() {
+    if (!this.view.webContents.isDestroyed()) this.view.webContents.focus()
+  }
+
+  setAutoNote(on: boolean) {
+    if (this.autoNote === on) return
+    this.autoNote = on
+    this.schedule()
+  }
+
+  requestNote(id: string) {
+    if (!this.active) return
+    this.notePrompt = { id, seq: ++this.noteSeq }
+    this.editingNote = true
+    this.focus()
+    this.schedule()
+  }
+
+  setNoteEditing(editing: boolean) {
+    this.editingNote = editing && this.active
+    if (this.editingNote) this.focus()
+  }
+
   get guiding() {
     return this.guided !== null
   }
@@ -199,6 +230,8 @@ export class Picker {
     this.clearFade()
     this.guided = null
     this.active = true
+    this.notePrompt = null
+    this.editingNote = false
     this.area = bounds
     this.run++
     this.pointer = pointer
@@ -208,6 +241,8 @@ export class Picker {
         mode: 'pick',
         hover: null,
         picked: [],
+        autoNote: this.autoNote,
+        notePrompt: null,
         busy: this.busy,
         scale: this.scale(),
         run: this.run,
@@ -226,6 +261,8 @@ export class Picker {
     this.active = false
     this.pointer = null
     this.hovered = null
+    this.notePrompt = null
+    this.editingNote = false
     this.busy = false
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
@@ -477,6 +514,10 @@ export class Picker {
   /** What's picked so far, outlined while picking. */
   setOutlined(outlined: Outlined[]) {
     this.outlined = outlined
+    if (this.notePrompt && !outlined.some((each) => each.id === this.notePrompt?.id)) {
+      this.notePrompt = null
+      this.editingNote = false
+    }
     this.schedule()
   }
 
@@ -575,6 +616,8 @@ export class Picker {
               mode: 'pick',
               hover,
               picked,
+              autoNote: this.autoNote,
+              notePrompt: this.notePrompt,
               busy: this.busy,
               scale: this.scale(),
               run: this.run,
@@ -724,7 +767,15 @@ export class Picker {
     )
     return this.outlined.flatMap((picked, i) => {
       const box = boxes[i]
-      return box ? [{ id: picked.id, kind: picked.kind, rect: this.toView(box) }] : []
+      if (!box) return []
+      return [
+        {
+          id: picked.id,
+          kind: picked.kind,
+          rect: this.toView(box),
+          ...(picked.note ? { note: picked.note } : {}),
+        },
+      ]
     })
   }
 

@@ -844,3 +844,140 @@ test('gui_open_url asks consent, isolates remote preview, supports picking, and 
     await app2.close()
   }
 })
+
+test('remote preview Design-mode picks auto-open inline notes, edit cleanly, and return in gui_selection', async ({
+  launch,
+}) => {
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    res.end(`<!doctype html>
+<html>
+  <body style="margin:0;padding:40px;font-family:sans-serif">
+    <h1>Notes Demo</h1>
+    <button
+      id="cta"
+      data-astro-source-file="/home/remote/app/src/Hero.tsx"
+      data-astro-source-loc="42:7"
+      style="width:160px;height:48px;font-size:16px"
+    >Launch Now</button>
+  </body>
+</html>`)
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port: appPort } = server.address() as AddressInfo
+  const appOrigin = `http://127.0.0.1:${appPort}`
+  const appUrl = `${appOrigin}/`
+  const mcpPort = await freePort()
+
+  try {
+    const session = await launch({
+      fixture: 'vite',
+      open: 'recent',
+      env: { GUI_E2E_OUTSIDE_MCP_PORT: String(mcpPort) },
+    })
+    const settings = await settingsPage(session)
+    await settings.getByRole('switch', { name: 'Let other agents use Gui' }).click()
+    await settingsWhere(settings, 'listening', (state) => state.outsideAgents.on)
+    await waitFor(
+      () =>
+        fetch(`http://127.0.0.1:${mcpPort}/mcp`, { method: 'POST' }).then(
+          (reply) => reply.status === 401,
+          () => false,
+        ),
+      'MCP ready',
+    )
+    const token = readFileSync(
+      join(session.fixture.userData, 'outside-agents-token'),
+      'utf8',
+    ).trim()
+    await settings.close()
+
+    const openCall = rawToolCall(mcpPort, token, 'gui_open_url', {
+      url: appUrl,
+      title: 'Notes Preview',
+      root: '/home/remote/app',
+    })
+    await expect(session.chrome.getByText(appOrigin)).toBeVisible({ timeout: 15_000 })
+    await session.chrome.getByRole('button', { name: 'Open Preview' }).click()
+    const opened = await openCall
+    expect(opened.isError).toBe(false)
+    const tabId = /Tab:\s*(\S+)/.exec(opened.text)?.[1] ?? ''
+    expect(tabId).not.toBe('')
+
+    await waitFor(async () => {
+      const s = await session.state()
+      return s.remote?.origin === appOrigin && s.preview.visible ? s : null
+    }, 'remote preview visible')
+
+    const preview = await session.previewPage()
+    const overlay = await session.pickPage()
+
+    // Enter Design mode and pick #cta -> inline note popover opens automatically.
+    await session.startPicking()
+    const ctaBox = await preview.locator('#cta').boundingBox()
+    expect(ctaBox).not.toBeNull()
+    await session.overlayGesture({
+      x: (ctaBox?.x ?? 0) + (ctaBox?.width ?? 0) / 2,
+      y: (ctaBox?.y ?? 0) + (ctaBox?.height ?? 0) / 2,
+    })
+
+    const noteInput = overlay.locator('[data-pick-note-input]')
+    await expect(noteInput).toBeVisible({ timeout: 10_000 })
+    await expect(noteInput).toBeFocused()
+
+    // Type a note and press Enter -> popover closes, pick stays active, note pill shows, gui_selection returns it.
+    await noteInput.fill('Make this button larger and blue')
+    await noteInput.press('Enter')
+    await expect(noteInput).toBeHidden()
+    expect((await session.state()).preview.selecting).toBe(true)
+    expect((await session.state()).remote?.pickedCount).toBe(1)
+
+    const notePill = overlay.locator('[data-pick-note-pill]')
+    await expect(notePill).toHaveText('Make this button larger and blue')
+
+    const firstSelection = await rawToolCall(mcpPort, token, 'gui_selection', { tabId })
+    expect(firstSelection.isError).toBe(false)
+    expect(firstSelection.text).toContain('User note: Make this button larger and blue')
+    expect(firstSelection.text).toContain('Element: <button>')
+    expect(firstSelection.text).toContain('Source: src/Hero.tsx:42')
+    expect(
+      firstSelection.content.some(
+        (block) => block.type === 'image' && block.mimeType === 'image/png',
+      ),
+    ).toBe(true)
+
+    // Click the note pill to edit the note, press Enter -> gui_selection returns the updated note.
+    await notePill.click()
+    await expect(noteInput).toBeVisible()
+    await expect(noteInput).toHaveValue('Make this button larger and blue')
+    await noteInput.fill('Change label to Ship Now')
+    await noteInput.press('Enter')
+    await expect(noteInput).toBeHidden()
+    await expect(notePill).toHaveText('Change label to Ship Now')
+
+    const updatedSelection = await rawToolCall(mcpPort, token, 'gui_selection', { tabId })
+    expect(updatedSelection.isError).toBe(false)
+    expect(updatedSelection.text).toContain('User note: Change label to Ship Now')
+    expect(updatedSelection.text).not.toContain('Make this button larger and blue')
+
+    // Reopen popover and press Escape -> closes popover without exiting Design mode or losing the pick.
+    await notePill.click()
+    await expect(noteInput).toBeVisible()
+    await noteInput.fill('Discard this unsaved edit')
+    await noteInput.press('Escape')
+    await expect(noteInput).toBeHidden()
+    expect((await session.state()).preview.selecting).toBe(true)
+    expect((await session.state()).remote?.pickedCount).toBe(1)
+    await expect(notePill).toHaveText('Change label to Ship Now')
+    expect((await rawToolCall(mcpPort, token, 'gui_selection', { tabId })).text).toContain(
+      'User note: Change label to Ship Now',
+    )
+
+    // Pressing Escape again with no popover open exits Design mode while keeping the pick.
+    await overlay.keyboard.press('Escape')
+    await waitFor(async () => !(await session.state()).preview.selecting, 'design mode to exit')
+    expect((await session.state()).remote?.pickedCount).toBe(1)
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})

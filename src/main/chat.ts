@@ -16,6 +16,7 @@ import {
   MAX_SUBAGENT_STEPS,
   MAX_TOOL_LOCATIONS,
   MAX_TOOL_TITLE,
+  normalizePickNote,
 } from '../shared/bounded'
 import { type ChatTurnUpdate, TurnPublisher } from '../shared/chat-transport'
 import { invokedCommand, parseCommands, sendsContext, takesContext } from '../shared/commands'
@@ -709,6 +710,22 @@ export class ChatController extends EventEmitter<ChatEvents> {
   removeFromSelection(id: string) {
     const selection = this.meta.selection.filter((picked) => picked.id !== id)
     if (selection.length !== this.meta.selection.length) this.setSelection(selection)
+  }
+
+  setPickNote(id: string, note: string) {
+    const normalized = normalizePickNote(note)
+    let changed = false
+    const selection = this.meta.selection.map((picked) => {
+      if (picked.id !== id) return picked
+      if (picked.note === normalized) return picked
+      changed = true
+      if (normalized === undefined) {
+        const { note: _removed, ...rest } = picked
+        return rest
+      }
+      return { ...picked, note: normalized }
+    })
+    if (changed) this.patchMeta({ selection })
   }
 
   setSelectionError(message: string) {

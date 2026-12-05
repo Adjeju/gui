@@ -96,6 +96,20 @@ export const MAX_CACHED_MODEL_AGENTS = 64
 export const MAX_CACHED_MODELS = 1000
 /** A model's or provider's name or value, as kept in that file and in Recent. */
 export const MAX_MODEL_TEXT = 200
+/** Characters kept of an inline Design-mode pick note (`ElementContext.note`, `RegionContext.note`). */
+export const MAX_PICK_NOTE_CHARS = 500
+
+/** Trims a Design-mode pick note and caps it at MAX_PICK_NOTE_CHARS; empty becomes undefined. */
+export function normalizePickNote(note: string | null | undefined): string | undefined {
+  if (typeof note !== 'string') return undefined
+  const trimmed = note.trim()
+  if (!trimmed) return undefined
+  if (trimmed.length <= MAX_PICK_NOTE_CHARS) return trimmed
+  let end = MAX_PICK_NOTE_CHARS
+  if (isHighSurrogate(trimmed.charCodeAt(end - 1))) end--
+  const capped = trimmed.slice(0, end).trimEnd()
+  return capped || undefined
+}
 
 /** Newest `max` items, in the same order. */
 export function bounded<T>(items: readonly T[], max: number): T[] {
