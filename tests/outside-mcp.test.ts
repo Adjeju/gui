@@ -1551,6 +1551,31 @@ test('gui_wait_for_feedback works on remote, project, and canvas tabs, delivers 
   })
   expect((await init.json()).result.instructions).toContain(WAIT_FEEDBACK_TOOL)
 
+  // Verify tool metadata: readOnlyHint is false (clears picks) and default timeout is 50s.
+  const listed = await post(harness, 'tools/list')
+  const tools = (await listed.json()).result.tools as {
+    name: string
+    description?: string
+    annotations?: { readOnlyHint?: boolean }
+  }[]
+  const waitTool = tools.find((tool) => tool.name === WAIT_FEEDBACK_TOOL)
+  expect(waitTool?.annotations?.readOnlyHint).toBe(false)
+  expect(waitTool?.description).toContain('50s')
+  expect(waitTool?.description).toContain('loop')
+
+  // Calling gui_wait_for_feedback without timeoutSeconds defaults to 50_000ms.
+  let observedDefaultMs = 0
+  const origCanvasWait = canvas.target.waitForFeedback
+  canvas.target.waitForFeedback = async (_signal, timeoutMs) => {
+    observedDefaultMs = timeoutMs
+    return { status: 'timeout' }
+  }
+  const defaultTimeout = await callTool(harness, WAIT_FEEDBACK_TOOL, { tabId: 'tab-canvas' })
+  expect(defaultTimeout.isError).toBe(false)
+  expect(observedDefaultMs).toBe(50_000)
+  expect(defaultTimeout.text).toContain('No feedback sent within 50s.')
+  canvas.target.waitForFeedback = origCanvasWait
+
   // 1. Waiting call resolves immediately when submit() fires, with trusted note outside fence + PNG.
   const waitingRemote = post(harness, 'tools/call', {
     name: WAIT_FEEDBACK_TOOL,

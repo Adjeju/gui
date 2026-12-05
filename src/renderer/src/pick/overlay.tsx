@@ -468,10 +468,10 @@ function PickNotePopover({
       </div>
       <div className="flex items-center justify-between gap-1.5 border-t-hairline border-line pt-1.5">
         <span className="flex items-center gap-1.5 whitespace-nowrap text-caption text-subtle select-none">
-          {feedbackListening ? (
+          {canSubmit ? (
             <>
               <span className="inline-flex items-center gap-1">
-                <Kbd>↵</Kbd> Send
+                <Kbd>↵</Kbd> {feedbackListening ? 'Send' : 'Queue'}
               </span>
               <span className="inline-flex items-center gap-1">
                 <Kbd>⇧↵</Kbd> Add more

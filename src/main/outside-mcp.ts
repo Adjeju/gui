@@ -651,7 +651,7 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
     {
       title: 'Wait for the user to send Design-mode feedback',
       description:
-        'Waits until the user submits their Design-mode picks and notes in Gui (by pressing Enter on a note or clicking Send), then returns the submitted picks (fenced page data, any "User\'s note" lines outside the fenced blocks, and screenshots — identical to gui_selection) and clears them in Gui. Returns cleanly on timeout so you can call it again to keep waiting.',
+        'Waits until the user submits their Design-mode picks and notes in Gui (by pressing Enter on a note or clicking Send), then returns the submitted picks (fenced page data, any "User\'s note" lines outside the fenced blocks, and screenshots — identical to gui_selection) and clears them in Gui. Defaults to 50s so calls finish cleanly before common 60s MCP client timeouts; call it again in a loop to keep listening. If multiple callers wait on the same tab at once, each receives the submitted picks.',
       inputSchema: {
         timeoutSeconds: z
           .number()
@@ -659,15 +659,15 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
           .min(1)
           .max(300)
           .optional()
-          .describe('Seconds to wait for feedback (default 120, max 300)'),
+          .describe('Seconds to wait for feedback (default 50, max 300)'),
       },
-      annotations: { readOnlyHint: true },
+      annotations: { readOnlyHint: false },
     },
     async ({ timeoutSeconds }: { timeoutSeconds?: number }) => {
       const current = callTarget.getStore()
       const wait = current?.target.waitForFeedback
       if (!current || !wait) return failure(NOTHING_OPEN)
-      const seconds = timeoutSeconds ?? 120
+      const seconds = timeoutSeconds ?? 50
       const result = await wait(current.signal, seconds * 1000)
       if (result.status === 'timeout') {
         return text(

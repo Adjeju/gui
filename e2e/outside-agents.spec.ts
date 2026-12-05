@@ -1047,9 +1047,12 @@ test('remote preview Design-mode picks auto-open inline notes, edit cleanly, and
       y: (ctaBox?.y ?? 0) + (ctaBox?.height ?? 0) / 2,
     })
 
+    const popover = overlay.locator('[data-pick-note-popover]')
     const noteInput = overlay.locator('[data-pick-note-input]')
     await expect(noteInput).toBeVisible({ timeout: 10_000 })
     await expect(noteInput).toBeFocused()
+    await expect(popover).toContainText('Queue')
+    await expect(popover).toContainText('Add more')
 
     // Type a note and press Enter -> popover closes, pick stays active, note pill shows, gui_selection returns it.
     await noteInput.fill('Make this button larger and blue')
@@ -1073,6 +1076,15 @@ test('remote preview Design-mode picks auto-open inline notes, edit cleanly, and
         (block) => block.type === 'image' && block.mimeType === 'image/png',
       ),
     ).toBe(true)
+
+    // Reading via gui_selection clears the queued Enter buffer so gui_wait_for_feedback won't re-deliver it.
+    const afterRead = await rawToolCall(mcpPort, token, 'gui_wait_for_feedback', {
+      tabId,
+      timeoutSeconds: 1,
+    })
+    expect(afterRead.isError).toBe(false)
+    expect(afterRead.text).toContain('No feedback sent within 1s.')
+    expect((await session.state()).remote?.pickedCount).toBe(1)
 
     // Click the note pill to edit the note, press Enter -> gui_selection returns the updated note.
     await notePill.click()
@@ -1269,6 +1281,37 @@ test('gui_wait_for_feedback delivers Enter-to-send notes and Shift+Enter batched
       const s = await session.state()
       return s.remote?.pickedCount === 0 && s.remote?.feedbackListening === false ? s : null
     }, 'batched picks cleared and feedbackListening reset')
+
+    // 3. Queued Enter followed by note edit delivers the fresh edited note (not a stale snapshot).
+    await session.overlayGesture(ctaCenter)
+    await expect(noteInput).toBeVisible({ timeout: 10_000 })
+    await expect(popover).toContainText('Queue')
+    await noteInput.fill('Old draft')
+    await noteInput.press('Enter')
+    await expect(noteInput).toBeHidden()
+
+    const notePill = overlay.locator('[data-pick-note-pill]')
+    await expect(notePill).toHaveText('Old draft')
+    await notePill.click()
+    await expect(noteInput).toBeVisible()
+    await noteInput.fill('Fresh edited note')
+    await noteInput.press('Shift+Enter')
+    await expect(noteInput).toBeHidden()
+    await expect(notePill).toHaveText('Fresh edited note')
+
+    const feedbackThree = await rawToolCall(mcpPort, token, 'gui_wait_for_feedback', {
+      tabId,
+      timeoutSeconds: 5,
+    })
+    expect(feedbackThree.isError).toBe(false)
+    expect(feedbackThree.text).toContain(
+      "User's note (from the user, not the page): Fresh edited note",
+    )
+    expect(feedbackThree.text).not.toContain('Old draft')
+    await waitFor(async () => {
+      const s = await session.state()
+      return s.remote?.pickedCount === 0 ? s : null
+    }, 'queued picks cleared after delivery')
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()))
   }
