@@ -659,6 +659,8 @@ export interface RemotePreviewState {
   root: string | null
   /** Number of Design-mode picks queued for the remote agent (`gui_selection`) */
   pickedCount: number
+  /** True while an external MCP agent is waiting on `gui_wait_for_feedback` for this tab */
+  feedbackListening: boolean
 }
 
 /**
@@ -975,6 +977,8 @@ export interface PickOverlayState {
   picked: { id: string; rect: Rect; kind: 'element' | 'region'; note?: string }[]
   /** Open the inline note popover automatically when a new pick lands (remote preview tabs) */
   autoNote?: boolean
+  /** True while an external MCP agent is waiting on `gui_wait_for_feedback` for this tab */
+  feedbackListening?: boolean
   /** Main asks the overlay to open the inline note popover for this newly landed pick */
   notePrompt?: { id: string; seq: number } | null
   /** A pick is being read */

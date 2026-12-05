@@ -87,6 +87,7 @@ export class Picker {
   private pointer: Point | null = null
   private outlined: Outlined[] = []
   private autoNote = false
+  private feedbackListening = false
   private notePrompt: { id: string; seq: number } | null = null
   private noteSeq = 0
   private editingNote = false
@@ -189,6 +190,12 @@ export class Picker {
     this.schedule()
   }
 
+  setFeedbackListening(on: boolean) {
+    if (this.feedbackListening === on) return
+    this.feedbackListening = on
+    this.schedule()
+  }
+
   requestNote(id: string) {
     if (!this.active) return
     this.notePrompt = { id, seq: ++this.noteSeq }
@@ -244,6 +251,7 @@ export class Picker {
         hover: null,
         picked: [],
         autoNote: this.autoNote,
+        feedbackListening: this.feedbackListening,
         notePrompt: null,
         busy: this.busy,
         scale: this.scale(),
@@ -619,6 +627,7 @@ export class Picker {
               hover,
               picked,
               autoNote: this.autoNote,
+              feedbackListening: this.feedbackListening,
               notePrompt: this.notePrompt,
               busy: this.busy,
               scale: this.scale(),

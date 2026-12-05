@@ -163,6 +163,12 @@ export function PickOverlay() {
     setEditingId(null)
   }
 
+  const submitNote = (id: string, value: string) => {
+    gui.setPickNote(id, value)
+    gui.submitPickFeedback()
+    setEditingId(null)
+  }
+
   const dismissNote = (saveChanges: boolean) => {
     const current = editingRef.current
     if (saveChanges && current.id) {
@@ -328,8 +334,11 @@ export function PickOverlay() {
           rect={editingPick.rect}
           room={view}
           value={draft}
+          autoNote={state.autoNote === true}
+          feedbackListening={state.feedbackListening === true}
           onChange={setDraft}
           onSave={(note) => saveNote(editingPick.id, note)}
+          onSubmit={(note) => submitNote(editingPick.id, note)}
           onCancel={() => dismissNote(false)}
           onRemove={() => {
             setEditingId(null)
@@ -355,7 +364,7 @@ export function PickOverlay() {
 }
 
 /** Width and estimated height of the inline note popover, for viewport clamping. */
-const NOTE_POPOVER_WIDTH = 256
+const NOTE_POPOVER_WIDTH = 288
 const NOTE_POPOVER_HEIGHT = 120
 const NOTE_POPOVER_GAP = 10
 const NOTE_POPOVER_EDGE = 8
@@ -363,16 +372,21 @@ const NOTE_POPOVER_EDGE = 8
 const MAX_NOTE_INPUT_HEIGHT = 54
 
 /**
- * Figma-style inline comment popover anchored beside a picked element or area: Enter saves and
- * closes, Esc closes without discarding the pick, and clicking the trash icon removes the pick.
+ * Figma-style inline comment popover anchored beside a picked element or area: Enter saves (and
+ * submits feedback on remote tabs or while an outside agent is waiting), Shift+Enter saves without
+ * sending so picks can be batched, Esc closes without discarding the pick, and clicking the trash
+ * icon removes the pick.
  */
 function PickNotePopover({
   number,
   rect,
   room,
   value,
+  autoNote,
+  feedbackListening,
   onChange,
   onSave,
+  onSubmit,
   onCancel,
   onRemove,
 }: {
@@ -380,12 +394,16 @@ function PickNotePopover({
   rect: Rect
   room: { width: number; height: number }
   value: string
+  autoNote: boolean
+  feedbackListening: boolean
   onChange: (value: string) => void
   onSave: (value: string) => void
+  onSubmit: (value: string) => void
   onCancel: () => void
   onRemove: () => void
 }) {
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const canSubmit = autoNote || feedbackListening
 
   useEffect(() => {
     const el = inputRef.current
@@ -414,7 +432,7 @@ function PickNotePopover({
       onPointerMove={stop}
       onPointerUp={stop}
       onWheel={(event) => event.stopPropagation()}
-      className="pointer-events-auto absolute z-10 flex w-64 cursor-default flex-col gap-1.5 rounded-lg border border-line bg-overlay p-2 text-small text-fg shadow-popover motion-safe:animate-fade-in motion-reduce:animate-row-fade"
+      className="pointer-events-auto absolute z-10 flex w-72 cursor-default flex-col gap-1.5 rounded-lg border border-line bg-overlay p-2 text-small text-fg shadow-popover motion-safe:animate-fade-in motion-reduce:animate-row-fade"
       style={notePopoverPlace(rect, room)}
     >
       <div className="flex items-start gap-2">
@@ -433,6 +451,11 @@ function PickNotePopover({
             if (event.key === 'Enter' && !event.shiftKey) {
               event.preventDefault()
               event.stopPropagation()
+              if (canSubmit) onSubmit(value)
+              else onSave(value)
+            } else if (event.key === 'Enter' && event.shiftKey && canSubmit) {
+              event.preventDefault()
+              event.stopPropagation()
               onSave(value)
             } else if (event.key === 'Escape') {
               event.preventDefault()
@@ -443,14 +466,30 @@ function PickNotePopover({
           className="min-w-0 flex-1 resize-none overflow-y-auto bg-transparent text-small leading-4 text-fg outline-none placeholder:text-subtle"
         />
       </div>
-      <div className="flex items-center justify-between gap-2 border-t-hairline border-line pt-1.5">
-        <span className="flex items-center gap-2 text-caption text-subtle select-none">
-          <span className="inline-flex items-center gap-1">
-            <Kbd>↵</Kbd> Save
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <Kbd>Esc</Kbd> Close
-          </span>
+      <div className="flex items-center justify-between gap-1.5 border-t-hairline border-line pt-1.5">
+        <span className="flex items-center gap-1.5 whitespace-nowrap text-caption text-subtle select-none">
+          {feedbackListening ? (
+            <>
+              <span className="inline-flex items-center gap-1">
+                <Kbd>↵</Kbd> Send
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Kbd>⇧↵</Kbd> Add more
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Kbd>Esc</Kbd> Close
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="inline-flex items-center gap-1">
+                <Kbd>↵</Kbd> Save
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Kbd>Esc</Kbd> Close
+              </span>
+            </>
+          )}
         </span>
         <IconButton
           icon={Trash2}

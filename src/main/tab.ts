@@ -375,6 +375,8 @@ const boardProject = (root: string, name: string): ProjectInfo => ({
 
 /** Bounded wait for an initial remote preview load so unreachable servers don't hang MCP calls. */
 const REMOTE_OPEN_WAIT_MS = 5_000
+/** How long submitted Design-mode feedback stays queued if an agent re-arms `gui_wait_for_feedback`. */
+const PENDING_FEEDBACK_TTL_MS = 60_000
 
 /**
  * A remote preview tab as the tab's project: its origin key and display name, nothing local.
@@ -572,6 +574,13 @@ export class ProjectTab implements ChatPanelOwner {
   private variations: Variations
   /** Queued Design-mode picks on a remote preview tab (where there is no Gui chat). */
   private remoteSelection: Picked[] = []
+  /** Outside agents waiting on `gui_wait_for_feedback` for this tab's current opening. */
+  private readonly feedbackWaiters = new Set<{
+    resolve: (picks: Picked[]) => void
+    cancel: () => void
+  }>()
+  /** Design-mode feedback submitted just before an agent called `gui_wait_for_feedback`. */
+  private pendingFeedback: { picks: Picked[]; expiresAt: number } | null = null
   /** Each picked element's node (by pick id), to outline it; an area has none. */
   private readonly pickedNodes = new Map<string, number>()
   /** Picked on the phone since selecting started, and whether one is being read */
@@ -1341,6 +1350,7 @@ export class ProjectTab implements ChatPanelOwner {
         host,
         root: root?.trim() || null,
         pickedCount: 0,
+        feedbackListening: false,
       }
       this.remoteSelection = []
       this.chatHeldHidden = false
@@ -1396,6 +1406,8 @@ export class ProjectTab implements ChatPanelOwner {
     if (this.disposed || !project) return null
     const generation = resources.generation
     const live = () => !this.disposed && resources.stillCurrent(generation)
+    const waitForFeedback: OutsideTarget['waitForFeedback'] = (signal, timeoutMs) =>
+      live() ? this.waitForFeedback(signal, timeoutMs) : Promise.resolve({ status: 'timeout' })
     if (remote) {
       if (!previewTools || !recordings) return null
       return {
@@ -1415,6 +1427,7 @@ export class ProjectTab implements ChatPanelOwner {
         live,
         closed: resources.signal,
         selection: () => (live() ? this.currentSelection() : []),
+        waitForFeedback,
         backends: {
           tools: previewTools,
           recordings,
@@ -1448,6 +1461,7 @@ export class ProjectTab implements ChatPanelOwner {
       live,
       closed: resources.signal,
       selection: () => (live() ? this.currentSelection() : []),
+      waitForFeedback,
       backends: mcp.backends,
       // What a chat turn's end does, unless the chat's own turn is under way.
       settled: () => {
@@ -2508,6 +2522,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.opening = null
     this.openingRemote = null
     this.remoteSelection = []
+    this.clearFeedbackWaiters()
     this.stopWatchingForApp()
     this.declinedStart = null
     this.consent = null
@@ -3455,6 +3470,10 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   removePick(id: string) {
+    if (this.pendingFeedback) {
+      const kept = this.pendingFeedback.picks.filter((each) => each.id !== id)
+      this.pendingFeedback = kept.length ? { ...this.pendingFeedback, picks: kept } : null
+    }
     if (this.state.remote) {
       this.remoteSelection = this.remoteSelection.filter((each) => each.id !== id)
       this.syncRemoteSelection()
@@ -3491,7 +3510,91 @@ export class ProjectTab implements ChatPanelOwner {
     this.picker.setNoteEditing(editing)
   }
 
+  /**
+   * Waits for the user to submit Design-mode feedback via Enter or Send, or returns immediately
+   * if feedback was submitted within `PENDING_FEEDBACK_TTL_MS` before this call arrived.
+   */
+  waitForFeedback(
+    signal: AbortSignal,
+    timeoutMs: number,
+  ): Promise<{ status: 'submitted'; picks: Picked[] } | { status: 'timeout' }> {
+    if (signal.aborted) return Promise.resolve({ status: 'timeout' })
+    if (this.pendingFeedback) {
+      const pending = this.pendingFeedback
+      this.pendingFeedback = null
+      if (pending.expiresAt > Date.now() && pending.picks.length > 0) {
+        const consumedIds = new Set(pending.picks.map((each) => each.id))
+        const remaining = this.currentSelection().filter((each) => !consumedIds.has(each.id))
+        this.setPicks(remaining)
+        return Promise.resolve({ status: 'submitted', picks: pending.picks })
+      }
+    }
+    return new Promise((resolve) => {
+      let settled = false
+      const cleanup = () => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', onAbort)
+        if (this.feedbackWaiters.delete(waiter)) {
+          this.syncFeedbackListening()
+        }
+      }
+      const finish = (result: { status: 'submitted'; picks: Picked[] } | { status: 'timeout' }) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(result)
+      }
+      const onAbort = () => finish({ status: 'timeout' })
+      const waiter = {
+        resolve: (picks: Picked[]) => finish({ status: 'submitted', picks }),
+        cancel: () => finish({ status: 'timeout' }),
+      }
+      const timer = setTimeout(() => finish({ status: 'timeout' }), timeoutMs)
+      signal.addEventListener('abort', onAbort, { once: true })
+      this.feedbackWaiters.add(waiter)
+      this.syncFeedbackListening()
+    })
+  }
+
+  /**
+   * Delivers the tab's current Design-mode picks/notes to any outside agent waiting on
+   * `gui_wait_for_feedback`, or buffers them briefly (`PENDING_FEEDBACK_TTL_MS`) if none is
+   * waiting yet so a re-arming agent gets them immediately.
+   */
+  submitPickFeedback() {
+    const picks = this.currentSelection()
+    if (!picks.length) return
+    const submitted = picks.map((picked) => ({ ...picked }))
+    if (this.feedbackWaiters.size > 0) {
+      this.pendingFeedback = null
+      const waiters = [...this.feedbackWaiters]
+      this.feedbackWaiters.clear()
+      this.syncFeedbackListening()
+      this.setPicks([])
+      for (const waiter of waiters) waiter.resolve(submitted)
+      return
+    }
+    this.pendingFeedback = { picks: submitted, expiresAt: Date.now() + PENDING_FEEDBACK_TTL_MS }
+  }
+
+  private clearFeedbackWaiters() {
+    const waiters = [...this.feedbackWaiters]
+    this.feedbackWaiters.clear()
+    this.pendingFeedback = null
+    for (const waiter of waiters) waiter.cancel()
+    this.syncFeedbackListening()
+  }
+
+  private syncFeedbackListening() {
+    const listening = this.feedbackWaiters.size > 0
+    this.picker.setFeedbackListening(listening)
+    if (this.state.remote && this.state.remote.feedbackListening !== listening) {
+      this.patch({ remote: { ...this.state.remote, feedbackListening: listening } })
+    }
+  }
+
   private setPicks(selection: Picked[]) {
+    if (selection.length === 0) this.pendingFeedback = null
     if (this.state.remote) {
       this.remoteSelection = [...selection]
       this.syncRemoteSelection()
@@ -5143,6 +5246,7 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   clearSelection() {
+    this.pendingFeedback = null
     this.setPicks([])
   }
 
