@@ -1457,16 +1457,32 @@ function registerIpc() {
   on(Send.pickHover, (tab, at) => (at === null || isPoint(at)) && tab.pickHover(at))
   on(Send.pickElement, (tab, at) => isPoint(at) && tab.pickElement(at))
   on(Send.pickArea, (tab, rect) => isRect(rect) && tab.pickArea(rect))
-  on(Send.setPickNote, (tab, id, note) => {
+  // Pick notes and Send are the pick overlay's and the window chrome's (the toolbar, the
+  // phone's screen), never the chat panel's or a page's.
+  const onPickUi = (channel: string, handler: (tab: ProjectTab, ...args: unknown[]) => void) => {
+    ipcMain.on(channel, (event, ...args: unknown[]) => {
+      const tab = tabFor(event)
+      if (!tab) return
+      if (!tab.ownsPicker(event.sender) && windowFor(event)?.win.webContents !== event.sender)
+        return
+      handler(tab, ...args)
+    })
+  }
+  onPickUi(Send.setPickNote, (tab, id, note) => {
     if (isString(id) && isString(note)) tab.setPickNote(id, note)
   })
-  on(Send.removePick, (tab, id) => {
+  onPickUi(Send.removePick, (tab, id) => {
     if (isString(id)) tab.removePick(id)
   })
-  on(Send.setPickNoteEditing, (tab, editing) => {
+  onPickUi(Send.setPickNoteEditing, (tab, editing) => {
     if (typeof editing === 'boolean') tab.setPickNoteEditing(editing)
   })
-  on(Send.submitPickFeedback, (tab) => tab.submitPickFeedback())
+  onPickUi(Send.setPickNoteDraft, (tab, draft) => {
+    if (draft === null) return tab.setPickNoteDraft(null)
+    const { id, text } = (draft ?? {}) as Record<string, unknown>
+    if (isString(id) && isString(text)) tab.setPickNoteDraft({ id, text })
+  })
+  onPickUi(Send.submitPickFeedback, (tab) => tab.submitPickFeedback())
   onWindow(Send.pickDeviceArea, (win, session, rect) => {
     if (isString(session) && isRect(rect))
       win.activeTab.pickDeviceArea(session, deviceRect(rect.x, rect.y, rect.width, rect.height))

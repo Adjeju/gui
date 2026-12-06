@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import { readFileSync, renameSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { app } from 'electron'
+import { MAX_TRUSTED_REMOTE_ORIGINS } from '../shared/bounded'
 import { isPreviewTarget, type PreviewTarget } from '../shared/device'
 import { DRAWER_HEIGHT } from '../shared/layout'
 import { currentModelValue, parseRecents, withRecent } from '../shared/recent-models'
@@ -182,7 +183,7 @@ function remoteOrigins(value: unknown): string[] {
   const origins = value.filter(
     (origin): origin is string => typeof origin === 'string' && isValidRemoteOrigin(origin),
   )
-  return [...new Set(origins)]
+  return [...new Set(origins)].slice(-MAX_TRUSTED_REMOTE_ORIGINS)
 }
 
 /** Each project's guides, the well-formed ones only. */
@@ -394,7 +395,7 @@ export function trustRemoteOrigin(origin: string) {
   if (!isValidRemoteOrigin(origin)) return
   const current = getPrefs().trustedRemoteOrigins
   if (current.includes(origin)) return
-  setPrefs({ trustedRemoteOrigins: [...current, origin] })
+  setPrefs({ trustedRemoteOrigins: [...current, origin].slice(-MAX_TRUSTED_REMOTE_ORIGINS) })
 }
 
 export function untrustRemoteOrigin(origin: string) {

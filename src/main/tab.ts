@@ -31,7 +31,7 @@ import {
   isFrameId,
   parseManifest,
 } from '../shared/board'
-import { normalizePickNote } from '../shared/bounded'
+import { MAX_FEEDBACK_WAITERS, MAX_REMOTE_PICKS, normalizePickNote } from '../shared/bounded'
 import {
   type DevicePoint,
   type DeviceRect,
@@ -579,6 +579,8 @@ export class ProjectTab implements ChatPanelOwner {
     resolve: (picks: Picked[]) => void
     cancel: () => void
   }>()
+  /** What's typed in the open note popover and not saved yet; Send saves it, Esc drops it. */
+  private activeNoteDraft: { id: string; text: string } | null = null
   /** Pick IDs submitted just before an agent called `gui_wait_for_feedback`. */
   private pendingFeedback: { ids: Set<string>; expiresAt: number } | null = null
   /** Each picked element's node (by pick id), to outline it; an area has none. */
@@ -968,6 +970,11 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /** The chat panel is the tab's own page; the chrome belongs to the window. */
+  /** The pick overlay's own page (it carries the note popover). */
+  ownsPicker(wc: WebContents) {
+    return this.picker.owns(wc)
+  }
+
   owns(wc: WebContents) {
     return (
       wc === this.chatView.webContents ||
@@ -1366,7 +1373,7 @@ export class ProjectTab implements ChatPanelOwner {
       })
       ready = true
       this.layout()
-      await Promise.race([this.loadPreview(url), sleep(REMOTE_OPEN_WAIT_MS)])
+      await this.loadPreviewBriefly(url)
     } catch (error) {
       if (current()) this.closeProject()
       else void resources.dispose()
@@ -1390,8 +1397,19 @@ export class ProjectTab implements ChatPanelOwner {
         : {}),
       remote: nextRemote,
     })
-    if (this.preview.webContents.getURL() !== url) {
-      await Promise.race([this.loadPreview(url), sleep(REMOTE_OPEN_WAIT_MS)])
+    if (this.preview.webContents.getURL() !== url) await this.loadPreviewBriefly(url)
+  }
+
+  /** Loads a remote page, waiting for it only so long; the wait's timer doesn't outlive it. */
+  private async loadPreviewBriefly(url: string) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const wait = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, REMOTE_OPEN_WAIT_MS)
+    })
+    try {
+      await Promise.race([this.loadPreview(url), wait])
+    } finally {
+      clearTimeout(timer)
     }
   }
 
@@ -2521,6 +2539,7 @@ export class ProjectTab implements ChatPanelOwner {
 
   private disposeProjectResources() {
     const root = this.projectRoot
+    this.stopSelecting()
     this.agentViewport.restore(false)
     // A website the project's agent opened goes with it, and its session is cleared.
     this.closeWebsite()
@@ -2528,7 +2547,6 @@ export class ProjectTab implements ChatPanelOwner {
     this.variations.clear()
     this.opening = null
     this.openingRemote = null
-    this.remoteSelection = []
     this.clearFeedbackWaiters()
     this.stopWatchingForApp()
     this.declinedStart = null
@@ -2542,6 +2560,25 @@ export class ProjectTab implements ChatPanelOwner {
     const closed = retireProject(root, this.resources.dispose())
     this.apps = []
     return closed
+  }
+
+  /**
+   * Ends Design mode and forgets what it picked: the overlay and its timer, the phone's
+   * picking, the picks and their nodes. Safe to call when it isn't on.
+   */
+  private stopSelecting() {
+    this.picker.stop()
+    this.phonePicking.abort()
+    this.phonePicking = new AbortController()
+    this.phonePicked.clear()
+    this.shownSelection = []
+    this.pickedNodes.clear()
+    this.droppedPicks.clear()
+    this.remoteSelection = []
+    this.activeNoteDraft = null
+    if (this.state.preview.selecting) {
+      this.state = { ...this.state, preview: { ...this.state.preview, selecting: false } }
+    }
   }
 
   closeProject() {
@@ -3469,7 +3506,8 @@ export class ProjectTab implements ChatPanelOwner {
 
   private addPick(picked: Picked) {
     if (this.state.remote) {
-      this.remoteSelection = [...this.remoteSelection, picked]
+      // The oldest give way: a long Design-mode session on a remote app stays bounded.
+      this.remoteSelection = [...this.remoteSelection, picked].slice(-MAX_REMOTE_PICKS)
       this.syncRemoteSelection()
       return
     }
@@ -3486,6 +3524,8 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   setPickNote(id: string, note: string) {
+    // A saved note stands in for what was being typed for it.
+    if (this.activeNoteDraft?.id === id) this.activeNoteDraft = null
     const normalized = normalizePickNote(note)
     if (this.state.remote) {
       let changed = false
@@ -3510,7 +3550,14 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   setPickNoteEditing(editing: boolean) {
+    // The popover closed without saving (Esc): what was typed goes with it.
+    if (!editing) this.activeNoteDraft = null
     this.picker.setNoteEditing(editing)
+  }
+
+  /** What's typed in the open note popover; null once it closes or saves. */
+  setPickNoteDraft(draft: { id: string; text: string } | null) {
+    this.activeNoteDraft = draft
   }
 
   /** Resolves queued pick IDs against the live selection so notes are fresh and removals apply. */
@@ -3536,7 +3583,9 @@ export class ProjectTab implements ChatPanelOwner {
     signal: AbortSignal,
     timeoutMs: number,
   ): Promise<{ status: 'submitted'; picks: Picked[] } | { status: 'timeout' }> {
-    if (signal.aborted) return Promise.resolve({ status: 'timeout' })
+    if (signal.aborted || this.feedbackWaiters.size >= MAX_FEEDBACK_WAITERS) {
+      return Promise.resolve({ status: 'timeout' })
+    }
     const queued = this.consumePendingFeedback()
     if (queued.length > 0) {
       return Promise.resolve({ status: 'submitted', picks: queued })
@@ -3574,6 +3623,9 @@ export class ProjectTab implements ChatPanelOwner {
    * waiting yet so a re-arming agent gets the latest notes immediately.
    */
   submitPickFeedback() {
+    // Send from the toolbar while a note is open: what's typed goes with it.
+    const draft = this.activeNoteDraft
+    if (draft) this.setPickNote(draft.id, draft.text)
     const picks = this.currentSelection()
     if (!picks.length) return
     if (this.feedbackWaiters.size > 0) {
@@ -3611,7 +3663,7 @@ export class ProjectTab implements ChatPanelOwner {
   private setPicks(selection: Picked[]) {
     if (selection.length === 0) this.pendingFeedback = null
     if (this.state.remote) {
-      this.remoteSelection = [...selection]
+      this.remoteSelection = selection.slice(-MAX_REMOTE_PICKS)
       this.syncRemoteSelection()
       return
     }
@@ -6183,6 +6235,7 @@ export class ProjectTab implements ChatPanelOwner {
     if (preview.selecting) this.phonePicking = new AbortController()
     else {
       this.phonePicking.abort()
+      this.activeNoteDraft = null
       // Where they were outlined, the app may show something else by the next time.
       this.phonePicked.clear()
       this.syncPhonePicks()

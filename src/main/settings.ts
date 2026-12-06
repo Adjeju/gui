@@ -32,7 +32,11 @@ import {
 } from './recent'
 import { guardAppContents, loadRenderer, PRELOAD } from './renderer'
 import { listStartCommands, saveStartCommand } from './start-commands'
-import { clearStorage as clearStorageData, measureStorage } from './storage'
+import {
+  clearRemoteOriginStorage,
+  clearStorage as clearStorageData,
+  measureStorage,
+} from './storage'
 import { followSurface, surfaceColor } from './theme'
 import { listTrusted, untrust } from './trust'
 import { allTabs, focusWindow, showWindow } from './window'
@@ -242,6 +246,7 @@ export async function untrustRemoteOrigin(origin: string) {
   for (const tab of allTabs()) {
     if (tab.remoteOrigin === origin) void tab.closeProject()
   }
+  await clearRemoteOriginStorage(origin)
   await refreshSettings()
 }
 

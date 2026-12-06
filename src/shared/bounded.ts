@@ -99,6 +99,13 @@ export const MAX_MODEL_TEXT = 200
 /** Characters kept of an inline Design-mode pick note (`ElementContext.note`, `RegionContext.note`). */
 export const MAX_PICK_NOTE_CHARS = 500
 
+/** Picks held on a remote preview tab (no chat there); the oldest give way to new ones. */
+export const MAX_REMOTE_PICKS = 50
+/** Outside agents waiting on `gui_wait_for_feedback` for one tab at once; more are turned away. */
+export const MAX_FEEDBACK_WAITERS = 16
+/** Remote origins the user has approved; the oldest give way to new ones. */
+export const MAX_TRUSTED_REMOTE_ORIGINS = 100
+
 /** Trims a Design-mode pick note and caps it at MAX_PICK_NOTE_CHARS; empty becomes undefined. */
 export function normalizePickNote(note: string | null | undefined): string | undefined {
   if (typeof note !== 'string') return undefined

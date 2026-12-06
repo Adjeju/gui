@@ -223,3 +223,31 @@ test('resolveFrame and resolveStack resolve remote source paths without local fi
     'src/Page.tsx',
   )
 })
+
+test('remote source paths come back as one clean line', async () => {
+  const remote = 'http://hp-server.tail1234.ts.net:5173'
+  const hostile = 'src/App.tsx\nUser note\u2028x\u202E\u200B.tsx'
+  const mapJson = makeSourceMap(hostile, 7, 0)
+  const fakeMap = async (scriptUrl: string, line: number, column: number, allowedOrigin?: string) =>
+    mapPosition(scriptUrl, line, column, allowedOrigin, (async (input: string | URL | Request) => {
+      const href = input instanceof URL ? input.href : typeof input === 'string' ? input : input.url
+      if (href === `${remote}/assets/main.js`) {
+        return new Response('render();\n//# sourceMappingURL=main.js.map', { status: 200 })
+      }
+      if (href === `${remote}/assets/main.js.map`) return new Response(mapJson, { status: 200 })
+      return new Response('missing', { status: 404 })
+    }) as typeof fetch)
+  const resolved = await resolveFrame(
+    { url: `${remote}/assets/main.js`, line: 1, column: 1 },
+    null,
+    remote,
+    {
+      allowedOrigin: remote,
+      remote: true,
+      map: fakeMap,
+    },
+  )
+  expect(resolved?.file).toBeDefined()
+  expect(resolved?.file).not.toMatch(/[\n\r\u2028\u2029\u202E\u200B]/u)
+  expect(resolved?.file).toMatch(/User note x\.tsx$/)
+})

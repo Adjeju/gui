@@ -400,9 +400,13 @@ async function locate(
 ): Promise<SourceLocation | null> {
   if (!rel) return null
   if (remote) {
-    return column === undefined
-      ? { file: rel, line, approximate }
-      : { file: rel, line, column, approximate }
+    // A remote path is the other machine's say-so: one clean line, no controls or bidi marks.
+    const file = rel
+      .replace(/\p{Cf}+/gu, '')
+      .replace(/[\s\p{Cc}\u2028\u2029]+/gu, ' ')
+      .trim()
+    if (!file) return null
+    return column === undefined ? { file, line, approximate } : { file, line, column, approximate }
   }
   if (!projectRoot) return null
   for (const file of candidatePaths(rel, projectRoot)) {

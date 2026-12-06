@@ -55,6 +55,15 @@ async function clearDir(dir: string, keep: Set<string>) {
   )
 }
 
+/** Cookies, storage and service workers a revoked remote origin left in the remote preview. */
+export async function clearRemoteOriginStorage(origin: string) {
+  try {
+    await session.fromPartition(REMOTE_PREVIEW_PARTITION).clearStorageData({ origin })
+  } catch (error) {
+    console.error('[gui] could not clear storage of a revoked remote origin', error)
+  }
+}
+
 /**
  * Clears one kind of stored data. Projects open in a window keep their chat history and
  * checkpoints, since their chats are live and still write to them.

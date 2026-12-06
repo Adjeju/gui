@@ -21,6 +21,23 @@ const cliTarget = () =>
 const cliScript = () =>
   app.isPackaged ? join(process.resourcesPath, 'bin', 'gui') : join(app.getAppPath(), 'bin', 'gui')
 
+/**
+ * Whether `target` is a symlink Gui made: to this copy's script, or into a Gui bundle's own
+ * Contents/Resources/bin/gui (a copy that has since moved or been replaced). Any other
+ * `/bin/gui` link, or a plain file, is somebody else's.
+ */
+export async function isGuiCliLink(target: string, script: string): Promise<boolean> {
+  const info = await lstat(target).catch(() => null)
+  if (!info?.isSymbolicLink()) return false
+  const rawLink = await readlink(target).catch(() => '')
+  if (rawLink.endsWith('/Contents/Resources/bin/gui')) return true
+  const [realTarget, realScript] = await Promise.all([
+    realpath(target).catch(() => null),
+    realpath(script).catch(() => null),
+  ])
+  return realTarget !== null && realScript !== null && realTarget === realScript
+}
+
 /** Pure filesystem check for whether Gui's `gui` command and agent skill are installed. */
 export async function detectCliStatus({
   target,
@@ -43,20 +60,8 @@ export async function detectCliStatus({
   const supported = isMac || isPackaged
   let installed = false
   if (isMac) {
-    const linkInfo = await lstat(target).catch(() => null)
-    if (linkInfo?.isSymbolicLink()) {
-      const targetExists = await stat(target).catch(() => null)
-      if (targetExists?.isFile()) {
-        const [realTarget, realScript, rawLink] = await Promise.all([
-          realpath(target).catch(() => null),
-          realpath(script).catch(() => null),
-          readlink(target).catch(() => ''),
-        ])
-        installed =
-          (realTarget !== null && realScript !== null && realTarget === realScript) ||
-          rawLink.endsWith('/bin/gui')
-      }
-    }
+    const targetExists = await stat(target).catch(() => null)
+    installed = targetExists?.isFile() === true && (await isGuiCliLink(target, script))
   } else {
     installed = (await isGuiLauncher(target)) === true
   }
@@ -107,22 +112,25 @@ function runSkillCommand(action: 'setup' | 'remove') {
   })
 }
 
+/** Asks before a `gui` command that Gui didn't install is deleted for its own. */
+async function confirmReplace(target: string) {
+  const { response } = await dialog.showMessageBox({
+    type: 'warning',
+    message: `Replace ${target}?`,
+    detail: "A gui command that Gui didn't install is already there. Replacing it deletes it.",
+    buttons: ['Replace', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+  })
+  return response === 0
+}
+
 function installLinuxCli(target: string, script: string) {
   return installLinuxLauncher({
     target,
     executable: process.env.APPIMAGE || process.execPath,
     script,
-    confirmReplace: async () => {
-      const { response } = await dialog.showMessageBox({
-        type: 'warning',
-        message: `Replace ${target}?`,
-        detail: "A gui command that Gui didn't install is already there. Replacing it deletes it.",
-        buttons: ['Replace', 'Cancel'],
-        defaultId: 1,
-        cancelId: 1,
-      })
-      return response === 0
-    },
+    confirmReplace: () => confirmReplace(target),
   })
 }
 
@@ -150,13 +158,19 @@ async function installCliCore(): Promise<CliActionResult> {
     if (!IS_MAC) {
       if (!(await installLinuxCli(target, script))) return { cancelled: true }
     } else {
+      // Whatever is there that isn't Gui's own link is somebody else's: ask first.
+      const existing = await lstat(target).catch(() => null)
+      if (existing?.isDirectory()) throw new Error(`${target} is a folder, not a gui command.`)
+      if (existing && !(await isGuiCliLink(target, script)) && !(await confirmReplace(target))) {
+        return { cancelled: true }
+      }
       try {
         await mkdir(dirname(target), { recursive: true })
         await rm(target, { force: true })
         await symlink(script, target)
       } catch {
         const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
-        const command = `mkdir -p ${quote(dirname(target))} && ln -sf ${quote(script)} ${quote(target)}`
+        const command = `mkdir -p ${quote(dirname(target))} && ln -sfh ${quote(script)} ${quote(target)}`
         const appleScript = `do shell script "${command.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}" with administrator privileges`
         await execFileAsync('/usr/bin/osascript', ['-e', appleScript])
       }
