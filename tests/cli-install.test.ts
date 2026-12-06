@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { detectCliStatus } from '../src/main/cli-install'
+import { detectCliStatus, isGuiCliLink } from '../src/main/cli-install'
 import { LINUX_LAUNCHER_PREFIX } from '../src/main/linux-cli'
 
 let root: string
@@ -163,5 +163,44 @@ describe.skipIf(process.platform === 'win32')('detectCliStatus', () => {
       installed: false,
       skillInstalled: false,
     })
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('macOS ownership of the gui command', () => {
+  const status = (installTarget = target) =>
+    detectCliStatus({
+      target: installTarget,
+      script,
+      home,
+      isMac: true,
+      isWindows: false,
+      isPackaged: false,
+    })
+
+  test("a symlink to another program's bin/gui is not Gui's", async () => {
+    const other = join(root, 'other', 'bin')
+    mkdirSync(other, { recursive: true })
+    writeFileSync(join(other, 'gui'), '#!/bin/sh\necho other\n')
+    symlinkSync(join(other, 'gui'), target)
+    expect((await status()).installed).toBe(false)
+    expect(await isGuiCliLink(target, script)).toBe(false)
+  })
+
+  test("a link into a Gui bundle's Contents/Resources/bin/gui counts as Gui's", async () => {
+    const bundle = join(root, 'Old Gui.app', 'Contents', 'Resources', 'bin')
+    mkdirSync(bundle, { recursive: true })
+    writeFileSync(join(bundle, 'gui'), '#!/bin/sh\necho gui\n')
+    symlinkSync(join(bundle, 'gui'), target)
+    expect((await status()).installed).toBe(true)
+    expect(await isGuiCliLink(target, script)).toBe(true)
+  })
+
+  test('a link to this copy is its own, and a missing, plain or foreign target is not', async () => {
+    expect(await isGuiCliLink(target, script)).toBe(false)
+    writeFileSync(target, '#!/bin/sh\necho other\n')
+    expect(await isGuiCliLink(target, script)).toBe(false)
+    rmSync(target)
+    symlinkSync(script, target)
+    expect(await isGuiCliLink(target, script)).toBe(true)
   })
 })

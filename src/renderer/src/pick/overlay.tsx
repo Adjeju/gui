@@ -140,6 +140,14 @@ export function PickOverlay() {
     gui.setPickNoteEditing(editing)
   }, [state.mode, editingId])
 
+  // What's typed and not saved yet goes to main for the toolbar's Send, apart from the saved
+  // note: Esc still leaves that as it was.
+  useEffect(() => {
+    gui.setPickNoteDraft(
+      state.mode === 'pick' && editingId !== null ? { id: editingId, text: draft } : null,
+    )
+  }, [state.mode, editingId, draft])
+
   const openNote = (id: string) => {
     if (id === 'pending') return
     const current = editingRef.current

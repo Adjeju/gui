@@ -150,6 +150,7 @@ export const Send = {
   setPickNote: 'pick:set-note',
   removePick: 'pick:remove',
   setPickNoteEditing: 'pick:note-editing',
+  setPickNoteDraft: 'pick:note-draft',
   submitPickFeedback: 'pick:submit-feedback',
   pickDeviceArea: 'pick:device-area',
   pickDeviceView: 'pick:device-view',
@@ -596,6 +597,11 @@ export interface GuiApi {
   removePick(id: string): void
   /** Whether the inline note popover in the pick overlay is open (keeps keyboard focus and Esc) */
   setPickNoteEditing(editing: boolean): void
+  /**
+   * What's typed in the open note popover and not saved yet (null once it closes); the toolbar's
+   * Send saves it with the pick, while Esc leaves the saved note as it was.
+   */
+  setPickNoteDraft(draft: { id: string; text: string } | null): void
   /** Submits current Design-mode picks/notes to any outside agent waiting on `gui_wait_for_feedback` */
   submitPickFeedback(): void
   /** The same over the phone's screen, in its pixels; the chrome only */

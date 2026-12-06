@@ -134,6 +134,7 @@ const api: GuiApi = {
   setPickNote: send(Send.setPickNote),
   removePick: send(Send.removePick),
   setPickNoteEditing: send(Send.setPickNoteEditing),
+  setPickNoteDraft: send(Send.setPickNoteDraft),
   submitPickFeedback: send(Send.submitPickFeedback),
   pickDeviceArea: send(Send.pickDeviceArea),
   pickDeviceView: send(Send.pickDeviceView),
