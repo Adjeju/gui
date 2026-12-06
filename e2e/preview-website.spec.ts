@@ -690,9 +690,8 @@ test('with the app on a phone, a website stays out of sight until the web page i
   launch,
 }) => {
   const session = await launchWithSite(launch, { GUI_E2E_DEVICE: '1' })
-  await session.chrome.evaluate(() => window.gui.setPreviewTarget('iphone'))
   const phone = session.chrome.locator('[data-device-screen]')
-  await expect(phone).toBeVisible()
+  const back = session.chrome.getByRole('button', { name: 'Back to your app' })
   const shown = () =>
     session.app.evaluate(
       ({ BrowserWindow, WebContentsView }, host) =>
@@ -706,18 +705,20 @@ test('with the app on a phone, a website stays out of sight until the web page i
         ),
       HOST,
     )
-  const [opened, snapshot] = await ask(session, [
-    { name: 'preview_open_website', args: { url: site.url } },
-    { name: 'preview_snapshot' },
-  ])
+  const [opened] = await ask(session, [{ name: 'preview_open_website', args: { url: site.url } }])
   expect(opened.isError, text(opened)).not.toBe(true)
-  expect(pageData(snapshot).url).toBe(`${site.url}/`)
-  expect(websiteOpen(session)).toBe(true)
-  expect(await shown()).toBe(false)
-  await expect(phone).toBeVisible()
-  await expect(session.chrome.getByRole('button', { name: 'Back to your app' })).toHaveCount(0)
+  await expect.poll(shown).toBe(true)
+  await expect(back).toBeVisible()
 
+  // The phone takes the web page's place, and the website's with it.
+  await session.chrome.evaluate(() => window.gui.setPreviewTarget('iphone'))
+  await expect(phone).toBeVisible()
+  await expect.poll(shown).toBe(false)
+  expect(websiteOpen(session)).toBe(true)
+  await expect(back).toHaveCount(0)
+
+  // Websites open only over the web page (phone-tools.test.ts); one opened there comes back.
   await session.chrome.evaluate(() => window.gui.setPreviewTarget('web'))
   await expect.poll(shown).toBe(true)
-  await expect(session.chrome.getByRole('button', { name: 'Back to your app' })).toBeVisible()
+  await expect(back).toBeVisible()
 })
