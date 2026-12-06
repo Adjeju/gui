@@ -402,11 +402,23 @@ test('picking in a scaled frame finds, highlights and frames the right element',
   expect(selection.rect.x).toBeCloseTo(button.x, 1)
   expect(selection.rect.width).toBeCloseTo(button.width, 1)
 
-  // The highlight is over the button as drawn, and nowhere it would be unscaled.
-  await waitFor(async () => {
-    const color = await viewColor(session, onScreen(inButton))
-    return difference(color, plain) > 15
-  }, 'the highlight over the button')
+  // Design mode stays on after the click, so the pick overlay (laid over the page, in the
+  // view's coordinates) outlines it: over the button as drawn, and nowhere it would be unscaled.
+  const outline = (await session.pickPage()).locator('[data-outline="picked"]')
+  const covers = (box: Rect, point: Point) =>
+    point.x >= box.x &&
+    point.x <= box.x + box.width &&
+    point.y >= box.y &&
+    point.y <= box.y + box.height
+  const drawn = await waitFor(async () => {
+    const box = await outline.boundingBox()
+    return box && covers(box, onScreen(inButton)) ? box : null
+  }, 'the outline over the button')
+  expect(Math.abs(drawn.width - button.width * scale)).toBeLessThanOrEqual(4)
+  expect(Math.abs(drawn.height - button.height * scale)).toBeLessThanOrEqual(4)
+  expect(covers(drawn, unscaled)).toBe(false)
+  // The page itself is unmarked: nothing drawn into it, scaled or not.
+  expect(difference(await viewColor(session, onScreen(inButton)), plain)).toBeLessThan(12)
   expect(difference(await viewColor(session, unscaled), blank)).toBeLessThan(6)
 
   // The crop shows the button where its area says, at the frame's scale of the display's pixels.
@@ -484,6 +496,9 @@ test('picking in a scaled frame finds, highlights and frames the right element',
     x: (counter.x + counter.width / 2) * phone,
     y: (counter.y + counter.height / 2) * phone,
   }
+  // The counter is picked already, and a click on a pick drops it: start from none.
+  await session.chat.evaluate(() => window.gui.clearSelection())
+  await expect.poll(async () => (await session.chatSnapshot()).meta.selection.length).toBe(0)
   await session.app.evaluate(movePointer, center)
   await expect(preview.locator('button.counter:hover')).toHaveCount(1)
   const tapped = await pickAt(session, center)

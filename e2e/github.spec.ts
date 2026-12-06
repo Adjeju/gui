@@ -153,6 +153,7 @@ test('GitHub connects to the Gui account, its repositories clone from Clone…, 
     await session.app.evaluate(() => {
       const child = process.getBuiltinModule('child_process') as typeof import('node:child_process')
       const fs = process.getBuiltinModule('fs') as typeof import('node:fs')
+      const path = process.getBuiltinModule('path') as typeof import('node:path')
       const original = child.execFile
       child.execFile = ((...args: unknown[]) => {
         const [command, argv, options, callback] = args as [
@@ -161,7 +162,8 @@ test('GitHub connects to the Gui account, its repositories clone from Clone…, 
           { env: Record<string, string> },
           (error: Error) => void,
         ]
-        if (command === 'git' && argv.includes('credential.helper=')) {
+        // Gui runs git by its absolute path on PATH (findGit), never a bare `git`.
+        if (path.basename(command) === 'git' && argv.includes('credential.helper=')) {
           ;(globalThis as unknown as { cloneInspection: unknown }).cloneInspection = {
             argv,
             token: options.env.GUI_GIT_TOKEN,

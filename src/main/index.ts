@@ -131,7 +131,7 @@ import {
   stringRequestArgs,
 } from './ipc-handler'
 import { stopKeepAwake, watchKeepAwake } from './keep-awake'
-import { isLoopback } from './loopback'
+import { isLoopback, nextDevOrigin } from './loopback'
 import { preloadMcpSdk } from './mcp-server'
 import { chatWillHide, terminalWillHide } from './menu-toggles'
 import { createProject, createProjectFromFrame, projectName } from './new-project'
@@ -1656,6 +1656,19 @@ function lockDownSessions() {
     }
   }
   lockPreviewPartition(PREVIEW_PARTITION, isLoopback)
+  // A preview pinned to 127.0.0.1 or [::1] still reaches Next.js's dev resources and HMR.
+  session.fromPartition(PREVIEW_PARTITION).webRequest.onBeforeSendHeaders(
+    {
+      urls: ['http', 'https', 'ws', 'wss'].flatMap((s) => [`${s}://127.0.0.1/*`, `${s}://[::1]/*`]),
+    },
+    (details, callback) => {
+      const { requestHeaders } = details
+      const key = Object.keys(requestHeaders).find((name) => name.toLowerCase() === 'origin')
+      const origin = key ? nextDevOrigin(details.url, requestHeaders[key]) : null
+      if (key && origin) requestHeaders[key] = origin
+      callback({ requestHeaders })
+    },
+  )
   lockPreviewPartition(REMOTE_PREVIEW_PARTITION, isApprovedRemoteOriginUrl, true)
   // Only an explicitly started preview recording may request display media from Gui's UI.
   // A narrated one may also open the microphone, once, and never a camera.
