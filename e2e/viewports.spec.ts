@@ -414,9 +414,17 @@ test('picking in a scaled frame finds, highlights and frames the right element',
     const box = await outline.boundingBox()
     return box && covers(box, onScreen(inButton)) ? box : null
   }, 'the outline over the button')
+  expect(Math.abs(drawn.x - button.x * scale)).toBeLessThanOrEqual(4)
+  expect(Math.abs(drawn.y - button.y * scale)).toBeLessThanOrEqual(4)
   expect(Math.abs(drawn.width - button.width * scale)).toBeLessThanOrEqual(4)
   expect(Math.abs(drawn.height - button.height * scale)).toBeLessThanOrEqual(4)
   expect(covers(drawn, unscaled)).toBe(false)
+  const outlinePaint = await outline.evaluate((el) => {
+    const s = getComputedStyle(el)
+    return { borderTopWidth: s.borderTopWidth, opacity: s.opacity }
+  })
+  expect(outlinePaint.borderTopWidth).not.toBe('0px')
+  expect(outlinePaint.opacity).not.toBe('0')
   // The page itself is unmarked: nothing drawn into it, scaled or not.
   expect(difference(await viewColor(session, onScreen(inButton)), plain)).toBeLessThan(12)
   expect(difference(await viewColor(session, unscaled), blank)).toBeLessThan(6)

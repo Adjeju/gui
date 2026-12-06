@@ -933,7 +933,7 @@ export class ProjectTab implements ChatPanelOwner {
       // Detach bindPreview() listeners before closing so render-process-gone / did-fail-load
       // from the retired view can never clobber the replacement preview's state.
       oldWc.removeAllListeners()
-      oldWc.close()
+      oldWc.close({ waitForBeforeUnload: false })
     }
 
     this.previewPartition = partition
@@ -967,6 +967,20 @@ export class ProjectTab implements ChatPanelOwner {
   /** The page in this tab's preview, which only its own preload speaks for. */
   ownsPreview(wc: WebContents) {
     return wc === this.preview.webContents
+  }
+
+  /** The local dev server's origin for this tab's preview WebContents, if `webContentsId` is it. */
+  devServerOriginFor(webContentsId: number): string | undefined {
+    if (this.disposed || this.state.remote !== null || this.preview.webContents.isDestroyed())
+      return undefined
+    if (this.preview.webContents.id !== webContentsId) return undefined
+    const url = this.state.devServer.url
+    if (!url) return undefined
+    try {
+      return new URL(url).origin
+    } catch {
+      return undefined
+    }
   }
 
   /** The chat panel is the tab's own page; the chrome belongs to the window. */
@@ -2576,21 +2590,27 @@ export class ProjectTab implements ChatPanelOwner {
     this.droppedPicks.clear()
     this.remoteSelection = []
     this.activeNoteDraft = null
+    this.clickPick = null
     if (this.state.preview.selecting) {
       this.state = { ...this.state, preview: { ...this.state.preview, selecting: false } }
     }
   }
 
   closeProject() {
+    const wasRemote = this.state.remote !== null
     const closed = this.disposeProjectResources()
     this.problems.clear()
     void this.inspector.clearHighlight()
     this.preview.setVisible(false)
-    // Unload the previous app, if one was ever loaded. A project opened at launch gets here
-    // while the constructor's blank page is still committing; a second blank load then swaps
-    // the renderer's frame, and Chromium crashes the renderer in that swap when a DevTools
-    // client (Playwright at launch) is still attaching to the new page.
-    if (this.state.preview.url !== null) {
+    // For remote previews, switch back to the local partition (destroying the remote WebContents)
+    // so a `beforeunload` handler on an untrusted page cannot block teardown or outlive revocation.
+    if (wasRemote) {
+      this.ensurePreviewPartition(PREVIEW_PARTITION)
+    } else if (this.state.preview.url !== null) {
+      // Unload the previous app, if one was ever loaded. A project opened at launch gets here
+      // while the constructor's blank page is still committing; a second blank load then swaps
+      // the renderer's frame, and Chromium crashes the renderer in that swap when a DevTools
+      // client (Playwright at launch) is still attaching to the new page.
       this.preview.webContents.loadURL('about:blank').catch(() => undefined)
     }
     this.patch({
@@ -3515,6 +3535,7 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   removePick(id: string) {
+    if (this.activeNoteDraft?.id === id) this.activeNoteDraft = null
     if (this.state.remote) {
       this.remoteSelection = this.remoteSelection.filter((each) => each.id !== id)
       this.syncRemoteSelection()
@@ -3662,6 +3683,9 @@ export class ProjectTab implements ChatPanelOwner {
 
   private setPicks(selection: Picked[]) {
     if (selection.length === 0) this.pendingFeedback = null
+    if (this.activeNoteDraft && !selection.some((each) => each.id === this.activeNoteDraft?.id)) {
+      this.activeNoteDraft = null
+    }
     if (this.state.remote) {
       this.remoteSelection = selection.slice(-MAX_REMOTE_PICKS)
       this.syncRemoteSelection()
@@ -3734,11 +3758,10 @@ export class ProjectTab implements ChatPanelOwner {
       }
       const read = async (project: ProjectInfo): Promise<Picked> => {
         const element = await this.inspectElement(node, project)
-        this.pickedNodes.set(element.id, node)
         return { ...element, kind: 'element' }
       }
       const pending: Outlined = { id: PENDING_PICK, kind: 'element', node }
-      await this.readPick(pending, read, () => click.dropped)
+      await this.readPick(pending, read, () => click.dropped, node)
     })
   }
 
@@ -4213,7 +4236,13 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   private queuePick(read: () => Promise<void>) {
-    const run = this.pickTail.then(read)
+    // Capture the opening at enqueue time so a pick queued before close/reopen never runs on the next opening.
+    const resources = this.resources
+    const generation = resources.generation
+    const run = this.pickTail.then(async () => {
+      if (this.disposed || !resources.stillCurrent(generation)) return
+      await read()
+    })
     this.pickTail = run.catch(() => undefined)
   }
 
@@ -4227,6 +4256,8 @@ export class ProjectTab implements ChatPanelOwner {
     read: (project: ProjectInfo) => Promise<Picked | null>,
     /** The pick was dropped while it was read (a double-click's first click, or no phone left) */
     dropped: () => boolean = () => false,
+    /** CDP node ID to register only after confirming the opening is still current */
+    elementNode?: number,
   ) {
     const project = this.state.project
     const resources = this.resources
@@ -4249,6 +4280,7 @@ export class ProjectTab implements ChatPanelOwner {
       ) {
         return
       }
+      if (elementNode !== undefined) this.pickedNodes.set(picked.id, elementNode)
       // The pick's highlight replaces any post-turn one and belongs to the selection.
       this.cancelRehighlight()
       this.addPick(picked)

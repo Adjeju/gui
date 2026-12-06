@@ -1,3 +1,4 @@
+import { isIP } from 'node:net'
 import { tailscaleServeOffArgs } from '../shared/outside-setup'
 import { IS_MAC } from '../shared/platform'
 import { execFile, execFileSync } from './process'
@@ -22,6 +23,7 @@ const MAC_TAILSCALE_CLI = '/Applications/Tailscale.app/Contents/MacOS/Tailscale'
 export interface TailscaleInfo {
   host: string | null
   userLogin: string | null
+  ips: string[]
 }
 
 export interface TailscaleCommandResult {
@@ -77,14 +79,24 @@ export function parseTailscaleInfo(output: string): TailscaleInfo {
   try {
     const parsed = JSON.parse(output) as {
       BackendState?: unknown
-      Self?: { DNSName?: unknown; UserID?: unknown; Tags?: unknown } | null
+      Self?: {
+        DNSName?: unknown
+        UserID?: unknown
+        Tags?: unknown
+        TailscaleIPs?: unknown
+      } | null
       User?: Record<string, { LoginName?: unknown } | null | undefined> | null
     }
-    if (!parsed || typeof parsed !== 'object') return { host: null, userLogin: null }
+    if (!parsed || typeof parsed !== 'object') return { host: null, userLogin: null, ips: [] }
     if (typeof parsed.BackendState === 'string' && parsed.BackendState !== 'Running') {
-      return { host: null, userLogin: null }
+      return { host: null, userLogin: null, ips: [] }
     }
     const host = validateTailscaleHost(parsed.Self?.DNSName)
+    const ips = Array.isArray(parsed.Self?.TailscaleIPs)
+      ? parsed.Self.TailscaleIPs.filter((ip): ip is string => typeof ip === 'string')
+          .map((ip) => ip.trim().toLowerCase())
+          .filter((ip) => isIP(ip) !== 0)
+      : []
     let userLogin: string | null = null
     const isTagged = Array.isArray(parsed.Self?.Tags) && parsed.Self.Tags.length > 0
     const userId = parsed.Self?.UserID
@@ -106,9 +118,9 @@ export function parseTailscaleInfo(output: string): TailscaleInfo {
         }
       }
     }
-    return { host, userLogin }
+    return { host, userLogin, ips }
   } catch {
-    return { host: null, userLogin: null }
+    return { host: null, userLogin: null, ips: [] }
   }
 }
 
@@ -188,8 +200,9 @@ export function parseTailscaleServeStatus(
       const handlers = entry?.Handlers
       if (!handlers || typeof handlers !== 'object') continue
       for (const [mount, handler] of Object.entries(handlers)) {
-        if (mount !== '/' && mount !== '/mcp' && mount !== '/mcp/') continue
-        const secret = mount === '/' ? secretFromProxy(handler?.Proxy, port) : null
+        // Only a root mount preserves `/mcp` on the upstream request; `/mcp` strips the prefix.
+        if (mount !== '/') continue
+        const secret = secretFromProxy(handler?.Proxy, port)
         if (secret) return { kind: 'gui', secret }
         if (isManualProxy(handler?.Proxy, port)) manual = true
       }
@@ -326,7 +339,7 @@ export async function detectTailscaleInfo(
   options: DetectTailscaleOptions = {},
 ): Promise<TailscaleInfo> {
   const result = await runTailscale(['status', '--json'], options, DEFAULT_TIMEOUT_MS)
-  if (!result.ok) return { host: null, userLogin: null }
+  if (!result.ok) return { host: null, ips: [], userLogin: null }
   return parseTailscaleInfo(result.stdout)
 }
 
@@ -382,8 +395,11 @@ export async function stopTailscaleServe(
  * Best-effort synchronous teardown on app quit so the Serve route isn't left exposing the port
  * after Gui closes. Never throws.
  */
-export function stopTailscaleServeSync(port: number, options: DetectTailscaleOptions = {}): void {
-  if (!Number.isInteger(port) || port <= 0 || port > 65_535) return
+export function stopTailscaleServeSync(
+  port: number,
+  options: DetectTailscaleOptions = {},
+): boolean {
+  if (!Number.isInteger(port) || port <= 0 || port > 65_535) return false
   const timeout = options.timeoutMs ?? 1500
   const commands = options.commands ?? (IS_MAC ? ['tailscale', MAC_TAILSCALE_CLI] : ['tailscale'])
   for (const command of commands) {
@@ -393,12 +409,13 @@ export function stopTailscaleServeSync(port: number, options: DetectTailscaleOpt
         stdio: 'ignore',
         ...(options.env ? { env: options.env } : {}),
       })
-      return
+      return true
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
-      if (code !== 'ENOENT') return
+      if (code !== 'ENOENT') return false
     }
   }
+  return false
 }
 
 /**

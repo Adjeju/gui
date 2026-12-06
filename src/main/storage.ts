@@ -6,6 +6,7 @@ import { shadowRepoName } from './checkpoints'
 import { erasePhones } from './device/registry'
 import { claimedHistoryFiles, historyFile } from './history'
 import { recordingProjectKey } from './recordings'
+import { parseRemotePreviewUrl } from './remote-url'
 
 /** Session partition the previewed local apps run in; its cookies and storage persist. */
 export const PREVIEW_PARTITION = 'persist:gui-preview'
@@ -57,6 +58,13 @@ async function clearDir(dir: string, keep: Set<string>) {
 
 /** Cookies, storage and service workers a revoked remote origin left in the remote preview. */
 export async function clearRemoteOriginStorage(origin: string) {
+  try {
+    // Reject opaque or malformed strings before passing `origin` to Chromium's storage clearer.
+    const parsed = parseRemotePreviewUrl(origin)
+    if (parsed.origin !== origin) return
+  } catch {
+    return
+  }
   try {
     await session.fromPartition(REMOTE_PREVIEW_PARTITION).clearStorageData({ origin })
   } catch (error) {

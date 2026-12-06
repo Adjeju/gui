@@ -107,12 +107,16 @@ test('parseTailscaleStatus reads Self.DNSName only while Tailscale is running', 
   expect(parseTailscaleStatus('not json')).toBeNull()
 })
 
-test('parseTailscaleInfo extracts host and userLogin from Self.UserID and rejects tagged nodes', () => {
+test('parseTailscaleInfo extracts host, ips, and userLogin from Self and rejects tagged nodes', () => {
   expect(
     parseTailscaleInfo(
       JSON.stringify({
         BackendState: 'Running',
-        Self: { DNSName: 'bridger-mbp.tail9f8e.ts.net.', UserID: 12345 },
+        Self: {
+          DNSName: 'bridger-mbp.tail9f8e.ts.net.',
+          TailscaleIPs: ['100.64.0.1', 'fd7a:115c:a1e0::1', 'not-an-ip'],
+          UserID: 12345,
+        },
         User: {
           '12345': { LoginName: 'Bridger@Example.com' },
         },
@@ -120,6 +124,7 @@ test('parseTailscaleInfo extracts host and userLogin from Self.UserID and reject
     ),
   ).toEqual({
     host: 'bridger-mbp.tail9f8e.ts.net',
+    ips: ['100.64.0.1', 'fd7a:115c:a1e0::1'],
     userLogin: 'bridger@example.com',
   })
 
@@ -134,6 +139,7 @@ test('parseTailscaleInfo extracts host and userLogin from Self.UserID and reject
     ),
   ).toEqual({
     host: 'server.tail9f8e.ts.net',
+    ips: [],
     userLogin: null,
   })
 
@@ -148,6 +154,7 @@ test('parseTailscaleInfo extracts host and userLogin from Self.UserID and reject
     ),
   ).toEqual({
     host: 'server.tail9f8e.ts.net',
+    ips: [],
     userLogin: null,
   })
 
@@ -162,20 +169,26 @@ test('parseTailscaleInfo extracts host and userLogin from Self.UserID and reject
     ),
   ).toEqual({
     host: 'bridger-mbp.tail9f8e.ts.net',
+    ips: [],
     userLogin: null,
   })
 
-  // Not running returns both null.
+  // Not running returns empty/null.
   expect(
     parseTailscaleInfo(
       JSON.stringify({
         BackendState: 'NeedsLogin',
-        Self: { DNSName: 'bridger-mbp.tail9f8e.ts.net.', UserID: 12345 },
+        Self: {
+          DNSName: 'bridger-mbp.tail9f8e.ts.net.',
+          TailscaleIPs: ['100.64.0.1'],
+          UserID: 12345,
+        },
         User: { '12345': { LoginName: 'bridger@example.com' } },
       }),
     ),
   ).toEqual({
     host: null,
+    ips: [],
     userLogin: null,
   })
 })
@@ -206,7 +219,8 @@ test('parseTailscaleServeStatus distinguishes manual, Gui-owned, and absent rout
     kind: 'none',
   })
 
-  const localhostProxy = JSON.stringify({
+  // A mount at /mcp strips /mcp before proxying to http://localhost:29417/, so it cannot reach Gui's /mcp endpoint.
+  const strippedMount = JSON.stringify({
     Web: {
       'mac.tail1234.ts.net:29417': {
         Handlers: {
@@ -215,7 +229,18 @@ test('parseTailscaleServeStatus distinguishes manual, Gui-owned, and absent rout
       },
     },
   })
-  expect(parseTailscaleServeStatus(localhostProxy, 29_417)).toEqual({ kind: 'manual' })
+  expect(parseTailscaleServeStatus(strippedMount, 29_417)).toEqual({ kind: 'none' })
+
+  const localhostRootProxy = JSON.stringify({
+    Web: {
+      'mac.tail1234.ts.net:29417': {
+        Handlers: {
+          '/': { Proxy: 'http://localhost:29417/' },
+        },
+      },
+    },
+  })
+  expect(parseTailscaleServeStatus(localhostRootProxy, 29_417)).toEqual({ kind: 'manual' })
 
   const wrongUpstream = JSON.stringify({
     Web: {
@@ -238,7 +263,7 @@ test('detectTailscaleHost and Serve helpers fail cleanly when the CLI is missing
     timeoutMs: 500,
   }
   expect(await detectTailscaleHost(options)).toBeNull()
-  expect(await detectTailscaleInfo(options)).toEqual({ host: null, userLogin: null })
+  expect(await detectTailscaleInfo(options)).toEqual({ host: null, ips: [], userLogin: null })
   expect(await checkTailscaleServe(29_417, options)).toBeNull()
   expect(await startTailscaleServe(29_417, SECRET, options)).toEqual({
     ok: false,
@@ -288,6 +313,7 @@ exit 1
     const opts = { commands: [fakeCli], timeoutMs: 3000 }
     expect(await detectTailscaleInfo(opts)).toEqual({
       host: 'studio.tail1234.ts.net',
+      ips: [],
       userLogin: 'alice@example.com',
     })
     expect(await checkTailscaleServe(29_417, opts)).toEqual({ kind: 'none' })
@@ -337,6 +363,7 @@ test('parseTailscaleInfo preserves int64 UserIDs above Number.MAX_SAFE_INTEGER',
   const raw = `{"BackendState":"Running","Self":{"DNSName":"studio.tail1234.ts.net.","UserID":${hugeId}},"User":{"${hugeId}":{"LoginName":"HugeId@Example.com"}}}`
   expect(parseTailscaleInfo(raw)).toEqual({
     host: 'studio.tail1234.ts.net',
+    ips: [],
     userLogin: 'hugeid@example.com',
   })
 })

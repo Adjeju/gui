@@ -450,12 +450,12 @@ export function describeGuides({ width, guides }: PromptGuides) {
 
 /**
  * Page-derived values are untrusted: keep them on one line so they can't fake structure.
- * Control characters go the same way as line breaks; some read as one (U+0085). Format
- * characters (bidi overrides, zero-width) are dropped, and the line and paragraph separators
- * are line breaks too.
+ * Control characters go the same way as line breaks; some read as one (U+0085). Directional
+ * overrides and BOM are dropped while keeping joiners (ZWJ) so compound emoji stay intact.
  */
+const BIDI_AND_BOM = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]+/g
 const oneLine = (value: string) =>
-  value.replace(/\p{Cf}+/gu, '').replace(/[\s\p{Cc}\u2028\u2029]+/gu, ' ')
+  value.replace(BIDI_AND_BOM, '').replace(/[\s\p{Cc}\u2028\u2029]+/gu, ' ')
 
 /** Where a pick sits among several, for its block's first line; null when it's the only one */
 /** A pick's number among several (its label's), or null for one alone */
@@ -496,7 +496,9 @@ export function describeElement(el: ElementContext, position: PickPosition = nul
   const lines = numbered(position)
   if (el.phone) lines.push(describeScreen(el.phone, el))
   else lines.push(`Page: ${oneLine(el.url)} (viewport ${el.viewport.width}×${el.viewport.height})`)
-  lines.push(`Element: <${el.tag}>${el.text ? ` "${oneLine(el.text).slice(0, 120)}"` : ''}`)
+  lines.push(
+    `Element: <${oneLine(el.tag)}>${el.text ? ` "${oneLine(el.text).slice(0, 120)}"` : ''}`,
+  )
   if (el.source) lines.push(`Source: ${describeSource(el.source)}`)
   if (el.componentStack.length) {
     lines.push(`Components (innermost first): ${el.componentStack.map(oneLine).join(' < ')}`)
@@ -538,7 +540,7 @@ export function describeRegion(area: RegionContext, position: PickPosition = nul
     `Area: ${Math.round(rect.width)}×${Math.round(rect.height)} at (${Math.round(rect.x)}, ${Math.round(rect.y)}) in the viewport; the screenshot after this block shows it`,
   ]
   if (container) {
-    lines.push(`Inside: <${container.tag}>, the smallest element around all of the area`)
+    lines.push(`Inside: <${oneLine(container.tag)}>, the smallest element around all of the area`)
     if (container.source) lines.push(`Source: ${describeSource(container.source)}`)
     if (container.componentStack.length) {
       lines.push(

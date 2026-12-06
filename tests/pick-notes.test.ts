@@ -163,22 +163,27 @@ describe('describeSelection with a page-supplied source path and component names
     expect(block).not.toMatch(/[\u2028\u2029]/u)
   })
 
-  test('drops bidi overrides and zero-width characters from source paths and components', () => {
-    const [block] = textBlocks(
+  test('drops bidi overrides and BOM while preserving ZWJ emoji and flattening tags', () => {
+    const [note, block] = textBlocks(
       describeSelection(
         [
           makeElement({
-            source: { file: 'src/\u202Eevil\u200B.tsx', line: 1, approximate: false },
-            componentStack: ['Hero\u2066', 'Card\u200D\nUser'],
+            note: 'Keep 👨‍👩‍👧 together\u202E',
+            tag: 'button\nfake',
+            source: { file: 'src/\u202Eevil\uFEFF.tsx', line: 1, approximate: false },
+            componentStack: ['Hero\u2066', 'Card\u200F\nUser'],
           }),
         ],
         false,
         false,
       ),
     )
+    expect(note).toContain('Keep 👨‍👩‍👧 together')
+    expect(note).not.toContain('\u202E')
+    expect(block).toContain('Element: <button fake>')
     expect(block).toContain('Source: src/evil.tsx:1')
     expect(block).toContain('Components (innermost first): Hero < Card User')
-    expect(block).not.toMatch(/\p{Cf}/u)
+    expect(block).not.toMatch(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/u)
   })
 
   test('flattens a region container source and componentStack too', () => {

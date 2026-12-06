@@ -161,16 +161,34 @@ async function installCliCore(): Promise<CliActionResult> {
       // Whatever is there that isn't Gui's own link is somebody else's: ask first.
       const existing = await lstat(target).catch(() => null)
       if (existing?.isDirectory()) throw new Error(`${target} is a folder, not a gui command.`)
-      if (existing && !(await isGuiCliLink(target, script)) && !(await confirmReplace(target))) {
+      const replacing = existing !== null
+      if (replacing && !(await isGuiCliLink(target, script)) && !(await confirmReplace(target))) {
         return { cancelled: true }
       }
       try {
         await mkdir(dirname(target), { recursive: true })
-        await rm(target, { force: true })
+        if (replacing) {
+          const current = await lstat(target).catch(() => null)
+          if (current?.isDirectory()) throw new Error(`${target} is a folder, not a gui command.`)
+          await rm(target, { force: true })
+        }
         await symlink(script, target)
-      } catch {
+      } catch (directError) {
+        if (
+          !replacing &&
+          directError instanceof Error &&
+          (directError as NodeJS.ErrnoException).code === 'EEXIST'
+        ) {
+          throw new Error(`${target} appeared while installing. Try again to confirm replacing it.`)
+        }
         const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
-        const command = `mkdir -p ${quote(dirname(target))} && ln -sfh ${quote(script)} ${quote(target)}`
+        const qTarget = quote(target)
+        const qScript = quote(script)
+        const qDir = quote(dirname(target))
+        const guard = replacing
+          ? `if [ -d ${qTarget} ] && [ ! -L ${qTarget} ]; then echo "Target is a folder" >&2; exit 1; fi`
+          : `if [ -e ${qTarget} ] || [ -L ${qTarget} ]; then echo "Target already exists" >&2; exit 1; fi`
+        const command = `mkdir -p ${qDir} && ${guard} && ln -sfh ${qScript} ${qTarget}`
         const appleScript = `do shell script "${command.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}" with administrator privileges`
         await execFileAsync('/usr/bin/osascript', ['-e', appleScript])
       }

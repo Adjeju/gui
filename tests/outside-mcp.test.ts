@@ -51,6 +51,7 @@ interface Harness {
   tabs: OutsideTarget[]
   extraHosts: string[]
   tailscaleHost: string | null
+  tailscaleIps: string[]
   trustedTailscaleUser: string | null
   serveSecret: string | null
   enabled: boolean
@@ -78,6 +79,7 @@ async function start(initial: Partial<Harness> = {}) {
     tabs: [],
     extraHosts: [],
     tailscaleHost: null,
+    tailscaleIps: [],
     trustedTailscaleUser: null,
     serveSecret: null,
     enabled: true,
@@ -113,6 +115,7 @@ async function start(initial: Partial<Harness> = {}) {
           })),
       extraHosts: () => harness.extraHosts,
       tailscaleHost: () => harness.tailscaleHost,
+      tailscaleIps: () => harness.tailscaleIps,
       trustedTailscaleUser: () => harness.trustedTailscaleUser,
       serveSecret: () => harness.serveSecret,
       host: () => harness.host,
@@ -1169,6 +1172,7 @@ test('gui_open_url over Tailscale blocks Gui’s own host, loopback URLs, and fo
     target: null,
     tabs: [remoteTab.target],
     tailscaleHost: selfHost,
+    tailscaleIps: ['100.64.0.1', 'fd7a:115c:a1e0::1'],
     opener: {
       list: async () => [],
       open: async (req) => {
@@ -1235,7 +1239,15 @@ test('gui_open_url over Tailscale blocks Gui’s own host, loopback URLs, and fo
 
   const selfAttempt = await callViaTailscale(`https://${selfHost.toUpperCase()}.:5432/`)
   expect(selfAttempt.isError).toBe(true)
-  expect(selfAttempt.text).toContain('cannot open Gui’s own Tailscale hostname')
+  expect(selfAttempt.text).toContain('cannot open Gui’s own Tailscale')
+
+  const selfIpv4Attempt = await callViaTailscale('http://100.64.0.1:5432/')
+  expect(selfIpv4Attempt.isError).toBe(true)
+  expect(selfIpv4Attempt.text).toContain('cannot open Gui’s own Tailscale')
+
+  const selfIpv6Attempt = await callViaTailscale('http://[fd7a:115c:a1e0::1]:5432/')
+  expect(selfIpv6Attempt.isError).toBe(true)
+  expect(selfIpv6Attempt.text).toContain('cannot open Gui’s own Tailscale')
 
   // Foreign tailnet *.ts.net host is rejected when our own tailnet is known.
   const foreignTailnet = await callViaTailscale('https://attacker.tail9999.ts.net:5173/')

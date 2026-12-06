@@ -599,7 +599,9 @@ exit 1
 
     // T3 Code snippet now shows just the clean URL with zero-token description.
     await expect(
-      settings.getByText('Add as an HTTP MCP server in T3 Code (no token needed on your tailnet).'),
+      settings.getByText(
+        `Add as an HTTP MCP server in T3 Code (no token needed from devices signed in as ${fakeLogin}).`,
+      ),
     ).toBeVisible()
     if (process.env.GUI_E2E_SHOTS === '1') {
       await settings.getByText('Manual command').click()

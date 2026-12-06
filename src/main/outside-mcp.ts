@@ -413,6 +413,8 @@ export interface OutsideBuildContext {
   openTargets?: () => readonly OpenOutsideTab[]
   host?: () => string
   tailscaleHost?: () => string | null
+  /** This machine's Tailscale IPs (`Self.TailscaleIPs`), blocked for remote `gui_open_url` callers */
+  tailscaleIps?: () => readonly string[]
   /** True when the HTTP request arrived over Tailscale rather than direct loopback */
   remoteRequest?: boolean
   /** Aborts if the HTTP caller disconnects before the tool call completes */
@@ -611,9 +613,17 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
         }
         const selfTailscale = context.tailscaleHost?.()
         const targetHostname = new URL(parsed.origin).hostname.toLowerCase()
-        if (context.remoteRequest && targetHostname === selfTailscale?.toLowerCase()) {
+        const bareHostname =
+          targetHostname.startsWith('[') && targetHostname.endsWith(']')
+            ? targetHostname.slice(1, -1)
+            : targetHostname
+        const selfIps = (context.tailscaleIps?.() ?? []).map((ip) => ip.toLowerCase())
+        if (
+          context.remoteRequest &&
+          (targetHostname === selfTailscale?.toLowerCase() || selfIps.includes(bareHostname))
+        ) {
           throw new Error(
-            'Remote Tailscale callers cannot open Gui’s own Tailscale hostname. Pass your machine’s Tailscale URL instead.',
+            'Remote Tailscale callers cannot open Gui’s own Tailscale address. Pass your machine’s Tailscale URL instead.',
           )
         }
         if (selfTailscale && targetHostname.endsWith('.ts.net')) {
@@ -720,6 +730,8 @@ export interface OutsideServerOptions {
   extraHosts?: () => readonly string[]
   /** Detected Tailscale DNS name when Tailscale access is enabled, for `gui_status` / `gui_list` */
   tailscaleHost?: () => string | null
+  /** Detected Tailscale IPs (`Self.TailscaleIPs`) when Tailscale access is enabled */
+  tailscaleIps?: () => readonly string[]
   /** Secret in the upstream path of Gui's current Serve route */
   serveSecret?: () => string | null
   /**
@@ -850,6 +862,7 @@ export async function startOutsideMcpServer(
           openTargets: options.openTargets,
           host: options.host,
           tailscaleHost: options.tailscaleHost,
+          tailscaleIps: options.tailscaleIps,
           remoteRequest,
           requestSignal: requestAbort.signal,
           opener: options.opener,

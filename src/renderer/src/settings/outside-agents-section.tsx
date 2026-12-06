@@ -126,7 +126,7 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
                 Trust my Tailscale account ({tailscaleUserLogin})
               </label>
             }
-            detail="Your account can skip the token on Gui’s Serve route. Local apps running as you can also skip it if they can read tailscale serve status."
+            detail={`Devices signed in as ${tailscaleUserLogin}, and any app or user on this computer, can use Gui without a token. Turn on only if you trust everything running here.`}
             trailing={
               <Switch
                 checked={tailscaleTrustSelf}
@@ -167,6 +167,7 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
           port={port}
           tailscale={tailscale}
           tailscaleHost={tailscaleHost}
+          tailscaleUserLogin={tailscaleUserLogin}
           tailscaleTrustSelf={tailscaleTrustSelfAvailable && tailscaleTrustSelf}
           target={target}
           onTargetChange={setTarget}
@@ -375,6 +376,7 @@ function Setup({
   port,
   tailscale,
   tailscaleHost,
+  tailscaleUserLogin,
   tailscaleTrustSelf,
   target,
   onTargetChange,
@@ -382,6 +384,7 @@ function Setup({
   port: number
   tailscale: boolean
   tailscaleHost: string | null
+  tailscaleUserLogin: string | null
   tailscaleTrustSelf: boolean
   target: SetupTarget
   onTargetChange: (next: SetupTarget) => void
@@ -405,10 +408,11 @@ function Setup({
     return () => clearTimeout(timer)
   }, [copiedToken])
   const { where } = CLIENTS.find((item) => item.value === client) ?? CLIENTS[0]
+  const trustedAs = tailscaleUserLogin ?? 'your Tailscale account'
   const note = tokenless
     ? client === 't3'
-      ? 'Add as an HTTP MCP server in T3 Code (no token needed on your tailnet).'
-      : `${where} No token needed on your tailnet while your Tailscale account is trusted.`
+      ? `Add as an HTTP MCP server in T3 Code (no token needed from devices signed in as ${trustedAs}).`
+      : `${where} No token needed from devices signed in as ${trustedAs}.`
     : `${where} Copy includes your token; anyone with it can use Gui while it’s open.`
 
   return (

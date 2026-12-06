@@ -1,7 +1,7 @@
 // Isolated because Outside Agents and its terminal shutdown are singletons in Electron main.
 import { mock } from 'bun:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -13,7 +13,8 @@ import { deferred } from '../deferred'
 const userData = await mkdtemp(join(tmpdir(), 'gui-outside-agents-test-'))
 const HOST = 'studio.tail1234.ts.net'
 const USER = 'alice@example.com'
-const OLD_SECRET = 'old-secret'
+const OLD_SECRET = '0'.repeat(32)
+const FOREIGN_SECRET = 'f'.repeat(32)
 const prefs = {
   outsideAgents: false,
   outsideAgentsTailscale: false,
@@ -52,7 +53,7 @@ mock.module('../../src/main/tailscale', () => ({
     calls.push('probe')
     return statusAvailable ? route : null
   },
-  detectTailscaleInfo: async () => ({ host: HOST, userLogin: USER }),
+  detectTailscaleInfo: async () => ({ host: HOST, ips: ['100.64.0.1'], userLogin: USER }),
   startTailscaleServe: async (
     _port: number,
     secret: string,
@@ -72,6 +73,7 @@ mock.module('../../src/main/tailscale', () => ({
   stopTailscaleServeSync: () => {
     calls.push('stop-sync')
     route = { kind: 'none' }
+    return true
   },
 }))
 
@@ -85,6 +87,7 @@ if (scenario !== 'bind-failure') await new Promise<void>((resolve) => probe.clos
 
 const state = outside.outsideAgentsState
 const tokenFile = join(userData, 'outside-agents-token')
+const serveSecretFile = join(userData, 'outside-agents-serve-secret')
 const opener = {
   list: async () => [],
   open: async () => {
@@ -112,6 +115,7 @@ try {
   switch (scenario) {
     case 'bind-failure': {
       prefs.outsideAgentsTailscale = true
+      await writeFile(serveSecretFile, OLD_SECRET)
       route = { kind: 'gui', secret: OLD_SECRET }
       await outside.setOutsideAgents(true)
       assert.match(state().error ?? '', /Another app is using port/)
@@ -123,11 +127,13 @@ try {
       await outside.setOutsideAgents(true)
       assert.equal(state().tailscaleServeActive, false)
       outside.stopOutsideAgents()
-      assert.deepEqual(calls, ['probe', 'stop', 'probe'])
+      // No saved secret remains and listener failed to bind, so the second call skips probing.
+      assert.deepEqual(calls, ['probe', 'stop'])
       assert.deepEqual(route, { kind: 'manual' })
       break
     }
     case 'manual': {
+      await writeFile(serveSecretFile, OLD_SECRET)
       route = { kind: 'gui', secret: OLD_SECRET }
       const changed = deferred<void>()
       outside.startOutsideAgents(changed.resolve, opener)
@@ -135,10 +141,20 @@ try {
       assert.deepEqual(calls, ['probe', 'stop'])
       assert.deepEqual(route, { kind: 'none' })
 
-      route = { kind: 'manual' }
+      // A foreign Gui instance's route is never torn down or claimed.
+      route = { kind: 'gui', secret: FOREIGN_SECRET }
       prefs.outsideAgentsTailscale = true
       prefs.outsideAgentsTailscaleTrustSelf = true
       await outside.setOutsideAgents(true)
+      assert.equal(state().tailscaleServeActive, false)
+      assert.equal(state().tailscaleTrustSelfAvailable, false)
+      assert.match(state().tailscaleServeError ?? '', /Another Gui instance/)
+      assert.deepEqual(route, { kind: 'gui', secret: FOREIGN_SECRET })
+      await outside.setOutsideAgentsTailscale(false)
+      assert.deepEqual(route, { kind: 'gui', secret: FOREIGN_SECRET })
+
+      route = { kind: 'manual' }
+      await outside.setOutsideAgentsTailscale(true)
       assert.equal(state().tailscaleServeActive, true)
       assert.equal(state().tailscaleTrustSelfAvailable, false)
       await outside.copyOutsideSetup('t3', true)
@@ -181,6 +197,7 @@ try {
     }
     case 'failed-cleanup': {
       prefs.outsideAgentsTailscale = true
+      await writeFile(serveSecretFile, OLD_SECRET)
       route = { kind: 'gui', secret: OLD_SECRET }
       await outside.setOutsideAgents(true)
       assert.equal(state().tailscaleServeActive, true)

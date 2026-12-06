@@ -391,11 +391,17 @@ export function isTrustedRemoteOrigin(origin: string): boolean {
   return getPrefs().trustedRemoteOrigins.includes(origin)
 }
 
-export function trustRemoteOrigin(origin: string) {
-  if (!isValidRemoteOrigin(origin)) return
+export function trustRemoteOrigin(origin: string): string[] {
+  if (!isValidRemoteOrigin(origin)) return []
   const current = getPrefs().trustedRemoteOrigins
-  if (current.includes(origin)) return
-  setPrefs({ trustedRemoteOrigins: [...current, origin].slice(-MAX_TRUSTED_REMOTE_ORIGINS) })
+  if (current.includes(origin)) return []
+  const combined = [...current, origin]
+  const evicted =
+    combined.length > MAX_TRUSTED_REMOTE_ORIGINS
+      ? combined.slice(0, combined.length - MAX_TRUSTED_REMOTE_ORIGINS)
+      : []
+  setPrefs({ trustedRemoteOrigins: combined.slice(-MAX_TRUSTED_REMOTE_ORIGINS) })
+  return evicted
 }
 
 export function untrustRemoteOrigin(origin: string) {

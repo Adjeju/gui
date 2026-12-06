@@ -22,15 +22,27 @@ const PINNED_HOSTS = new Set(['127.0.0.1', '[::1]'])
  * DevServer's `pinnedUrl`) to Next.js's dev-only resources (`/_next/…`, `/__nextjs…`): the same
  * page as `localhost`. Next.js 16 refuses those, its HMR socket included, to any origin but
  * localhost unless the project lists it in `allowedDevOrigins`, so the page never hydrates.
- * Only same-origin requests; null leaves the Origin as it is.
+ * Only exact same-origin requests (matching normalized scheme, host, port, and initiator) are
+ * rewritten; null leaves the Origin as it is.
  */
-export function nextDevOrigin(url: string, origin: string | undefined): string | null {
-  if (!origin) return null
+export function nextDevOrigin(
+  url: string,
+  origin: string | undefined,
+  initiatorOrigin: string | undefined,
+  expectedOrigin: string | undefined,
+): string | null {
+  if (!origin || !initiatorOrigin || !expectedOrigin) return null
   try {
     const target = new URL(url)
     const from = new URL(origin)
-    if (!PINNED_HOSTS.has(target.hostname) || from.host !== target.host) return null
+    if (!PINNED_HOSTS.has(target.hostname)) return null
     if (!/^(https?|wss?):$/.test(target.protocol) || !/^https?:$/.test(from.protocol)) return null
+    const targetHttpProtocol =
+      target.protocol === 'ws:' ? 'http:' : target.protocol === 'wss:' ? 'https:' : target.protocol
+    const normalizedTargetOrigin = `${targetHttpProtocol}//${target.host}`
+    if (from.origin !== normalizedTargetOrigin) return null
+    if (initiatorOrigin !== from.origin) return null
+    if (expectedOrigin !== from.origin) return null
     if (!target.pathname.includes('/_next/') && !target.pathname.includes('/__nextjs')) return null
     return `${from.protocol}//localhost${from.port ? `:${from.port}` : ''}`
   } catch {

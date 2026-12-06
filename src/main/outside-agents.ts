@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
-import { chmod, readFile } from 'node:fs/promises'
+import { rmSync } from 'node:fs'
+import { chmod, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, clipboard } from 'electron'
 import {
@@ -35,6 +36,8 @@ import { allTabs, lastFocusedWindow } from './window'
 // keeps working; a new one replaces it. Not the Keychain, which would ask the user for access.
 
 const tokenFile = () => join(app.getPath('userData'), 'outside-agents-token')
+/** Persisted per-userData Serve secret so dev and release builds never tear down each other's route. */
+const serveSecretFile = () => join(app.getPath('userData'), 'outside-agents-serve-secret')
 
 /**
  * The port, fixed. An unpackaged build started with GUI_E2E_OUTSIDE_MCP_PORT uses that one
@@ -54,6 +57,8 @@ let stopping = false
 let error: string | null = null
 /** Detected `*.ts.net` DNS name while Tailscale access is enabled; null otherwise */
 let tailscaleHost: string | null = null
+/** Detected Tailscale IPs for this machine (`Self.TailscaleIPs`) while Tailscale access is enabled */
+let tailscaleIps: string[] = []
 /** Detected Tailscale user login for this machine while Tailscale access is enabled; null otherwise */
 let tailscaleUserLogin: string | null = null
 /** Whether `tailscale serve` is currently proxying `port()` on this machine */
@@ -61,6 +66,8 @@ let tailscaleServeActive = false
 /** Ownership survives a failed status probe or cleanup attempt. */
 let serveOwnedByGui = false
 let serveSecret: string | null = null
+/** Secret persisted on disk for this userData instance; undefined until read once. */
+let persistedServeSecret: string | null | undefined
 let serveStart: AbortController | null = null
 /** Error from auto-starting or auto-stopping `tailscale serve`, if any */
 let tailscaleServeError: string | null = null
@@ -167,8 +174,38 @@ function activeTrustedTailscaleUser(): string | null {
     : null
 }
 
+async function readSavedServeSecret(): Promise<string | null> {
+  if (persistedServeSecret !== undefined) return persistedServeSecret
+  try {
+    const saved = (await readFile(serveSecretFile(), 'utf8')).trim()
+    persistedServeSecret = /^[0-9a-f]{32}$/.test(saved) ? saved : null
+  } catch {
+    persistedServeSecret = null
+  }
+  return persistedServeSecret
+}
+
+async function saveServeSecret(secret: string) {
+  persistedServeSecret = secret
+  await writeFileAtomic(serveSecretFile(), secret)
+  await chmod(serveSecretFile(), 0o600)
+}
+
+async function clearSavedServeSecret() {
+  persistedServeSecret = null
+  await rm(serveSecretFile(), { force: true }).catch(() => undefined)
+}
+
+function clearSavedServeSecretSync() {
+  persistedServeSecret = null
+  try {
+    rmSync(serveSecretFile(), { force: true })
+  } catch {}
+}
+
 function clearTailscaleAccess() {
   tailscaleHost = null
+  tailscaleIps = []
   tailscaleUserLogin = null
   tailscaleServeActive = false
   serveSecret = null
@@ -178,18 +215,38 @@ async function stopServeIfOwned(env: NodeJS.ProcessEnv | undefined) {
   if (!serveOwnedByGui) return
   const stopped = await stopTailscaleServe(port(), { env })
   if (stopping) return
-  if (stopped.ok) serveOwnedByGui = false
+  if (stopped.ok) {
+    serveOwnedByGui = false
+    await clearSavedServeSecret()
+  }
   tailscaleServeError = stopped.error
 }
 
 async function syncTailscale() {
+  const savedSecret = await readSavedServeSecret()
+  if (stopping) return
+  // Skip touching the login shell or `tailscale` CLI when Tailscale is off and this instance has no
+  // Serve route of its own to clean up.
+  if ((!server || !tailscaleEnabled()) && !serveOwnedByGui && !savedSecret) {
+    clearTailscaleAccess()
+    tailscaleServeError = null
+    return
+  }
   const env = await getShellEnv().catch(() => undefined)
   if (stopping) return
   lastShellEnv = env
-  // Inspect at launch even with the settings off, in case a crash left Gui's route behind.
   const route = await checkTailscaleServe(port(), { env })
   if (stopping) return
-  if (route) serveOwnedByGui = route.kind === 'gui'
+  const ownedSecret = serveSecret ?? savedSecret
+  const matchesOurs = route?.kind === 'gui' && ownedSecret !== null && route.secret === ownedSecret
+  if (route) {
+    if (matchesOurs) {
+      serveOwnedByGui = true
+    } else if (!serveOwnedByGui && savedSecret) {
+      // Our previously saved route is already gone (or replaced); clear the stale marker.
+      await clearSavedServeSecret()
+    }
+  }
   tailscaleServeError = null
   if (!server || !tailscaleEnabled()) {
     clearTailscaleAccess()
@@ -199,6 +256,7 @@ async function syncTailscale() {
   const detected = await detectTailscaleInfo({ env })
   if (!server || !tailscaleEnabled()) return
   tailscaleHost = detected.host
+  tailscaleIps = detected.host ? detected.ips : []
   tailscaleUserLogin = detected.host ? detected.userLogin : null
   if (!tailscaleHost) {
     clearTailscaleAccess()
@@ -210,19 +268,25 @@ async function syncTailscale() {
     tailscaleServeError = 'Could not check Tailscale Serve status.'
     return
   }
-  if (route.kind === 'manual') {
+  if (route.kind === 'manual' || (route.kind === 'gui' && !matchesOurs)) {
     serveSecret = null
-    tailscaleServeActive = true
+    tailscaleServeActive = route.kind === 'manual'
+    if (route.kind === 'gui') {
+      tailscaleServeError =
+        'Another Gui instance already owns the Tailscale Serve route on this port.'
+    }
     return
   }
-  if (route.kind === 'gui' && route.secret === serveSecret) {
+  if (matchesOurs && serveSecret === route.secret) {
     tailscaleServeActive = true
     return
   }
   tailscaleServeActive = false
   const secret = randomBytes(16).toString('hex')
   serveSecret = secret
-  // The daemon can apply the route before the CLI returns.
+  // Persist ownership before invoking `tailscale serve` so quit or crash can always clean it up.
+  await saveServeSecret(secret)
+  if (stopping || !server || !tailscaleEnabled() || serveSecret !== secret) return
   serveOwnedByGui = true
   const start = new AbortController()
   serveStart = start
@@ -260,6 +324,7 @@ async function startListener() {
         return host ? [host, `${host}:${port()}`] : []
       },
       tailscaleHost: activeTailscaleHost,
+      tailscaleIps: () => (tailscaleEnabled() ? tailscaleIps : []),
       serveSecret: () => serveSecret,
       trustedTailscaleUser: activeTrustedTailscaleUser,
       opener,
@@ -409,6 +474,9 @@ export function stopOutsideAgents() {
   clearTailscaleAccess()
   serveStart?.abort()
   if (serveOwnedByGui) {
-    stopTailscaleServeSync(port(), { env: lastShellEnv, timeoutMs: 1500 })
+    if (stopTailscaleServeSync(port(), { env: lastShellEnv, timeoutMs: 1500 })) {
+      serveOwnedByGui = false
+      clearSavedServeSecretSync()
+    }
   }
 }

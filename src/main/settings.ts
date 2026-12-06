@@ -243,9 +243,11 @@ export async function untrustProject(root: string) {
 /** Closes any open remote preview for `origin` and requires approval again next time. */
 export async function untrustRemoteOrigin(origin: string) {
   removeTrustedRemoteOrigin(origin)
-  for (const tab of allTabs()) {
-    if (tab.remoteOrigin === origin) void tab.closeProject()
-  }
+  await Promise.all(
+    allTabs()
+      .filter((tab) => tab.remoteOrigin === origin)
+      .map((tab) => tab.closeProject()),
+  )
   await clearRemoteOriginStorage(origin)
   await refreshSettings()
 }

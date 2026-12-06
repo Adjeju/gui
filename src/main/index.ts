@@ -423,7 +423,10 @@ const outsideOpener: OutsideOpener = {
           ? openBoardInTab(path, tab, { holdChat: true })
           : openProjectInTab(path, () => tab, { holdChat: true }),
       knownRemoteOrigin: isTrustedRemoteOrigin,
-      trustRemoteOrigin,
+      trustRemoteOrigin: async (origin) => {
+        const evicted = trustRemoteOrigin(origin)
+        await Promise.all(evicted.map((oldOrigin) => untrustRemoteOrigin(oldOrigin)))
+      },
       openRemote: (tab, remote) => openRemoteInTab(remote, tab),
     }),
 }
@@ -1680,7 +1683,16 @@ function lockDownSessions() {
     (details, callback) => {
       const { requestHeaders } = details
       const key = Object.keys(requestHeaders).find((name) => name.toLowerCase() === 'origin')
-      const origin = key ? nextDevOrigin(details.url, requestHeaders[key]) : null
+      const wcId = details.webContentsId
+      const expectedOrigin =
+        typeof wcId === 'number'
+          ? allTabs()
+              .map((tab) => tab.devServerOriginFor(wcId))
+              .find((origin) => origin !== undefined)
+          : undefined
+      const origin = key
+        ? nextDevOrigin(details.url, requestHeaders[key], details.initiatorOrigin, expectedOrigin)
+        : null
       if (key && origin) requestHeaders[key] = origin
       callback({ requestHeaders })
     },

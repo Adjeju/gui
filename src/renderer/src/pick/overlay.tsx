@@ -167,17 +167,20 @@ export function PickOverlay() {
   }
 
   const saveNote = (id: string, value: string) => {
+    gui.setPickNoteDraft(null)
     gui.setPickNote(id, value)
     setEditingId(null)
   }
 
   const submitNote = (id: string, value: string) => {
+    gui.setPickNoteDraft(null)
     gui.setPickNote(id, value)
     gui.submitPickFeedback()
     setEditingId(null)
   }
 
   const dismissNote = (saveChanges: boolean) => {
+    gui.setPickNoteDraft(null)
     const current = editingRef.current
     if (saveChanges && current.id) {
       const prev = state.picked.find((each) => each.id === current.id)
@@ -344,11 +347,15 @@ export function PickOverlay() {
           value={draft}
           autoNote={state.autoNote === true}
           feedbackListening={state.feedbackListening === true}
-          onChange={setDraft}
+          onChange={(value) => {
+            setDraft(value)
+            gui.setPickNoteDraft({ id: editingPick.id, text: value })
+          }}
           onSave={(note) => saveNote(editingPick.id, note)}
           onSubmit={(note) => submitNote(editingPick.id, note)}
           onCancel={() => dismissNote(false)}
           onRemove={() => {
+            gui.setPickNoteDraft(null)
             setEditingId(null)
             gui.removePick(editingPick.id)
           }}
