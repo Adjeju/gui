@@ -276,6 +276,8 @@ const api: GuiApi = {
   copyOutsideSetup: (client, remote) => legacyInvoke(Invoke.copyOutsideSetup, client, remote),
   copyOutsideToken: () => legacyInvoke(Invoke.copyOutsideToken),
   copyOutsideTailscaleCommand: (kind) => legacyInvoke(Invoke.copyOutsideTailscaleCommand, kind),
+  installCli: () => legacyInvoke(Invoke.installCli),
+  removeAgentSkill: () => legacyInvoke(Invoke.removeAgentSkill),
 }
 
 contextBridge.exposeInMainWorld('gui', api)

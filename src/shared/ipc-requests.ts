@@ -69,6 +69,8 @@ export interface AllIpcRequests {
   [Invoke.copyOutsideSetup]: Contract<'copyOutsideSetup'>
   [Invoke.copyOutsideToken]: Contract<'copyOutsideToken'>
   [Invoke.copyOutsideTailscaleCommand]: Contract<'copyOutsideTailscaleCommand'>
+  [Invoke.installCli]: Contract<'installCli'>
+  [Invoke.removeAgentSkill]: Contract<'removeAgentSkill'>
   [Invoke.boardChatCover]: Contract<'boardChatCover'>
   [Invoke.boardSharpen]: Contract<'boardSharpen'>
   [Invoke.getRulers]: Contract<'getRulers'>

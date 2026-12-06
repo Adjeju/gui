@@ -1622,6 +1622,26 @@ export interface SettingsState {
   notifyWhenWaiting: boolean
   /** Agents outside Gui may use its tools (main/outside-agents.ts) */
   outsideAgents: OutsideAgentsState
+  /** The `gui` shell command and open-in-gui agent skill (main/cli-install.ts) */
+  cli: CliInstallState
+}
+
+export interface CliInstallState {
+  /** Whether this OS and build support installing the `gui` command */
+  supported: boolean
+  /** Where the `gui` command is linked or written (e.g. `/usr/local/bin/gui`) */
+  path: string
+  /** Whether Gui's `gui` command is currently installed at `path` */
+  installed: boolean
+  /** Whether Gui's `open-in-gui` agent skill is installed in `~/.agents/skills/open-in-gui` */
+  skillInstalled: boolean
+}
+
+export interface CliActionResult {
+  /** True when the user cancelled a system password prompt or replace confirmation */
+  cancelled?: boolean
+  /** Plain-language result or PATH note to show inline in Settings */
+  message?: string
 }
 
 /** An agent the user runs outside Gui, which Settings shows how to connect. */

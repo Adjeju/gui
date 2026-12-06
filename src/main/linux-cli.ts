@@ -5,7 +5,7 @@ export const LINUX_LAUNCHER_PREFIX = '#!/bin/sh\nGUI_EXECUTABLE='
 
 const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
 
-async function isGuiLauncher(target: string) {
+export async function isGuiLauncher(target: string) {
   const existing = await lstat(target).catch(() => null)
   if (!existing) return null
   if (!existing.isFile()) return false

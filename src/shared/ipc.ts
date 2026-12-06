@@ -15,6 +15,7 @@ import type {
   ChatShape,
   ChatSnapshot,
   ChatSummary,
+  CliActionResult,
   CustomAgentEntry,
   DrawerTab,
   GuideStrips,
@@ -110,6 +111,8 @@ export const Invoke = {
   copyOutsideSetup: 'settings:outside-setup',
   copyOutsideToken: 'settings:outside-token-copy',
   copyOutsideTailscaleCommand: 'settings:outside-tailscale-command-copy',
+  installCli: 'settings:cli-install',
+  removeAgentSkill: 'settings:cli-remove-skill',
   boardChatCover: 'board:chat-cover',
   boardSharpen: 'board:sharpen',
   getRulers: 'rulers:get',
@@ -942,6 +945,10 @@ export interface GuiApi {
   copyOutsideToken(): Promise<void>
   /** Puts the `tailscale serve` start or stop command on the clipboard */
   copyOutsideTailscaleCommand(kind: 'serve' | 'off'): Promise<void>
+  /** Installs the `gui` command and open-in-gui agent skill (may prompt for admin privileges on macOS) */
+  installCli(): Promise<CliActionResult>
+  /** Removes Gui's installed open-in-gui agent skill, leaving user-created skills untouched */
+  removeAgentSkill(): Promise<CliActionResult>
   /** An error in one of Gui's own windows, for a crash report (main decides whether to send it) */
   reportError(error: { message: string; stack?: string }): void
   /** Adds or replaces a custom agent; rejects with a message when the entry is invalid */

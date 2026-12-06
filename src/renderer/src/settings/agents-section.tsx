@@ -19,6 +19,7 @@ import { Card, List, ListItem } from '../lib/surface'
 import { Button, Code, SegmentedControl, Switch } from '../lib/ui'
 import { AgentRow } from './agent-row'
 import { AgentStatusLabel } from './agent-status'
+import { CliSection } from './cli-section'
 import { CustomAgentForm } from './custom-agent-form'
 import { OutsideAgentsSection } from './outside-agents-section'
 import { GroupAction, SettingsGroup } from './settings-group'
@@ -155,6 +156,8 @@ export function AgentsSection({ settings }: { settings: SettingsState }) {
       </SettingsGroup>
 
       <OutsideAgentsSection settings={settings} />
+
+      <CliSection settings={settings} />
     </>
   )
 }

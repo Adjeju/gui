@@ -7,9 +7,8 @@ import {
   rmSync,
   statSync,
 } from 'node:fs'
-import { mkdir, readFile, realpath, rm, stat, symlink } from 'node:fs/promises'
-import { basename, delimiter, dirname, join, resolve } from 'node:path'
-import { promisify } from 'node:util'
+import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 import {
   app,
   BrowserWindow,
@@ -110,6 +109,12 @@ import {
 import { boardSharpen, registerBoardIpc } from './board-ipc'
 import { offersChoice } from './chat'
 import { isImageAsset } from './chat-image-assets'
+import {
+  installCliFromMenu,
+  installCliFromSettings,
+  removeAgentSkillFromMenu,
+  removeAgentSkillFromSettings,
+} from './cli-install'
 import { cloneRepo, parseRepo } from './clone'
 import { errorReport, sendCrashReport, watchAppEnding } from './crash-reports'
 import { openExternal } from './desktop-open'
@@ -126,7 +131,6 @@ import {
   stringRequestArgs,
 } from './ipc-handler'
 import { stopKeepAwake, watchKeepAwake } from './keep-awake'
-import { installLinuxLauncher } from './linux-cli'
 import { isLoopback } from './loopback'
 import { preloadMcpSdk } from './mcp-server'
 import { chatWillHide, terminalWillHide } from './menu-toggles'
@@ -155,7 +159,6 @@ import {
   setPrefs,
   trustRemoteOrigin,
 } from './prefs'
-import { execFile } from './process'
 import { finishEndingSync } from './process-groups'
 import { findWorkspaceRoot } from './project'
 import { loadRecent } from './recent'
@@ -712,129 +715,6 @@ async function openOrShow(root: string) {
   focusWindow(win.win, { steal: true })
 }
 
-/** Where the `gui` command lives: on PATH for zsh and bash on every Mac. */
-const CLI_LINK = IS_MAC ? '/usr/local/bin/gui' : join(app.getPath('home'), '.local', 'bin', 'gui')
-const execFileAsync = promisify(execFile)
-
-/** The `gui` script inside this copy of Gui. */
-const cliScript = () =>
-  app.isPackaged ? join(process.resourcesPath, 'bin', 'gui') : join(app.getAppPath(), 'bin', 'gui')
-
-/**
- * Runs `gui skill setup` or `gui skill remove`, which install or remove the skill that
- * teaches coding agents to open projects in Gui (bin/gui), and returns what it says it did.
- * The script only touches a copy carrying Gui's marker, so the user's own skill stays.
- */
-function runSkillCommand(action: 'setup' | 'remove') {
-  return new Promise<string>((resolve, reject) => {
-    execFile(
-      '/bin/sh',
-      [cliScript(), 'skill', action],
-      { env: { ...process.env, HOME: app.getPath('home') } },
-      (error, stdout, stderr) => {
-        if (error) reject(new Error(String(stderr).trim() || error.message))
-        else resolve(String(stdout).trim())
-      },
-    )
-  })
-}
-
-/**
- * Links `gui` into /usr/local/bin, asking for an administrator password if it must, then
- * installs the open-in-gui agent skill so coding agents know the command is there. Says so,
- * skill included, before it does either.
- */
-async function installCli() {
-  if (IS_WINDOWS) {
-    dialog.showErrorBox(
-      "Couldn't install the gui command",
-      "The gui command isn't available on Windows yet.",
-    )
-    return
-  }
-  if (!IS_MAC && !app.isPackaged) {
-    dialog.showErrorBox(
-      "Couldn't install the gui command",
-      'Install a packaged build of Gui, such as the AppImage, to use the gui command.',
-    )
-    return
-  }
-  const { response } = await dialog.showMessageBox({
-    type: 'question',
-    message: "Install the 'gui' command?",
-    detail:
-      'Run gui in a project folder to open it here and start its dev server. It also adds an open-in-gui skill for your agents to ~/.agents/skills and ~/.claude/skills.',
-    buttons: ['Install', 'Cancel'],
-    defaultId: 0,
-    cancelId: 1,
-  })
-  if (response !== 0) return
-  const script = cliScript()
-  try {
-    if (!IS_MAC) {
-      if (!(await installLinuxCli(script))) return
-    } else
-      try {
-        await mkdir(dirname(CLI_LINK), { recursive: true })
-        await rm(CLI_LINK, { force: true })
-        await symlink(script, CLI_LINK)
-      } catch {
-        const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
-        const command = `mkdir -p ${quote(dirname(CLI_LINK))} && ln -sf ${quote(script)} ${quote(CLI_LINK)}`
-        const appleScript = `do shell script "${command.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}" with administrator privileges`
-        await execFileAsync('/usr/bin/osascript', ['-e', appleScript])
-      }
-  } catch (error) {
-    // Cancelling the password prompt is the user's choice, not a failure.
-    if (error instanceof Error && error.message.includes('User canceled')) return
-    dialog.showErrorBox(
-      "Couldn't install the gui command",
-      error instanceof Error ? error.message : String(error),
-    )
-    return
-  }
-  const skill = await runSkillCommand('setup').catch(
-    (error: unknown) =>
-      `Couldn't install the agent skill: ${error instanceof Error ? error.message : String(error)}`,
-  )
-  await dialog.showMessageBox({
-    message: "Installed the 'gui' command",
-    detail: [
-      'In a new terminal window, run gui in a project folder to open it here and start its dev server.',
-      ...(IS_MAC ? [] : await linuxPathHint()),
-      skill,
-    ].join('\n\n'),
-  })
-}
-
-function installLinuxCli(script: string) {
-  return installLinuxLauncher({
-    target: CLI_LINK,
-    executable: process.env.APPIMAGE || process.execPath,
-    script,
-    confirmReplace: async () => {
-      const { response } = await dialog.showMessageBox({
-        type: 'warning',
-        message: `Replace ${CLI_LINK}?`,
-        detail: "A gui command that Gui didn't install is already there. Replacing it deletes it.",
-        buttons: ['Replace', 'Cancel'],
-        defaultId: 1,
-        cancelId: 1,
-      })
-      return response === 0
-    },
-  })
-}
-
-async function linuxPathHint() {
-  const dir = dirname(CLI_LINK)
-  const path = (await getShellEnv()).PATH?.split(delimiter) ?? []
-  if (path.includes(dir)) return []
-  return [
-    `${dir} isn't on your PATH yet. Add it in your shell's profile, for example: export PATH="$HOME/.local/bin:$PATH"`,
-  ]
-}
-
 function folderFromArgs(argv: readonly string[], cwd: string) {
   if (!app.isPackaged) return null
   for (const arg of argv.slice(1).reverse()) {
@@ -845,27 +725,6 @@ function folderFromArgs(argv: readonly string[], cwd: string) {
     } catch {}
   }
   return null
-}
-
-/** Removes the open-in-gui agent skill, if Gui installed it. */
-async function removeAgentSkill() {
-  // Nothing to remove: Windows can't install it yet (installCli).
-  if (IS_WINDOWS) {
-    await dialog.showMessageBox({
-      message: 'The open-in-gui agent skill',
-      detail: "The agent skill isn't available on Windows yet.",
-    })
-    return
-  }
-  try {
-    const detail = await runSkillCommand('remove')
-    await dialog.showMessageBox({ message: 'The open-in-gui agent skill', detail })
-  } catch (error) {
-    dialog.showErrorBox(
-      "Couldn't remove the agent skill",
-      error instanceof Error ? error.message : String(error),
-    )
-  }
 }
 
 /** From the menu bar: the focused window, or the last one, or a new one. */
@@ -1508,6 +1367,16 @@ function registerIpc() {
   handleSettings(Invoke.copyOutsideTailscaleCommand, (_event, kind) =>
     kind === 'serve' || kind === 'off' ? copyOutsideTailscaleCommand(kind) : undefined,
   )
+  handleSettings(Invoke.installCli, async () => {
+    const result = await installCliFromSettings()
+    if (!result.cancelled) await refreshSettings()
+    return result
+  })
+  handleSettings(Invoke.removeAgentSkill, async () => {
+    const result = await removeAgentSkillFromSettings()
+    await refreshSettings()
+    return result
+  })
   onAppUi(Send.openSettings, (section) =>
     openSettings(
       SECTIONS.includes(section as SettingsSection) ? (section as SettingsSection) : undefined,
@@ -2148,8 +2017,14 @@ function buildMenu() {
         {
           label: "'gui' Command",
           submenu: [
-            { label: "Install 'gui' Command…", click: () => void installCli() },
-            { label: 'Remove Agent Skill…', click: () => void removeAgentSkill() },
+            {
+              label: "Install 'gui' Command…",
+              click: () => void installCliFromMenu(() => void refreshSettings()),
+            },
+            {
+              label: 'Remove Agent Skill…',
+              click: () => void removeAgentSkillFromMenu(() => void refreshSettings()),
+            },
           ],
         },
         { type: 'separator' },

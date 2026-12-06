@@ -14,6 +14,7 @@ import {
 import { agentHealth } from './agent-status'
 import { customAgentEntries, deleteCustomAgent, saveCustomAgent } from './agents'
 import { clearUsage } from './analytics'
+import { cliInstallState } from './cli-install'
 import { archiveStoredChat, historyFile } from './history'
 import { windowChrome } from './os'
 import { outsideAgentsState, refreshOutsideTailscale } from './outside-agents'
@@ -110,11 +111,12 @@ export async function getSettings(sender: WebContents): Promise<SettingsState> {
 
 async function buildState(): Promise<SettingsState> {
   const prefs = getPrefs()
-  const [custom, trustedProjects, startCommands, recentProjects] = await Promise.all([
+  const [custom, trustedProjects, startCommands, recentProjects, cli] = await Promise.all([
     customAgentEntries(),
     listTrusted(),
     listStartCommands(),
     loadRecent(),
+    cliInstallState(),
   ])
   return {
     agents: agentHealth.list(),
@@ -136,6 +138,7 @@ async function buildState(): Promise<SettingsState> {
     keepAwakeMode: prefs.keepAwakeMode,
     notifyWhenWaiting: prefs.notifyWhenWaiting,
     outsideAgents: outsideAgentsState(),
+    cli,
   }
 }
 

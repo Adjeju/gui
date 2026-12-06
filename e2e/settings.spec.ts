@@ -1,4 +1,13 @@
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import type { SettingsState } from '../src/shared/types'
@@ -232,4 +241,60 @@ test('settings switches agents, edits custom agents, and manages projects', asyn
   expect(menus.length).toBeGreaterThan(2)
   const unchanged = menus.flatMap((menu, i) => (i > 0 && menu === menus[i - 1] ? [i] : []))
   expect(unchanged, 'rebuilds that change nothing').toEqual([])
+})
+
+test('installs the gui command and removes the agent skill from Settings', async ({ launch }) => {
+  test.skip(process.platform !== 'darwin', 'Unpackaged CLI install runs via macOS symlink path')
+  const scratch = mkdtempSync(join(tmpdir(), 'gui-e2e-cli-'))
+  const cliLink = join(scratch, 'bin', 'gui')
+  const cliHome = join(scratch, 'home')
+  try {
+    const session = await launch({
+      fixture: 'vite',
+      env: {
+        GUI_E2E_CLI_LINK: cliLink,
+        GUI_E2E_CLI_HOME: cliHome,
+      },
+    })
+    await session.chrome.evaluate(() => window.gui.openSettings('agents'))
+    const page = await settingsPage(session)
+
+    const section = page.locator('section', {
+      has: page.getByRole('heading', { name: 'CLI' }),
+    })
+    await expect(section).toBeVisible()
+    const installButton = section.getByRole('button', { name: 'Install', exact: true })
+    await expect(installButton).toBeVisible()
+    await expect(section.getByRole('button', { name: 'Uninstall' })).toHaveCount(0)
+
+    await installButton.click()
+    await settingsWhere(
+      page,
+      'cli command and agent skill installed',
+      (s) => s.cli.installed && s.cli.skillInstalled,
+    )
+    expect(lstatSync(cliLink).isSymbolicLink()).toBe(true)
+    expect(existsSync(join(cliHome, '.agents', 'skills', 'open-in-gui', 'SKILL.md'))).toBe(true)
+    expect(lstatSync(join(cliHome, '.claude', 'skills', 'open-in-gui')).isSymbolicLink()).toBe(true)
+
+    await expect(section.getByText('Installed', { exact: true })).toBeVisible()
+    await expect(section.getByRole('button', { name: 'Reinstall', exact: true })).toBeVisible()
+    const uninstallButton = section.getByRole('button', { name: 'Uninstall', exact: true })
+    await expect(uninstallButton).toBeVisible()
+    await expect(section.getByRole('status')).toContainText('run gui in a project folder')
+    await section.scrollIntoViewIfNeeded()
+    await shot(page, 'cli-installed')
+
+    await uninstallButton.click()
+    await settingsWhere(
+      page,
+      'agent skill removed while cli stays installed',
+      (s) => s.cli.installed && !s.cli.skillInstalled,
+    )
+    expect(existsSync(join(cliHome, '.agents', 'skills', 'open-in-gui', 'SKILL.md'))).toBe(false)
+    await expect(section.getByRole('button', { name: 'Uninstall' })).toHaveCount(0)
+    await expect(section.getByRole('status')).toContainText('Removed')
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
 })
