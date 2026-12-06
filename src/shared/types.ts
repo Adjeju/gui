@@ -1662,6 +1662,8 @@ export interface OutsideAgentsState {
   tailscaleUserLogin: string | null
   /** Opt-in: skip bearer token for Tailscale Serve requests signed in as `tailscaleUserLogin` */
   tailscaleTrustSelf: boolean
+  /** Whether Gui's Serve route can authenticate requests from the detected Tailscale account */
+  tailscaleTrustSelfAvailable: boolean
   /** Whether `tailscale serve` is currently proxying `port` on this machine */
   tailscaleServeActive: boolean
   /** Error from auto-starting or auto-stopping `tailscale serve`, if any */

@@ -11,14 +11,18 @@ export function outsideMcpUrl(port: number, tailscaleHost?: string | null) {
   return tailscaleHost ? `https://${tailscaleHost}:${port}/mcp` : `http://127.0.0.1:${port}/mcp`
 }
 
-/** One-line Tailscale Serve command exposing Gui's loopback MCP server over HTTPS on the tailnet. */
+/** Manual Serve setup, with bearer-token auth at Gui's plain loopback MCP endpoint. */
 export function tailscaleServeCommand(port: number) {
   return `tailscale serve --bg --https=${port} http://127.0.0.1:${port}`
 }
 
-/** Stops the persistent Tailscale Serve route for Gui's loopback MCP port. */
+/** Stops the root route without removing other mounts on the same port. */
+export function tailscaleServeOffArgs(port: number) {
+  return ['serve', `--https=${port}`, '--set-path=/', 'off']
+}
+
 export function tailscaleServeOffCommand(port: number) {
-  return `tailscale serve --https=${port} off`
+  return ['tailscale', ...tailscaleServeOffArgs(port)].join(' ')
 }
 
 /**

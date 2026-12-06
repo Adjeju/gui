@@ -1,3 +1,4 @@
+import { tailscaleServeOffArgs } from '../shared/outside-setup'
 import { IS_MAC } from '../shared/platform'
 import { execFile, execFileSync } from './process'
 
@@ -119,7 +120,17 @@ export function parseTailscaleStatus(output: string): string | null {
   return parseTailscaleInfo(output).host
 }
 
-function isLocalProxyForPort(proxy: unknown, port: number): boolean {
+export type TailscaleServeRoute = { kind: 'none' | 'manual' } | { kind: 'gui'; secret: string }
+
+function secretFromProxy(proxy: unknown, port: number): string | null {
+  if (typeof proxy !== 'string') return null
+  const prefix = `http://127.0.0.1:${port}/ts/`
+  if (!proxy.startsWith(prefix)) return null
+  const secret = proxy.slice(prefix.length)
+  return /^[a-zA-Z0-9_-]+$/.test(secret) ? secret : null
+}
+
+function isManualProxy(proxy: unknown, port: number): boolean {
   if (typeof proxy !== 'string') return false
   const trimmed = proxy.trim()
   if (!trimmed) return false
@@ -129,35 +140,48 @@ function isLocalProxyForPort(proxy: unknown, port: number): boolean {
     const host = url.hostname.toLowerCase()
     if (host !== '127.0.0.1' && host !== 'localhost') return false
     const effectivePort = url.port ? Number(url.port) : url.protocol === 'https:' ? 443 : 80
-    return effectivePort === port
+    return (
+      effectivePort === port &&
+      url.pathname === '/' &&
+      !url.search &&
+      !url.hash &&
+      !url.username &&
+      !url.password
+    )
   } catch {
     return false
   }
 }
 
 /**
- * Checks whether `tailscale serve status --json` output shows an active HTTPS handler on `port`
- * proxying to `127.0.0.1:<port>` (or `localhost:<port>`).
+ * Finds a Gui-owned or manual proxy on this HTTPS port. Null means the probe is invalid,
+ * distinct from a valid status with no matching route.
  */
-export function parseTailscaleServeStatus(output: string, port: number): boolean {
-  if (!Number.isInteger(port) || port <= 0 || port > 65_535) return false
+export function parseTailscaleServeStatus(
+  output: string,
+  port: number,
+): TailscaleServeRoute | null {
+  if (!Number.isInteger(port) || port <= 0 || port > 65_535) return null
   try {
     const parsed = JSON.parse(output) as {
-      TCP?: Record<string, { HTTPS?: unknown } | null | undefined> | null
+      TCP?: Record<string, { HTTP?: unknown; HTTPS?: unknown } | null | undefined> | null
       Web?: Record<
         string,
         | { Handlers?: Record<string, { Proxy?: unknown } | null | undefined> | null }
         | null
         | undefined
       > | null
-    }
-    if (!parsed || typeof parsed !== 'object') return false
-    if (parsed.TCP && typeof parsed.TCP === 'object' && Object.hasOwn(parsed.TCP, String(port))) {
-      if (parsed.TCP[String(port)]?.HTTPS === false) return false
-    }
+    } | null
+    // Tailscale serializes an unconfigured Serve as JSON null.
+    if (parsed === null) return { kind: 'none' }
+    if (typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const transport = parsed.TCP?.[String(port)]
+    if (transport?.HTTPS === false || transport?.HTTP === true) return { kind: 'none' }
     const web = parsed.Web
-    if (!web || typeof web !== 'object') return false
+    if (web == null) return { kind: 'none' }
+    if (typeof web !== 'object' || Array.isArray(web)) return null
     const suffix = `:${port}`
+    let manual = false
     for (const [hostPort, entry] of Object.entries(web)) {
       const matchesPort = hostPort.endsWith(suffix) || (port === 443 && !hostPort.includes(':'))
       if (!matchesPort) continue
@@ -165,12 +189,14 @@ export function parseTailscaleServeStatus(output: string, port: number): boolean
       if (!handlers || typeof handlers !== 'object') continue
       for (const [mount, handler] of Object.entries(handlers)) {
         if (mount !== '/' && mount !== '/mcp' && mount !== '/mcp/') continue
-        if (isLocalProxyForPort(handler?.Proxy, port)) return true
+        const secret = mount === '/' ? secretFromProxy(handler?.Proxy, port) : null
+        if (secret) return { kind: 'gui', secret }
+        if (isManualProxy(handler?.Proxy, port)) manual = true
       }
     }
-    return false
+    return { kind: manual ? 'manual' : 'none' }
   } catch {
-    return false
+    return null
   }
 }
 
@@ -178,6 +204,7 @@ export interface DetectTailscaleOptions {
   timeoutMs?: number
   env?: NodeJS.ProcessEnv
   commands?: readonly string[]
+  signal?: AbortSignal
 }
 
 interface ExecTailscaleResult {
@@ -197,6 +224,7 @@ function execTailscaleOnce(
   args: readonly string[],
   timeoutMs: number,
   env?: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
 ): Promise<ExecTailscaleResult> {
   return new Promise((resolve) => {
     try {
@@ -207,6 +235,7 @@ function execTailscaleOnce(
           timeout: timeoutMs,
           maxBuffer: 1024 * 1024,
           ...(env ? { env } : {}),
+          ...(signal ? { signal } : {}),
         },
         (error, stdout, stderr) => {
           if (error) {
@@ -256,8 +285,8 @@ async function runTailscale(
     errorMessage: 'Tailscale CLI was not found.',
   }
   for (const command of commands) {
-    last = await execTailscaleOnce(command, args, timeoutMs, options.env)
-    if (last.ok || !last.missing) return last
+    last = await execTailscaleOnce(command, args, timeoutMs, options.env, options.signal)
+    if (last.ok || !last.missing || options.signal?.aborted) return last
   }
   return last
 }
@@ -270,9 +299,11 @@ function firstErrorLine(detail: string, fallback: string): string {
   return line ? line.slice(0, 240) : fallback
 }
 
-function formatServeStartError(result: ExecTailscaleResult): string {
+function formatServeStartError(result: ExecTailscaleResult, secret: string): string {
   if (result.missing) return 'Tailscale CLI was not found.'
-  const detail = (result.stderr || result.stdout || result.errorMessage || '').trim()
+  const detail = (result.stderr || result.stdout || result.errorMessage || '')
+    .replaceAll(secret, '[redacted]')
+    .trim()
   const enableUrl = /https:\/\/login\.tailscale\.com\/[^\s"'<>]+/i.exec(detail)?.[0]
   if (
     (/\b(?:https|cert(?:ificate)?s?)\b/i.test(detail) &&
@@ -310,23 +341,24 @@ export async function detectTailscaleHost(
 }
 
 /**
- * Starts a persistent Tailscale Serve HTTPS proxy on `port` forwarding to `http://127.0.0.1:<port>`.
+ * Starts a persistent Tailscale Serve HTTPS proxy through Gui's private upstream path.
  * Never throws; returns a friendly error if HTTPS certificates aren't enabled in Tailscale DNS.
  */
 export async function startTailscaleServe(
   port: number,
+  secret: string,
   options: DetectTailscaleOptions = {},
 ): Promise<TailscaleCommandResult> {
   if (!Number.isInteger(port) || port <= 0 || port > 65_535) {
     return { ok: false, error: 'Invalid port.' }
   }
   const result = await runTailscale(
-    ['serve', '--bg', `--https=${port}`, `http://127.0.0.1:${port}`],
+    ['serve', '--bg', `--https=${port}`, `http://127.0.0.1:${port}/ts/${secret}`],
     options,
     SERVE_TIMEOUT_MS,
   )
   if (result.ok) return { ok: true, error: null }
-  return { ok: false, error: formatServeStartError(result) }
+  return { ok: false, error: formatServeStartError(result, secret) }
 }
 
 /**
@@ -339,7 +371,7 @@ export async function stopTailscaleServe(
   if (!Number.isInteger(port) || port <= 0 || port > 65_535) {
     return { ok: false, error: 'Invalid port.' }
   }
-  const result = await runTailscale(['serve', `--https=${port}`, 'off'], options, SERVE_TIMEOUT_MS)
+  const result = await runTailscale(tailscaleServeOffArgs(port), options, SERVE_TIMEOUT_MS)
   if (result.ok) return { ok: true, error: null }
   if (result.missing) return { ok: false, error: 'Tailscale CLI was not found.' }
   const detail = (result.stderr || result.stdout || result.errorMessage || '').trim()
@@ -356,7 +388,7 @@ export function stopTailscaleServeSync(port: number, options: DetectTailscaleOpt
   const commands = options.commands ?? (IS_MAC ? ['tailscale', MAC_TAILSCALE_CLI] : ['tailscale'])
   for (const command of commands) {
     try {
-      execFileSync(command, ['serve', `--https=${port}`, 'off'], {
+      execFileSync(command, tailscaleServeOffArgs(port), {
         timeout,
         stdio: 'ignore',
         ...(options.env ? { env: options.env } : {}),
@@ -370,15 +402,14 @@ export function stopTailscaleServeSync(port: number, options: DetectTailscaleOpt
 }
 
 /**
- * Checks whether Tailscale Serve is currently proxying HTTPS `port` to loopback `port`.
- * Never throws.
+ * Checks which Serve proxy is on the port. Null means its status could not be determined.
  */
 export async function checkTailscaleServe(
   port: number,
   options: DetectTailscaleOptions = {},
-): Promise<boolean> {
-  if (!Number.isInteger(port) || port <= 0 || port > 65_535) return false
+): Promise<TailscaleServeRoute | null> {
+  if (!Number.isInteger(port) || port <= 0 || port > 65_535) return null
   const result = await runTailscale(['serve', 'status', '--json'], options, DEFAULT_TIMEOUT_MS)
-  if (!result.ok) return false
+  if (!result.ok) return null
   return parseTailscaleServeStatus(result.stdout, port)
 }

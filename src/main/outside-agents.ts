@@ -46,7 +46,10 @@ function port() {
 }
 
 let token: string | null = null
+let tokenUpdate: Promise<string> | null = null
 let server: RunningOutsideServer | null = null
+let listenerStart: AbortController | null = null
+let stopping = false
 /** Why the server isn't listening while the setting is on (the port is taken) */
 let error: string | null = null
 /** Detected `*.ts.net` DNS name while Tailscale access is enabled; null otherwise */
@@ -55,10 +58,12 @@ let tailscaleHost: string | null = null
 let tailscaleUserLogin: string | null = null
 /** Whether `tailscale serve` is currently proxying `port()` on this machine */
 let tailscaleServeActive = false
+/** Ownership survives a failed status probe or cleanup attempt. */
+let serveOwnedByGui = false
+let serveSecret: string | null = null
+let serveStart: AbortController | null = null
 /** Error from auto-starting or auto-stopping `tailscale serve`, if any */
 let tailscaleServeError: string | null = null
-/** True when Tailscale (or outside agents while Tailscale was on) was just switched off */
-let pendingServeStop = false
 /** Last resolved login-shell env, kept for synchronous Serve teardown on app quit. */
 let lastShellEnv: NodeJS.ProcessEnv | undefined
 /** Starting and stopping happen one at a time, in the order asked. */
@@ -84,8 +89,24 @@ async function makeToken(): Promise<string> {
   await writeFileAtomic(tokenFile(), fresh)
   // writeFileAtomic makes it owner-only; this keeps it so if the file was there before.
   await chmod(tokenFile(), 0o600)
-  token = fresh
   return fresh
+}
+
+function updateToken(update: () => Promise<string>): Promise<string> {
+  const next = tokenUpdate ? tokenUpdate.then(update, update) : update()
+  const pending = next
+    .then((saved) => (token = saved))
+    .finally(() => {
+      if (tokenUpdate === pending) tokenUpdate = null
+    })
+  tokenUpdate = pending
+  return pending
+}
+
+function currentToken(): Promise<string> {
+  if (tokenUpdate) return tokenUpdate
+  if (token) return Promise.resolve(token)
+  return updateToken(async () => (await readToken()) ?? (await makeToken()))
 }
 
 /** The opening in the focused Gui window (or the one focused last), as a call comes in. */
@@ -118,162 +139,179 @@ function openTargets(): OpenOutsideTab[] {
   return list
 }
 
+function outsideEnabled(): boolean {
+  return !stopping && getPrefs().outsideAgents
+}
+
+function tailscaleEnabled(): boolean {
+  return outsideEnabled() && getPrefs().outsideAgentsTailscale
+}
+
 function activeTailscaleHost(): string | null {
-  const prefs = getPrefs()
-  return prefs.outsideAgents && prefs.outsideAgentsTailscale ? tailscaleHost : null
+  return tailscaleEnabled() ? tailscaleHost : null
+}
+
+function tailscaleTrustSelfAvailable(): boolean {
+  return (
+    tailscaleEnabled() &&
+    tailscaleServeActive &&
+    serveOwnedByGui &&
+    serveSecret !== null &&
+    tailscaleUserLogin !== null
+  )
 }
 
 function activeTrustedTailscaleUser(): string | null {
-  const prefs = getPrefs()
-  return prefs.outsideAgents &&
-    prefs.outsideAgentsTailscale &&
-    prefs.outsideAgentsTailscaleTrustSelf &&
-    tailscaleHost !== null &&
-    tailscaleUserLogin !== null
+  return tailscaleTrustSelfAvailable() && getPrefs().outsideAgentsTailscaleTrustSelf
     ? tailscaleUserLogin
     : null
 }
 
-async function stopServeIfActive() {
-  const wasActive = tailscaleServeActive
-  const env = await getShellEnv().catch(() => undefined)
-  lastShellEnv = env
-  const shouldStop = wasActive || (await checkTailscaleServe(port(), { env }))
-  if (!shouldStop) {
-    tailscaleServeActive = false
-    tailscaleServeError = null
-    return
-  }
+function clearTailscaleAccess() {
+  tailscaleHost = null
+  tailscaleUserLogin = null
+  tailscaleServeActive = false
+  serveSecret = null
+}
+
+async function stopServeIfOwned(env: NodeJS.ProcessEnv | undefined) {
+  if (!serveOwnedByGui) return
   const stopped = await stopTailscaleServe(port(), { env })
-  if (stopped.ok) {
-    tailscaleServeActive = false
-    tailscaleServeError = null
-  } else {
-    tailscaleServeActive = await checkTailscaleServe(port(), { env })
-    tailscaleServeError = stopped.error ?? 'Could not stop Tailscale Serve.'
-  }
+  if (stopping) return
+  if (stopped.ok) serveOwnedByGui = false
+  tailscaleServeError = stopped.error
 }
 
 async function syncTailscale() {
-  const prefs = getPrefs()
-  if (!prefs.outsideAgents || !prefs.outsideAgentsTailscale) {
-    tailscaleHost = null
-    tailscaleUserLogin = null
-    if (pendingServeStop || tailscaleServeActive) {
-      pendingServeStop = false
-      await stopServeIfActive()
-    }
-    return
-  }
-  pendingServeStop = false
   const env = await getShellEnv().catch(() => undefined)
+  if (stopping) return
   lastShellEnv = env
-  const detected = await detectTailscaleInfo({ env })
-  const afterProbe = getPrefs()
-  if (!afterProbe.outsideAgents || !afterProbe.outsideAgentsTailscale) {
-    tailscaleHost = null
-    tailscaleUserLogin = null
+  // Inspect at launch even with the settings off, in case a crash left Gui's route behind.
+  const route = await checkTailscaleServe(port(), { env })
+  if (stopping) return
+  if (route) serveOwnedByGui = route.kind === 'gui'
+  tailscaleServeError = null
+  if (!server || !tailscaleEnabled()) {
+    clearTailscaleAccess()
+    await stopServeIfOwned(env)
     return
   }
+  const detected = await detectTailscaleInfo({ env })
+  if (!server || !tailscaleEnabled()) return
   tailscaleHost = detected.host
   tailscaleUserLogin = detected.host ? detected.userLogin : null
   if (!tailscaleHost) {
+    clearTailscaleAccess()
+    await stopServeIfOwned(env)
+    return
+  }
+  if (!route) {
     tailscaleServeActive = false
-    tailscaleServeError = null
+    tailscaleServeError = 'Could not check Tailscale Serve status.'
     return
   }
-  const active = await checkTailscaleServe(port(), { env })
-  const beforeStart = getPrefs()
-  if (!beforeStart.outsideAgents || !beforeStart.outsideAgentsTailscale) {
-    tailscaleHost = null
-    tailscaleUserLogin = null
-    return
-  }
-  if (active) {
+  if (route.kind === 'manual') {
+    serveSecret = null
     tailscaleServeActive = true
-    tailscaleServeError = null
     return
   }
-  const started = await startTailscaleServe(port(), { env })
-  const afterStart = getPrefs()
-  if (!afterStart.outsideAgents || !afterStart.outsideAgentsTailscale) {
-    tailscaleHost = null
-    tailscaleUserLogin = null
-    if (started.ok) await stopTailscaleServe(port(), { env })
-    tailscaleServeActive = false
+  if (route.kind === 'gui' && route.secret === serveSecret) {
+    tailscaleServeActive = true
     return
   }
+  tailscaleServeActive = false
+  const secret = randomBytes(16).toString('hex')
+  serveSecret = secret
+  // The daemon can apply the route before the CLI returns.
+  serveOwnedByGui = true
+  const start = new AbortController()
+  serveStart = start
+  const started = await startTailscaleServe(port(), secret, { env, signal: start.signal })
+  if (stopping) return
+  serveStart = null
+  if (!server || !tailscaleEnabled() || serveSecret !== secret) return
   tailscaleServeActive = started.ok
-  tailscaleServeError = started.ok ? null : started.error
+  tailscaleServeError = started.error
+}
+
+function closeListener() {
+  listenerStart?.abort()
+  server?.close()
+  server = null
+}
+
+async function startListener() {
+  const start = new AbortController()
+  listenerStart = start
+  try {
+    await currentToken()
+    if (start.signal.aborted || !outsideEnabled()) return
+    const listening = await startOutsideMcpServer({
+      port: port(),
+      signal: start.signal,
+      enabled: outsideEnabled,
+      token: () => (tokenUpdate ? null : token),
+      signedIn: () => !mustSignIn(),
+      target: focusedTarget,
+      targetById,
+      openTargets,
+      extraHosts: () => {
+        const host = activeTailscaleHost()
+        return host ? [host, `${host}:${port()}`] : []
+      },
+      tailscaleHost: activeTailscaleHost,
+      serveSecret: () => serveSecret,
+      trustedTailscaleUser: activeTrustedTailscaleUser,
+      opener,
+    })
+    if (start.signal.aborted || !outsideEnabled()) {
+      listening.close()
+      return
+    }
+    server = listening
+    error = null
+  } catch (failure) {
+    if (start.signal.aborted || !outsideEnabled()) return
+    const code = (failure as NodeJS.ErrnoException).code
+    error =
+      code === 'EADDRINUSE'
+        ? `Another app is using port ${port()}, so other agents can’t reach Gui. Quit it, then turn this off and on again.`
+        : `Gui couldn’t start listening: ${(failure as Error).message}`
+    console.error('[gui] outside MCP server failed to start', failure)
+  } finally {
+    listenerStart = null
+  }
 }
 
 /** Starts or stops the server and syncs Tailscale detection & Serve to match preferences. */
 function sync() {
+  if (stopping) return Promise.resolve()
   queue = queue.then(async () => {
-    const on = getPrefs().outsideAgents
-    if (!on) {
-      server?.close()
-      server = null
-      error = null
-      tailscaleHost = null
-      tailscaleUserLogin = null
-      if (pendingServeStop || tailscaleServeActive) {
-        pendingServeStop = false
-        await stopServeIfActive()
-      }
-      return
-    }
-    if (!server) {
-      try {
-        token = (await readToken()) ?? (await makeToken())
-        server = await startOutsideMcpServer({
-          port: port(),
-          token: () => token,
-          signedIn: () => !mustSignIn(),
-          target: focusedTarget,
-          targetById,
-          openTargets,
-          extraHosts: () => {
-            const host = activeTailscaleHost()
-            return host ? [host, `${host}:${port()}`] : []
-          },
-          tailscaleHost: activeTailscaleHost,
-          trustedTailscaleUser: activeTrustedTailscaleUser,
-          opener,
-        })
-        error = null
-      } catch (failure) {
-        const code = (failure as NodeJS.ErrnoException).code
-        error =
-          code === 'EADDRINUSE'
-            ? `Another app is using port ${port()}, so other agents can’t reach Gui. Quit it, then turn this off and on again.`
-            : `Gui couldn’t start listening: ${(failure as Error).message}`
-        console.error('[gui] outside MCP server failed to start', failure)
-      }
-    }
-    await syncTailscale()
+    if (stopping) return
+    if (outsideEnabled() && !server) await startListener()
+    if (!stopping) await syncTailscale()
   })
-  return queue.finally(() => onChange())
+  return queue.finally(() => {
+    if (!stopping) onChange()
+  })
 }
 
 /** At launch: listens if the setting is on. `changed` refreshes Settings as its state changes. */
 export function startOutsideAgents(changed: () => void, outsideOpener: OutsideOpener) {
+  if (stopping) return
   onChange = changed
   opener = outsideOpener
   void sync()
 }
 
 export function setOutsideAgents(on: boolean) {
-  const prev = getPrefs()
-  if (!on && (prev.outsideAgentsTailscale || tailscaleServeActive || tailscaleHost !== null)) {
-    pendingServeStop = true
-  }
+  if (stopping) return Promise.resolve()
   if (!on) {
-    tailscaleHost = null
-    tailscaleUserLogin = null
+    closeListener()
+    clearTailscaleAccess()
+    error = null
     setPrefs({ outsideAgents: false, outsideAgentsTailscaleTrustSelf: false })
   } else {
-    pendingServeStop = false
     tailscaleServeError = null
     setPrefs({ outsideAgents: true })
   }
@@ -282,16 +320,12 @@ export function setOutsideAgents(on: boolean) {
 
 /** Opt-in: allow Host headers for this machine's detected Tailscale DNS name and manage Serve. */
 export function setOutsideAgentsTailscale(on: boolean) {
-  const prev = getPrefs()
+  if (stopping) return Promise.resolve()
   if (!on) {
-    if (prev.outsideAgentsTailscale || tailscaleServeActive || tailscaleHost !== null) {
-      pendingServeStop = true
-    }
-    tailscaleHost = null
-    tailscaleUserLogin = null
+    clearTailscaleAccess()
     setPrefs({ outsideAgentsTailscale: false, outsideAgentsTailscaleTrustSelf: false })
+    server?.closeConnections()
   } else {
-    pendingServeStop = false
     tailscaleServeError = null
     setPrefs({ outsideAgentsTailscale: true })
   }
@@ -300,9 +334,9 @@ export function setOutsideAgentsTailscale(on: boolean) {
 
 /** Opt-in: skip bearer token for Tailscale Serve requests signed in as this machine's user. */
 export async function setOutsideAgentsTailscaleTrustSelf(on: boolean) {
-  const prefs = getPrefs()
-  if (on && (!prefs.outsideAgents || !prefs.outsideAgentsTailscale)) return
+  if (stopping || (on && !tailscaleTrustSelfAvailable())) return
   setPrefs({ outsideAgentsTailscaleTrustSelf: on })
+  if (!on) server?.closeConnections()
   onChange()
 }
 
@@ -314,9 +348,11 @@ export function refreshOutsideTailscale() {
 
 /** A new token: setups with the old one stop working at once. */
 export async function newOutsideToken() {
-  if (!getPrefs().outsideAgents) return
-  await makeToken()
-  onChange()
+  if (!outsideEnabled()) return
+  const pending = updateToken(makeToken)
+  server?.closeConnections()
+  await pending
+  if (!stopping) onChange()
 }
 
 /** Puts `client`'s setup on the clipboard. The token never goes to a page. */
@@ -325,14 +361,14 @@ export async function copyOutsideSetup(client: OutsideClient, remote = false) {
   const host = remote ? activeTailscaleHost() : null
   if (remote && !host) return
   const tokenless = remote && activeTrustedTailscaleUser() !== null
-  const current = tokenless ? null : (token ?? (await readToken()) ?? (await makeToken()))
+  const current = tokenless ? null : await currentToken()
   clipboard.writeText(outsideSetup(client, port(), current, host))
 }
 
 /** Puts only the outside-agents bearer token on the clipboard. The token never goes to a page. */
 export async function copyOutsideToken() {
   if (!getPrefs().outsideAgents) return
-  const current = token ?? (await readToken()) ?? (await makeToken())
+  const current = await currentToken()
   clipboard.writeText(current)
 }
 
@@ -354,7 +390,8 @@ export function outsideAgentsState(): OutsideAgentsState {
     tailscaleHost: host,
     tailscaleUserLogin: host ? tailscaleUserLogin : null,
     tailscaleTrustSelf: prefs.outsideAgentsTailscaleTrustSelf,
-    tailscaleServeActive: host !== null && tailscaleServeActive,
+    tailscaleTrustSelfAvailable: tailscaleTrustSelfAvailable(),
+    tailscaleServeActive: server !== null && host !== null && tailscaleServeActive,
     tailscaleServeError,
   }
 }
@@ -366,10 +403,12 @@ export function outsideAgentsBusy() {
 
 /** At quit: stop the local MCP listener and tear down any Serve route Gui started. */
 export function stopOutsideAgents() {
-  server?.close()
-  server = null
-  if (tailscaleServeActive) {
-    tailscaleServeActive = false
+  if (stopping) return
+  stopping = true
+  closeListener()
+  clearTailscaleAccess()
+  serveStart?.abort()
+  if (serveOwnedByGui) {
     stopTailscaleServeSync(port(), { env: lastShellEnv, timeoutMs: 1500 })
   }
 }
