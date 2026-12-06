@@ -14,6 +14,15 @@ import {
 } from '../shared/coords'
 import { ACCENT, FILL } from '../shared/theme'
 import type { ElementContext, Point, Rect, SourceLocation } from '../shared/types'
+import {
+  type BackgroundLayer,
+  type ContrastInfo,
+  computeContrast,
+  extractTokens,
+  formatRenderedFonts,
+  type MatchedStylesPayload,
+  type PlatformFontUsage,
+} from './inspect-details'
 import { awaitCapture } from './page-capture'
 import { normalizeSourcePath, projectRelativePath, resolveStack } from './source-resolver'
 
@@ -246,6 +255,24 @@ const CONTAINER = `function (x, y, width, height) {
     if (r.left <= x + 1 && r.top <= y + 1 && r.right >= x + width - 1 && r.bottom >= y + height - 1) return el
   }
   return null
+}`
+
+/**
+ * Background layers from the element up to documentElement for WCAG contrast calculation.
+ * Untrusted page data: parsed and validated in main before computing contrast.
+ */
+const BACKGROUND_LAYERS = `function () {
+  const layers = []
+  for (let el = this; el && el.nodeType === 1 && layers.length < 32; el = el.parentElement) {
+    const s = getComputedStyle(el)
+    layers.push({
+      backgroundColor: s.backgroundColor || '',
+      hasBackgroundImage: Boolean(s.backgroundImage && s.backgroundImage !== 'none'),
+      opacity: Number.parseFloat(s.opacity || '1'),
+    })
+  }
+  const rootScheme = document.documentElement ? getComputedStyle(document.documentElement).colorScheme || '' : ''
+  return { layers, rootScheme }
 }`
 
 interface ReactInfo {
@@ -511,6 +538,95 @@ export class Inspector extends EventEmitter<InspectorEvents> {
       source,
       screenshot: shot?.dataUrl ?? null,
       crop: shot?.crop ?? null,
+    }
+  }
+
+  /**
+   * Extra design-focused details for `preview_inspect`: winning CSS `var(--…)` tokens,
+   * actual rendered platform fonts, and WCAG text contrast when the element has visible text.
+   */
+  async designDetails(
+    backendNodeId: number,
+    styles: Record<string, string>,
+    hasText: boolean,
+  ): Promise<{
+    tokens?: Record<string, string>
+    renderedFonts?: string[]
+    contrast?: ContrastInfo
+  }> {
+    await this.ready()
+    return this.exclusive(async () => {
+      const { nodeId } = await this.pushNode(backendNodeId)
+      await this.cmd('CSS.enable')
+      const [matched, platformFonts, bgRaw] = await Promise.all([
+        this.cmd<MatchedStylesPayload>('CSS.getMatchedStylesForNode', { nodeId }).catch(() => null),
+        this.cmd<{ fonts: PlatformFontUsage[] }>('CSS.getPlatformFontsForNode', { nodeId }).catch(
+          () => null,
+        ),
+        hasText ? this.callOn(backendNodeId, BACKGROUND_LAYERS).catch(() => null) : null,
+      ])
+      const tokens = extractTokens(matched)
+      const renderedFonts = formatRenderedFonts(platformFonts?.fonts)
+      let contrast: ContrastInfo | undefined
+      if (hasText && bgRaw && typeof bgRaw === 'object') {
+        const record = bgRaw as { layers?: unknown; rootScheme?: unknown }
+        const layers: BackgroundLayer[] = Array.isArray(record.layers)
+          ? record.layers.flatMap((item) => {
+              if (!item || typeof item !== 'object') return []
+              const row = item as Record<string, unknown>
+              if (typeof row.backgroundColor !== 'string') return []
+              return [
+                {
+                  backgroundColor: row.backgroundColor,
+                  hasBackgroundImage: row.hasBackgroundImage === true,
+                  opacity: typeof row.opacity === 'number' ? row.opacity : 1,
+                },
+              ]
+            })
+          : []
+        const rootScheme = typeof record.rootScheme === 'string' ? record.rootScheme : ''
+        const fontSize = Number.parseFloat(styles['font-size'] ?? '16') || 16
+        const fontWeight = Number.parseFloat(styles['font-weight'] ?? '400') || 400
+        contrast =
+          computeContrast(styles.color, layers, fontSize, fontWeight, rootScheme) ?? undefined
+      }
+      return {
+        ...(tokens ? { tokens } : {}),
+        ...(renderedFonts ? { renderedFonts } : {}),
+        ...(contrast ? { contrast } : {}),
+      }
+    })
+  }
+
+  /** backendNodeId of the element's parent element (null for documentElement or detached). */
+  async parentOf(backendNodeId: number): Promise<number | null> {
+    let objectId: string | undefined
+    let parentId: string | undefined
+    try {
+      const { object } = await this.cmd<{ object: { objectId: string } }>('DOM.resolveNode', {
+        backendNodeId,
+      })
+      objectId = object.objectId
+      const { result } = await this.cmd<{ result: { objectId?: string; subtype?: string } }>(
+        'Runtime.callFunctionOn',
+        {
+          objectId,
+          functionDeclaration:
+            'function () { const p = this.parentElement; return p && p !== document.documentElement ? p : null }',
+        },
+      )
+      parentId = result.subtype === 'node' ? result.objectId : undefined
+      if (!parentId) return null
+      const { node } = await this.cmd<{ node: { backendNodeId: number } }>('DOM.describeNode', {
+        objectId: parentId,
+      })
+      return node.backendNodeId
+    } catch {
+      return null
+    } finally {
+      for (const id of [objectId, parentId]) {
+        if (id) void this.cmd('Runtime.releaseObject', { objectId: id }).catch(() => undefined)
+      }
     }
   }
 

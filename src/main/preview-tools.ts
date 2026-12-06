@@ -18,6 +18,7 @@ import {
 } from './agent-image'
 import { CaptureInterrupted } from './errors'
 import { alignGuides, describeAlignment } from './guide-alignment'
+import type { ContrastInfo } from './inspect-details'
 import type { ForcedState, Inspector, InspectorSession } from './inspector'
 import { isLoopback } from './loopback'
 import { PhoneTools, phoneRefusal, type ShownPhone } from './phone-tools'
@@ -93,10 +94,14 @@ export interface Screenshot {
   fullHeight: number
 }
 
+export type ColorScheme = 'light' | 'dark'
+
 export interface ScreenshotOptions {
   selector?: string
   width?: number
   fullPage?: boolean
+  /** Emulate `prefers-color-scheme` for this capture alone, then restore. */
+  colorScheme?: ColorScheme
   /** For the user rather than the agent: a PNG at the display's own resolution, uncapped. */
   fullResolution?: boolean
   /**
@@ -178,6 +183,12 @@ export interface InspectedElement {
   /** Page (document) CSS pixels, the space guides and fullPage screenshots use */
   pageBox: PageRect
   styles: Record<string, string>
+  /** Winning CSS custom-property expressions (`var(--…)`) that produced `styles` */
+  tokens?: Record<string, string>
+  /** Actual platform font families Chromium rendered for this element, by glyph count */
+  renderedFonts?: string[]
+  /** WCAG 2.1 text contrast against the effective painted background (omitted over images/gradients) */
+  contrast?: ContrastInfo
   /** For each state asked for, the styles that differ in it ("initial": back to the default) */
   states?: Partial<Record<ForcedState, Record<string, string>>>
   componentStack: string[]
@@ -494,7 +505,15 @@ export class PageTools {
     this.assertLoaded()
     const element = await this.page.inspectNode(backendNodeId)
     this.assertLoaded()
-    const pageBox = await this.pageBox(backendNodeId)
+    const [pageBox, details] = await Promise.all([
+      this.pageBox(backendNodeId),
+      typeof this.page.inspector.designDetails === 'function'
+        ? this.page.inspector
+            .designDetails(backendNodeId, element.styles, element.text.trim().length > 0)
+            .catch(() => ({}))
+        : Promise.resolve({}),
+    ])
+    this.assertLoaded()
     const states: InspectedElement['states'] = {}
     for (const state of forced) {
       const styles = await this.page.inspector.stateStyles(backendNodeId, state)
@@ -511,6 +530,7 @@ export class PageTools {
       outerHTML: element.outerHTML,
       pageBox,
       styles: element.styles,
+      ...details,
       componentStack: element.componentStack,
       source: element.source,
       ...(forced.length ? { states } : {}),
@@ -666,10 +686,18 @@ export class PageTools {
     const initial = await this.cmd<LayoutMetrics>('Page.getLayoutMetrics')
     // None when the preview resized into a viewport that wide (`atWidth`).
     const emulated = width !== null && this.page.shownWidth?.() !== width ? width : null
+    const emulatedScheme = options.colorScheme ?? null
     let scrolled = false
     let restoreScrollers: (() => Promise<void>) | null = null
     try {
       // Inside the try: an override that times out may still apply, and must be cleared.
+      if (emulatedScheme) {
+        await this.cmd('Emulation.setEmulatedMedia', {
+          features: [{ name: 'prefers-color-scheme', value: emulatedScheme }],
+        })
+        // Let media-query listeners and styles paint when width emulation isn't already waiting.
+        if (!emulated) await sleep(120)
+      }
       if (emulated) await this.emulateWidth(emulated, initial.cssLayoutViewport.clientHeight)
       const metrics = emulated ? await this.cmd<LayoutMetrics>('Page.getLayoutMetrics') : initial
       const viewportWidth = metrics.cssLayoutViewport.clientWidth
@@ -746,6 +774,9 @@ export class PageTools {
     } finally {
       // Nested scrollers first, in the layout their offsets were recorded in.
       await restoreScrollers?.().catch(() => undefined)
+      if (emulatedScheme) {
+        await this.cmd('Emulation.setEmulatedMedia', { features: [] }).catch(() => undefined)
+      }
       if (emulated) await this.page.restoreViewport().catch(() => undefined)
       if (emulated || scrolled) await this.restoreWindowScroll(initial).catch(() => undefined)
     }

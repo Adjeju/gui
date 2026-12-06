@@ -97,9 +97,10 @@ export class Picker {
   private dirty = false
   private timer: NodeJS.Timeout | null = null
   private followUntil = 0
-  /** The element under the pointer and its label, kept while the pointer stays on it. */
-  private hovered: { node: number; label: HoverLabel | null } | null = null
+  /** The element under the pointer, its label, and its parent node, kept while the pointer stays on it. */
+  private hovered: { node: number; label: HoverLabel | null; parent?: number | null } | null = null
   private readonly labels = new Map<number, HoverLabel>()
+  private readonly parents = new Map<number, number | null>()
   /** What the overlay was last sent, to skip sending the same again. */
   private lastSent: string | null = null
   private visible = false
@@ -685,28 +686,46 @@ export class Picker {
       this.hovered = null
       return null
     }
-    const box = await this.inspector.box(node)
+    const cachedParent = this.hovered?.node === node ? this.hovered.parent : this.parents.get(node)
+    const [box, parentBox] = await Promise.all([
+      this.inspector.box(node),
+      typeof cachedParent === 'number' ? this.inspector.box(cachedParent) : Promise.resolve(null),
+    ])
     if (!box) return null
     if (this.hovered?.node !== node) {
-      this.hovered = { node, label: this.labels.get(node) ?? null }
-      if (this.hovered.label === null) void this.fetchLabel(node)
+      const label = this.labels.get(node) ?? null
+      const parent = this.parents.has(node) ? (this.parents.get(node) ?? null) : undefined
+      this.hovered = { node, label, parent }
+      if (label === null || parent === undefined) void this.fetchHoverMeta(node)
     }
     return {
       rect: this.toView(box),
+      parentRect: parentBox ? this.toView(parentBox) : null,
       name: this.hovered.label?.tag ?? '',
       component: this.hovered.label?.component ?? null,
       size: `${Math.round(box.width)} × ${Math.round(box.height)}`,
     }
   }
 
-  /** Labels arrive after the outline, so the outline never waits on page JavaScript. */
-  private async fetchLabel(node: number) {
-    const label = await this.inspector.label(node).catch(() => null)
-    if (label === null) return
-    if (this.labels.size >= MAX_LABELS) this.labels.clear()
-    this.labels.set(node, label)
+  /** Labels and parent nodes arrive after the outline, so the outline never waits on page JavaScript. */
+  private async fetchHoverMeta(node: number) {
+    const [label, parent] = await Promise.all([
+      this.labels.has(node)
+        ? Promise.resolve(this.labels.get(node) ?? null)
+        : this.inspector.label(node).catch(() => null),
+      this.parents.has(node)
+        ? Promise.resolve(this.parents.get(node) ?? null)
+        : this.inspector.parentOf(node).catch(() => null),
+    ])
+    if (label !== null) {
+      if (this.labels.size >= MAX_LABELS) this.labels.clear()
+      this.labels.set(node, label)
+    }
+    if (this.parents.size >= MAX_LABELS) this.parents.clear()
+    this.parents.set(node, parent)
     if (this.hovered?.node === node) {
-      this.hovered.label = label
+      if (label !== null) this.hovered.label = label
+      this.hovered.parent = parent
       this.schedule()
     }
   }

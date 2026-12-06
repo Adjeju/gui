@@ -462,6 +462,56 @@ test('a click picks at once, and its marker comes without a wait', async ({ laun
   expect(only && !isRegion(only) ? only.tag : null).toBe('button')
 })
 
+test('holding Option in design mode shows spacing redlines to parent and picked elements', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  const preview = await session.previewPage()
+  await preview.evaluate(() => {
+    const host = document.createElement('div')
+    host.id = 'measure-parent'
+    host.style.cssText =
+      'display:flex;gap:24px;padding:20px;margin:20px;width:280px;box-sizing:border-box;'
+    const first = document.createElement('div')
+    first.id = 'measure-a'
+    first.textContent = 'Box A'
+    first.style.cssText = 'width:80px;height:40px;'
+    const second = document.createElement('div')
+    second.id = 'measure-b'
+    second.textContent = 'Box B'
+    second.style.cssText = 'width:80px;height:40px;'
+    host.append(first, second)
+    document.body.prepend(host)
+  })
+  const overlay = await session.pickPage()
+  const boxA = await session.viewBox('#measure-a')
+  const boxB = await session.viewBox('#measure-b')
+
+  await session.startPicking()
+  await session.overlayPointer(centerOf(boxA))
+  await expect(overlay.locator('[data-outline="hover"]')).toBeVisible()
+  await expect(overlay.locator('[data-measure-overlay]')).toHaveCount(0)
+
+  // Holding Option measures inset against the parent container (20px padding).
+  await overlay.keyboard.down('Alt')
+  await expect(overlay.locator('[data-measure-overlay]')).toBeVisible()
+  await expect(overlay.locator('[data-measure-label]').filter({ hasText: /^20$/ })).not.toHaveCount(
+    0,
+  )
+  await overlay.keyboard.up('Alt')
+  await expect(overlay.locator('[data-measure-overlay]')).toHaveCount(0)
+
+  // Once Box A is picked, Option-hovering Box B measures the 24px gap between them.
+  await session.overlayGesture(centerOf(boxA))
+  await waitFor(async () => (await selection(session)).length === 1, 'box A picked')
+  await session.overlayPointer(centerOf(boxB))
+  await overlay.keyboard.down('Alt')
+  await expect(overlay.locator('[data-measure-label]')).toHaveText(['24'])
+  await overlay.keyboard.up('Alt')
+  await expect(overlay.locator('[data-measure-overlay]')).toHaveCount(0)
+})
+
 /** Lets the stand-in's held turn (a prompt with HOLD) finish. */
 const release = (session: GuiSession) => writeFileSync(join(session.fixture.base, 'release'), 'go')
 

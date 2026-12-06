@@ -972,8 +972,14 @@ export interface PickOverlayState {
    * hint banner while idle or before a guide state arrives.
    */
   mode: 'idle' | 'pick' | 'guide' | 'variations'
-  /** The element under the pointer: what it is (`name`, h1), its component, and its size */
-  hover: { rect: Rect; name: string; component: string | null; size: string } | null
+  /** The element under the pointer: what it is (`name`, h1), its component, size, and parent box */
+  hover: {
+    rect: Rect
+    parentRect?: Rect | null
+    name: string
+    component: string | null
+    size: string
+  } | null
   picked: { id: string; rect: Rect; kind: 'element' | 'region'; note?: string }[]
   /** Open the inline note popover automatically when a new pick lands (remote preview tabs) */
   autoNote?: boolean

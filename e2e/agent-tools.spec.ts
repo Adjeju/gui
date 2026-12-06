@@ -336,3 +336,65 @@ test("an agent sent Gui's tools that never connects says so after its turn, unti
   await expect(notice).toBeVisible()
   await expect(notice).toHaveCount(0, { timeout: 10_000 })
 })
+
+test('preview_screenshot emulates colorScheme and preview_inspect reports tokens, fonts, and contrast', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  writeFileSync(
+    join(session.fixture.root, 'src', 'App.tsx'),
+    `export default function App() {
+  return <>
+    <style>{\`
+      :root { --bg: rgb(255, 255, 255); --ink: rgb(17, 24, 39); --rad: 10px; }
+      @media (prefers-color-scheme: dark) {
+        :root { --bg: rgb(17, 17, 17); --ink: rgb(245, 245, 245); }
+      }
+      body { background: var(--bg); color: var(--ink); margin: 0; padding: 24px; }
+      #cta {
+        color: var(--ink);
+        background-color: var(--bg);
+        border-radius: var(--rad);
+        font-size: 16px;
+        padding: 12px 16px;
+      }
+    \`}</style>
+    <main>
+      <button id="cta" type="button">Inspect me</button>
+    </main>
+  </>
+}`,
+  )
+  const page = await session.previewPage()
+  await expect(page.locator('#cta')).toHaveText('Inspect me')
+  await installToolAgent(session)
+
+  const lightPath = join(session.fixture.base, 'light.png')
+  const darkPath = join(session.fixture.base, 'dark.png')
+  const [inspected, lightShot, darkShot] = await ask(session, [
+    { name: 'preview_inspect', args: { selector: '#cta' } },
+    { name: 'preview_screenshot', args: { colorScheme: 'light' }, save: lightPath },
+    { name: 'preview_screenshot', args: { colorScheme: 'dark' }, save: darkPath },
+  ])
+
+  const element = pageData(inspected)
+  expect(element.tokens).toMatchObject({
+    color: 'var(--ink)',
+    'background-color': 'var(--bg)',
+    'border-radius': 'var(--rad)',
+  })
+  expect(Array.isArray(element.renderedFonts)).toBe(true)
+  expect(element.renderedFonts.length).toBeGreaterThan(0)
+  expect(element.contrast).toBeDefined()
+  expect(element.contrast.ratio).toBeGreaterThan(10)
+  expect(element.contrast.aa).toBe(true)
+
+  expect(text(lightShot)).toContain('light mode')
+  expect(text(darkShot)).toContain('dark mode')
+  const lightBytes = readFileSync(lightPath)
+  const darkBytes = readFileSync(darkPath)
+  expect(lightBytes.length).toBeGreaterThan(100)
+  expect(darkBytes.length).toBeGreaterThan(100)
+  expect(lightBytes.equals(darkBytes)).toBe(false)
+})

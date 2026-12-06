@@ -551,19 +551,29 @@ export function registerPreviewTools(
     'preview_screenshot',
     {
       title: T.preview_screenshot,
-      description: `Screenshot ${shownPage}. Use after making visual changes to check the result. Images are scaled to fit 1600×1960 px, so \`fullPage\` is a low-resolution overview of the whole scrollable page (cut at 8000 px); for detail (type, spacing, small elements) pass \`selector\` to capture one element instead. Pass \`width\` (CSS px) to check a responsive breakpoint such as 390 or 768: the user watches the preview resize into that viewport (390, 820 and 1440 are its Mobile, Tablet and Laptop) and back to their own a moment after, so checking several widths one after another is cheap and reads as one smooth pass.${onPhone(" On an iPhone preview: the phone's whole screen, with none of these; preview_click and preview_scroll take places in its pixels.")}`,
+      description: `Screenshot ${shownPage}. Use after making visual changes to check the result. Images are scaled to fit 1600×1960 px, so \`fullPage\` is a low-resolution overview of the whole scrollable page (cut at 8000 px); for detail (type, spacing, small elements) pass \`selector\` to capture one element instead. Pass \`width\` (CSS px) to check a responsive breakpoint such as 390 or 768: the user watches the preview resize into that viewport (390, 820 and 1440 are its Mobile, Tablet and Laptop) and back to their own a moment after, so checking several widths one after another is cheap and reads as one smooth pass. Pass \`colorScheme\` ('light' or 'dark') to check the other theme.${onPhone(" On an iPhone preview: the phone's whole screen, with none of these; preview_click and preview_scroll take places in its pixels.")}`,
       inputSchema: {
         selector: z.string().max(500).optional().describe('CSS selector of an element to capture'),
         width: z.number().int().min(240).max(3840).optional().describe('Viewport width in CSS px'),
         fullPage: z.boolean().optional().describe('Capture the full scrollable page'),
+        colorScheme: z
+          .enum(['light', 'dark'])
+          .optional()
+          .describe('Emulate prefers-color-scheme (light or dark) for this screenshot'),
       },
       annotations: { readOnlyHint: true },
     },
-    async ({ selector, width, fullPage }) => {
+    async ({ selector, width, fullPage, colorScheme }) => {
       try {
         const phone = tools.phone()
         if (phone) {
-          if (selector !== undefined || width !== undefined || fullPage) phone.refuse()
+          if (
+            selector !== undefined ||
+            width !== undefined ||
+            fullPage ||
+            colorScheme !== undefined
+          )
+            phone.refuse()
           return await withActivity({ label: 'Taking screenshot', silent: true }, async () => {
             const shot = await phone.screenshot()
             return {
@@ -586,8 +596,9 @@ export function registerPreviewTools(
             silent: !width,
           },
           async () => {
-            const shot = await page.screenshot({ selector, width, fullPage })
+            const shot = await page.screenshot({ selector, width, fullPage, colorScheme })
             const what = selector ? `\`${selector}\`` : fullPage ? 'full page' : 'viewport'
+            const scheme = colorScheme ? `, ${colorScheme} mode` : ''
             const cut = shot.cutAt
               ? `; cut at ${shot.cutAt}px of its ${Math.round(shot.fullHeight)}px height`
               : ''
@@ -600,7 +611,7 @@ export function registerPreviewTools(
                 { type: 'image' as const, data: shot.data, mimeType: shot.mimeType },
                 {
                   type: 'text' as const,
-                  text: `${what} at viewport width ${shot.viewportWidth}px (${shot.width}×${shot.height} image${cut})${website}`,
+                  text: `${what} at viewport width ${shot.viewportWidth}px${scheme} (${shot.width}×${shot.height} image${cut})${website}`,
                 },
               ],
             }
@@ -637,7 +648,7 @@ export function registerPreviewTools(
     'preview_inspect',
     {
       title: T.preview_inspect,
-      description: `Computed styles, box, text, attributes, React component stack, and source file:line for the first element matching a CSS selector on ${shownPage}. \`pageBox\` is in page CSS pixels (document coordinates, the same as guides): add the page's scroll to compare it with what's on screen. Pass \`states\` to also read the styles that change on hover, focus or press, without moving the pointer. Use to measure spacing, check fonts and colors, or find which file renders something.${project ? ' On a website: styles, markup and box only.' : ''}${onPhone(NOT_ON_PHONE)}`,
+      description: `Computed styles, CSS tokens (\`var(--…)\`), rendered fonts, text contrast, box, text, attributes, React component stack, and source file:line for the first element matching a CSS selector on ${shownPage}. \`pageBox\` is in page CSS pixels (document coordinates, the same as guides): add the page's scroll to compare it with what's on screen. Pass \`states\` to also read the styles that change on hover, focus or press, without moving the pointer. Use to measure spacing, check fonts, tokens and contrast, or find which file renders something.${project ? ' On a website: styles, markup and box only.' : ''}${onPhone(NOT_ON_PHONE)}`,
       inputSchema: {
         selector: z.string().min(1).max(500).describe('CSS selector'),
         states: z

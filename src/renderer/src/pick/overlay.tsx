@@ -31,6 +31,7 @@ import {
   place,
   rectBetween,
 } from './area'
+import { measureSpacing, type SpacingMeasurement, sameBox } from './measure'
 
 /** A double-click's second click, until main says the system's interval (picker.ts) */
 const SECOND_CLICK_MS = 400
@@ -58,6 +59,7 @@ export function PickOverlay() {
   const [hintRun, setHintRun] = useState(0)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
+  const [altHeld, setAltHeld] = useState(false)
   const editingRef = useRef<{ id: string | null; draft: string }>({ id: null, draft: '' })
   editingRef.current = { id: editingId, draft }
   const seenPromptSeq = useRef(0)
@@ -92,6 +94,7 @@ export function PickOverlay() {
       setDrag(null)
       setHintRun(0)
       setEditingId(null)
+      setAltHeld(false)
       return
     }
     if (state.run === 0) return
@@ -211,6 +214,7 @@ export function PickOverlay() {
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (editingRef.current.id !== null) return
+    if (event.altKey !== altHeld) setAltHeld(event.altKey)
     const at = pointAt(event)
     const pressed = press.current
     if (!pressed) return hover(at)
@@ -249,6 +253,10 @@ export function PickOverlay() {
   useEffect(() => {
     if (state.mode !== 'pick') return
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Alt') {
+        if (editingRef.current.id === null) setAltHeld(true)
+        return
+      }
       if (event.key !== 'Escape') return
       event.preventDefault()
       if (editingRef.current.id !== null) {
@@ -263,8 +271,18 @@ export function PickOverlay() {
       }
       gui.stopSelecting()
     }
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === 'Alt') setAltHeld(false)
+    }
+    const onBlur = () => setAltHeld(false)
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
+    }
   }, [state.mode])
 
   // Render strictly by explicit overlay mode so idle or pre-guide frames never fall through to
@@ -286,6 +304,17 @@ export function PickOverlay() {
   const editingIndex =
     editingId !== null ? state.picked.findIndex((each) => each.id === editingId) : -1
   const editingPick = editingIndex >= 0 ? state.picked[editingIndex] : null
+  const hoveredRect = state.hover?.rect ?? null
+  const pickedRef =
+    hoveredRect && state.picked.length > 0
+      ? [...state.picked].reverse().find((each) => !sameBox(each.rect, hoveredRect))
+      : undefined
+  const measureTarget = pickedRef?.rect ?? state.hover?.parentRect ?? null
+  const spacing =
+    altHeld && state.hover && measureTarget && !area && !editingPick
+      ? measureSpacing(state.hover.rect, measureTarget, state.scale)
+      : null
+  const showTargetOutline = spacing !== null && !pickedRef
 
   return (
     <div
@@ -336,6 +365,9 @@ export function PickOverlay() {
             <span className="shrink-0 tabular-nums opacity-75">{state.hover.size}</span>
           </AreaLabel>
         </>
+      )}
+      {spacing && (
+        <SpacingOverlay spacing={spacing} room={view} outlineTarget={showTargetOutline} />
       )}
       {area && <DraggedArea area={area} scale={state.scale} room={view} />}
       {editingPick && (
@@ -894,3 +926,122 @@ const center = (rect: Rect): Point => ({
   x: Math.min(Math.max(rect.x + rect.width / 2, 0), window.innerWidth),
   y: Math.min(Math.max(rect.y + rect.height / 2, 0), window.innerHeight),
 })
+
+const MEASURE_CAP = 5
+const MEASURE_LABEL_PAD = 14
+
+/**
+ * Figma-style Option-hover spacing redlines between the hovered element and either the last
+ * picked element or its parent container. Invisible unless Option/Alt is held in Design Mode.
+ */
+function SpacingOverlay({
+  spacing,
+  room,
+  outlineTarget,
+}: {
+  spacing: SpacingMeasurement
+  room: { width: number; height: number }
+  outlineTarget: boolean
+}) {
+  return (
+    <div data-measure-overlay="" className="pointer-events-none fixed inset-0 overflow-hidden">
+      {outlineTarget && (
+        <div
+          data-measure-target=""
+          className="absolute border border-dashed border-danger/70"
+          style={place(spacing.target)}
+        />
+      )}
+      {spacing.guides.map((guide) => (
+        <div
+          key={`g-${guide.orientation}-${guide.x1}-${guide.y1}-${guide.x2}-${guide.y2}`}
+          data-measure-guide=""
+          className={
+            guide.orientation === 'h'
+              ? 'absolute border-t border-dashed border-danger/60'
+              : 'absolute border-l border-dashed border-danger/60'
+          }
+          style={
+            guide.orientation === 'h'
+              ? {
+                  left: guide.x1,
+                  top: guide.y1,
+                  width: Math.max(1, guide.x2 - guide.x1),
+                  height: 0,
+                }
+              : {
+                  left: guide.x1,
+                  top: guide.y1,
+                  width: 0,
+                  height: Math.max(1, guide.y2 - guide.y1),
+                }
+          }
+        />
+      ))}
+      {spacing.lines.map((line) => {
+        const horiz = line.orientation === 'h'
+        const len = Math.max(1, horiz ? line.x2 - line.x1 : line.y2 - line.y1)
+        const midX = horiz ? (line.x1 + line.x2) / 2 : line.x1
+        const midY = horiz ? line.y1 : (line.y1 + line.y2) / 2
+        const labelX = Math.min(Math.max(midX, MEASURE_LABEL_PAD), room.width - MEASURE_LABEL_PAD)
+        const labelY = Math.min(Math.max(midY, MEASURE_LABEL_PAD), room.height - MEASURE_LABEL_PAD)
+        return (
+          <div key={`l-${line.orientation}-${line.x1}-${line.y1}-${line.x2}-${line.y2}`}>
+            <div
+              data-measure-line={line.orientation}
+              className="absolute bg-danger"
+              style={
+                horiz
+                  ? { left: line.x1, top: line.y1, width: len, height: 1 }
+                  : { left: line.x1, top: line.y1, width: 1, height: len }
+              }
+            />
+            <div
+              className="absolute bg-danger"
+              style={
+                horiz
+                  ? {
+                      left: line.x1,
+                      top: line.y1 - Math.floor(MEASURE_CAP / 2),
+                      width: 1,
+                      height: MEASURE_CAP,
+                    }
+                  : {
+                      left: line.x1 - Math.floor(MEASURE_CAP / 2),
+                      top: line.y1,
+                      width: MEASURE_CAP,
+                      height: 1,
+                    }
+              }
+            />
+            <div
+              className="absolute bg-danger"
+              style={
+                horiz
+                  ? {
+                      left: line.x2,
+                      top: line.y1 - Math.floor(MEASURE_CAP / 2),
+                      width: 1,
+                      height: MEASURE_CAP,
+                    }
+                  : {
+                      left: line.x1 - Math.floor(MEASURE_CAP / 2),
+                      top: line.y2,
+                      width: MEASURE_CAP,
+                      height: 1,
+                    }
+              }
+            />
+            <div
+              data-measure-label=""
+              className="absolute -translate-x-1/2 -translate-y-1/2 rounded-sm bg-danger px-1 text-caption font-medium text-accent-fg tabular-nums shadow-raised"
+              style={{ left: labelX, top: labelY }}
+            >
+              {line.px}
+            </div>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
