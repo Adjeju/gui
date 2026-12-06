@@ -13,10 +13,11 @@ import { parseRemotePreviewUrl } from './remote-url'
 export const OPEN_ASK_MS = 120_000
 
 /** What gui_open / gui_open_url is asked to open: a canvas by id, a folder, or a remote URL. */
-export type OpenRequest =
+export type OpenRequest = (
   | { canvas: string }
   | { folder: string }
   | { url: string; title?: string; root?: string; remoteRequest?: boolean }
+) & { signal?: AbortSignal }
 
 export interface RemoteOpenSpec {
   url: string
@@ -32,6 +33,8 @@ export interface OpenableTab {
   readonly remoteOrigin?: string | null
   readonly previewUrl?: string | null
   outsideTarget(): OutsideTarget | null
+  getState(): { openRequest: { id: string } | null }
+  answerOpenRequest(id: string, yes: boolean): void
   askToOpenFolder(folder: string, timeoutMs: number): Promise<boolean>
   askToOpenUrl?(
     origin: string,
@@ -103,9 +106,29 @@ function folderPath(folder: string) {
   return resolve(path)
 }
 
+async function waitForOpenConsent(
+  tab: OpenableTab,
+  signal: AbortSignal | undefined,
+  ask: () => Promise<boolean>,
+) {
+  signal?.throwIfAborted()
+  const answer = ask()
+  const id = tab.getState().openRequest?.id
+  if (!id || !signal) return answer
+  // Pass the prompt ID so an old caller's disconnect cannot dismiss a replacement prompt.
+  const cancel = () => tab.answerOpenRequest(id, false)
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    if (signal.aborted) cancel()
+    return await answer
+  } finally {
+    signal.removeEventListener('abort', cancel)
+  }
+}
+
 /** Opens a validated remote preview URL for an outside agent. */
 async function openRemoteForOutside<T extends OpenableTab, W extends OpenableWindow<T>>(
-  request: { url: string; title?: string; root?: string; remoteRequest?: boolean },
+  request: Extract<OpenRequest, { url: string }>,
   deps: OpenDeps<T, W>,
 ): Promise<OutsideTarget> {
   const parsed = parseRemotePreviewUrl(request.url)
@@ -117,6 +140,8 @@ async function openRemoteForOutside<T extends OpenableTab, W extends OpenableWin
   const title = request.title?.trim() || undefined
   const root = request.root?.trim() || undefined
   const trusted = (await deps.knownRemoteOrigin?.(parsed.origin)) ?? false
+  const { signal } = request
+  signal?.throwIfAborted()
 
   // Deduplicate by exact origin only while the origin is still trusted (so revoking trust
   // requires re-approval rather than silently reusing an existing tab).
@@ -141,13 +166,21 @@ async function openRemoteForOutside<T extends OpenableTab, W extends OpenableWin
   let { win, tab, fresh } = tabForOpening<T, W>(deps)
   deps.reveal(win)
   if (!trusted) {
-    if (!tab.askToOpenUrl) throw new Error(`Gui couldn't ask to open ${parsed.origin}.`)
-    const yes = await tab.askToOpenUrl(parsed.origin, parsed.url, title, OPEN_ASK_MS)
+    const ask = tab.askToOpenUrl?.bind(tab)
+    if (!ask) throw new Error(`Gui couldn't ask to open ${parsed.origin}.`)
+    const yes = await waitForOpenConsent(tab, signal, () =>
+      ask(parsed.origin, parsed.url, title, OPEN_ASK_MS),
+    )
     if (!yes) {
-      if (fresh && !tab.hasProject && win.tabs.includes(tab)) deps.closeTab(win, tab)
+      if (fresh && !tab.hasProject && !tab.getState().openRequest && win.tabs.includes(tab)) {
+        deps.closeTab(win, tab)
+      }
+      signal?.throwIfAborted()
       throw new Error(declined(parsed.origin))
     }
+    signal?.throwIfAborted()
     await deps.trustRemoteOrigin?.(parsed.origin)
+    signal?.throwIfAborted()
     // The user opened something else there meanwhile, or closed it: it goes where it would now.
     if (tab.hasProject || !win.tabs.includes(tab)) ({ win, tab } = tabForOpening<T, W>(deps))
     win.showTab(tab)
@@ -172,6 +205,8 @@ export async function openForOutside<T extends OpenableTab, W extends OpenableWi
   request: OpenRequest,
   deps: OpenDeps<T, W>,
 ): Promise<OutsideTarget> {
+  const { signal } = request
+  signal?.throwIfAborted()
   if ('url' in request) return openRemoteForOutside(request, deps)
 
   let kind: 'canvas' | 'project'
@@ -191,6 +226,7 @@ export async function openForOutside<T extends OpenableTab, W extends OpenableWi
     root = board || (await deps.projectRoot(path))
   }
 
+  signal?.throwIfAborted()
   // Open in a tab already: that tab shows, as it is.
   for (const win of deps.windows()) {
     const tab = win.tabs.find((each) => each.projectRoot === root)
@@ -203,14 +239,20 @@ export async function openForOutside<T extends OpenableTab, W extends OpenableWi
   }
   if (deps.opening(root)) throw new Error(`Gui is opening ${root}. Call gui_status in a moment.`)
 
+  const needsConsent = kind === 'project' && !(await deps.known(root))
+  signal?.throwIfAborted()
   let { win, tab, fresh } = tabForOpening<T, W>(deps)
   deps.reveal(win)
-  if (kind === 'project' && !(await deps.known(root))) {
-    const yes = await tab.askToOpenFolder(root, OPEN_ASK_MS)
+  if (needsConsent) {
+    const yes = await waitForOpenConsent(tab, signal, () => tab.askToOpenFolder(root, OPEN_ASK_MS))
     if (!yes) {
-      if (fresh && !tab.hasProject && win.tabs.includes(tab)) deps.closeTab(win, tab)
+      if (fresh && !tab.hasProject && !tab.getState().openRequest && win.tabs.includes(tab)) {
+        deps.closeTab(win, tab)
+      }
+      signal?.throwIfAborted()
       throw new Error(declined(root))
     }
+    signal?.throwIfAborted()
     // The user opened something else there meanwhile, or closed it: it goes where it would now.
     if (tab.hasProject || !win.tabs.includes(tab)) ({ win, tab } = tabForOpening<T, W>(deps))
     win.showTab(tab)

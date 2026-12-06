@@ -49,6 +49,7 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
     tailscaleHost,
     tailscaleUserLogin,
     tailscaleTrustSelf,
+    tailscaleTrustSelfAvailable,
     tailscaleServeActive,
     tailscaleServeError,
   } = settings.outsideAgents
@@ -101,7 +102,7 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
         {on && (
           <ListItem
             heading={<label htmlFor="outside-agents-tailscale">Allow over Tailscale</label>}
-            detail="Expose Gui on your tailnet via Tailscale Serve while Gui is open. Gui still listens only on 127.0.0.1 and removes the route when you quit or switch this off."
+            detail="Expose Gui on your tailnet via Tailscale Serve. Gui listens on 127.0.0.1 and removes routes it starts when you quit or switch this off."
             trailing={
               <Switch
                 checked={tailscale}
@@ -118,14 +119,14 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
             }
           />
         )}
-        {on && tailscale && tailscaleHost && tailscaleUserLogin && (
+        {tailscaleTrustSelfAvailable && tailscaleUserLogin && (
           <ListItem
             heading={
-              <label htmlFor="outside-agents-tailscale-trust-self">
+              <label className="wrap-anywhere" htmlFor="outside-agents-tailscale-trust-self">
                 Trust my Tailscale account ({tailscaleUserLogin})
               </label>
             }
-            detail={`Skip the token for Tailscale Serve requests signed in as ${tailscaleUserLogin}. Any app or user on this computer can then use Gui without a token. Turn on only if you trust everything running here.`}
+            detail="Your account can skip the token on Gui’s Serve route. Local apps running as you can also skip it if they can read tailscale serve status."
             trailing={
               <Switch
                 checked={tailscaleTrustSelf}
@@ -150,7 +151,7 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
           New token made. Agents set up before need the setup copied again.
         </p>
       )}
-      {on && tailscale && (
+      {on && tailscale && !error && (
         <TailscaleDetails
           port={port}
           tailscaleHost={tailscaleHost}
@@ -158,7 +159,7 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
           tailscaleServeError={tailscaleServeError}
         />
       )}
-      {(!on || !tailscale) && tailscaleServeError && (
+      {(!on || !tailscale || error) && tailscaleServeError && (
         <TailscaleTeardownNote port={port} error={tailscaleServeError} />
       )}
       {on && (
@@ -166,8 +167,7 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
           port={port}
           tailscale={tailscale}
           tailscaleHost={tailscaleHost}
-          tailscaleUserLogin={tailscaleUserLogin}
-          tailscaleTrustSelf={tailscaleTrustSelf}
+          tailscaleTrustSelf={tailscaleTrustSelfAvailable && tailscaleTrustSelf}
           target={target}
           onTargetChange={setTarget}
         />
@@ -319,7 +319,7 @@ function TailscaleDetails({
         <div className="flex flex-wrap items-center gap-2 text-small">
           <StatusDot status="ready" />
           <span className="font-medium text-fg">Live on your tailnet</span>
-          <span className="select-text text-muted">
+          <span className="min-w-0 wrap-anywhere select-text text-muted">
             <Code>{address}</Code>
           </span>
         </div>
@@ -335,7 +335,7 @@ function TailscaleDetails({
         <span className="font-medium text-fg">
           {tailscaleServeError ? 'Tailscale Serve didn’t start' : 'Starting Tailscale Serve…'}
         </span>
-        <span className="select-text text-muted">
+        <span className="min-w-0 wrap-anywhere select-text text-muted">
           <Code>{address}</Code>
         </span>
       </div>
@@ -375,7 +375,6 @@ function Setup({
   port,
   tailscale,
   tailscaleHost,
-  tailscaleUserLogin,
   tailscaleTrustSelf,
   target,
   onTargetChange,
@@ -383,7 +382,6 @@ function Setup({
   port: number
   tailscale: boolean
   tailscaleHost: string | null
-  tailscaleUserLogin: string | null
   tailscaleTrustSelf: boolean
   target: SetupTarget
   onTargetChange: (next: SetupTarget) => void
@@ -395,7 +393,7 @@ function Setup({
   const copyToken = useAction()
   const remoteAvailable = tailscale && tailscaleHost !== null
   const remote = remoteAvailable && target === 'tailscale'
-  const tokenless = remote && tailscaleTrustSelf && tailscaleUserLogin !== null
+  const tokenless = remote && tailscaleTrustSelf
   useEffect(() => {
     if (!copied) return
     const timer = setTimeout(() => setCopied(false), 1500)

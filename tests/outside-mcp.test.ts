@@ -27,12 +27,14 @@ import {
   tailscaleServeOffCommand,
 } from '../src/shared/outside-setup'
 import type { Picked } from '../src/shared/types'
+import { deferred } from './deferred'
 
 // Agents outside Gui (Claude Code, Codex, Cursor) reach Gui's tools at one fixed loopback
 // address with the user's token, and each call acts on what's open in the focused Gui window
 // (main/outside-mcp.ts). The setting, token file and window lookup are outside-agents.ts's.
 
 const TOKEN = 'a'.repeat(64)
+const SERVE_SECRET = '5'.repeat(32)
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 async function freePort() {
@@ -50,6 +52,8 @@ interface Harness {
   extraHosts: string[]
   tailscaleHost: string | null
   trustedTailscaleUser: string | null
+  serveSecret: string | null
+  enabled: boolean
   host: string
   signedIn: boolean
   token: string | null
@@ -75,6 +79,8 @@ async function start(initial: Partial<Harness> = {}) {
     extraHosts: [],
     tailscaleHost: null,
     trustedTailscaleUser: null,
+    serveSecret: null,
+    enabled: true,
     host: 'test-mac.local',
     signedIn: true,
     token: TOKEN,
@@ -89,6 +95,7 @@ async function start(initial: Partial<Harness> = {}) {
   servers.push(
     await startOutsideMcpServer({
       port: harness.port,
+      enabled: () => harness.enabled,
       token: () => harness.token,
       signedIn: () => harness.signedIn,
       target: () => harness.target,
@@ -107,6 +114,7 @@ async function start(initial: Partial<Harness> = {}) {
       extraHosts: () => harness.extraHosts,
       tailscaleHost: () => harness.tailscaleHost,
       trustedTailscaleUser: () => harness.trustedTailscaleUser,
+      serveSecret: () => harness.serveSecret,
       host: () => harness.host,
       opener: {
         list: () => harness.opener.list(),
@@ -330,6 +338,9 @@ test('only the token from Settings gets in, at /mcp, by POST, while signed in', 
   const signedOut = await post(harness, 'tools/list')
   expect(signedOut.status).toBe(401)
   expect((await signedOut.json()).error.message).toBe('Sign in to Gui to use its tools.')
+  harness.signedIn = true
+  harness.enabled = false
+  expect((await post(harness, 'tools/list')).status).toBe(403)
 })
 
 test('a page on another site, rebinding its name to loopback, is refused', async () => {
@@ -364,12 +375,29 @@ test('a port already taken is reported, not swapped for another', async () => {
   await expect(
     startOutsideMcpServer({
       port: harness.port,
+      enabled: () => true,
       token: () => TOKEN,
       signedIn: () => true,
       target: () => null,
       opener: NO_OPENER,
     }),
   ).rejects.toMatchObject({ code: 'EADDRINUSE' })
+})
+
+test('cancelling a pending bind releases the loopback port', async () => {
+  const options = {
+    port: await freePort(),
+    enabled: () => true,
+    token: () => TOKEN,
+    signedIn: () => true,
+    target: () => null,
+    opener: NO_OPENER,
+  }
+  const start = new AbortController()
+  const pending = startOutsideMcpServer({ ...options, signal: start.signal })
+  start.abort()
+  await expect(pending).rejects.toBe(start.signal.reason)
+  servers.push(await startOutsideMcpServer(options))
 })
 
 test('each call acts on what the focused window has open as it comes in', async () => {
@@ -519,7 +547,7 @@ test('with nothing open, gui_list and gui_open still answer: they are the way to
   const open = await callTool(harness, 'gui_open', { canvas: 'abcdefabcdef' })
   expect(open.isError).toBe(false)
   expect(open.text).toContain('canvas “Landing ideas”')
-  expect(asked).toEqual([{ canvas: 'abcdefabcdef' }])
+  expect(asked).toEqual([{ canvas: 'abcdefabcdef', signal: expect.any(AbortSignal) }])
 
   // One of the two, never both or neither.
   expect((await callTool(harness, 'gui_open', {})).isError).toBe(true)
@@ -536,6 +564,57 @@ test('with nothing open, gui_list and gui_open still answer: they are the way to
   harness.target = opened.target
   const now = await callTool(harness, 'gui_list')
   expect(now.text).toContain('"current":{"kind":"canvas","name":"Landing ideas"')
+})
+
+test.each([
+  { tool: 'gui_open', params: { folder: '/tmp/project' } },
+  { tool: 'gui_open_url', params: { url: 'http://127.0.0.1:5173/' } },
+])('HTTP disconnect aborts $tool while awaiting consent', async ({ tool, params }) => {
+  const waiting = deferred<AbortSignal | undefined>()
+  const cancelled = deferred<void>()
+  const harness = await start({
+    opener: {
+      list: async () => [],
+      open: ({ signal }) => {
+        waiting.resolve(signal)
+        return new Promise((_, reject) =>
+          signal?.addEventListener(
+            'abort',
+            () => {
+              cancelled.resolve()
+              reject(signal.reason)
+            },
+            { once: true },
+          ),
+        )
+      },
+    },
+  })
+  const req = httpRequest({
+    host: '127.0.0.1',
+    port: harness.port,
+    path: '/mcp',
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${TOKEN}`,
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+    },
+  })
+  req.on('error', () => {})
+  req.end(
+    JSON.stringify({
+      jsonrpc: '2.0',
+      id: ++id,
+      method: 'tools/call',
+      params: { name: tool, arguments: params },
+    }),
+  )
+  const signal = await waiting.promise
+  expect(signal?.aborted).toBe(false)
+  req.destroy()
+  await cancelled.promise
+  expect(signal?.aborted).toBe(true)
 })
 
 test('outside preview calls report activity with outside: true and end when done', async () => {
@@ -674,7 +753,7 @@ test('outsideSetup and Tailscale helpers format remote HTTPS URLs and serve comm
   expect(tailscaleServeCommand(29_417)).toBe(
     'tailscale serve --bg --https=29417 http://127.0.0.1:29417',
   )
-  expect(tailscaleServeOffCommand(29_417)).toBe('tailscale serve --https=29417 off')
+  expect(tailscaleServeOffCommand(29_417)).toBe('tailscale serve --https=29417 --set-path=/ off')
   expect(outsideSetup('claude', 29_417, 'TOKEN', host)).toBe(
     'claude mcp add --transport http gui https://studio.tail99.ts.net:29417/mcp --header "Authorization: Bearer TOKEN"',
   )
@@ -1016,6 +1095,7 @@ test('gui_open_url opens a remote preview tab, rejects invalid/public URLs, and 
       url: 'http://hp-server.tail1234.ts.net:5173/dashboard',
       title: 'my-app · hp-server',
       root: '/home/brijr/remote-app',
+      signal: expect.any(AbortSignal),
     },
   ])
 
@@ -1075,7 +1155,7 @@ test('gui_open_url opens a remote preview tab, rejects invalid/public URLs, and 
   }
 })
 
-test('gui_open_url over Tailscale blocks loopback URLs and foreign tailnet *.ts.net hosts', async () => {
+test('gui_open_url over Tailscale blocks Gui’s own host, loopback URLs, and foreign tailnets', async () => {
   const selfHost = 'mac-studio.tail1234.ts.net'
   const remoteTab = opening(
     'app · hp-server',
@@ -1153,6 +1233,10 @@ test('gui_open_url over Tailscale blocks loopback URLs and foreign tailnet *.ts.
   expect(ipLoopbackAttempt.isError).toBe(true)
   expect(ipLoopbackAttempt.text).toContain('cannot open loopback URLs')
 
+  const selfAttempt = await callViaTailscale(`https://${selfHost.toUpperCase()}.:5432/`)
+  expect(selfAttempt.isError).toBe(true)
+  expect(selfAttempt.text).toContain('cannot open Gui’s own Tailscale hostname')
+
   // Foreign tailnet *.ts.net host is rejected when our own tailnet is known.
   const foreignTailnet = await callViaTailscale('https://attacker.tail9999.ts.net:5173/')
   expect(foreignTailnet.isError).toBe(true)
@@ -1164,8 +1248,15 @@ test('gui_open_url over Tailscale blocks loopback URLs and foreign tailnet *.ts.
   expect(valid.isError).toBe(false)
   expect(valid.text).toContain('Tab: tab-ts')
   expect(openedRequests).toEqual([
-    { url: 'https://hp-server.tail1234.ts.net:5173/', remoteRequest: true },
+    {
+      url: 'https://hp-server.tail1234.ts.net:5173/',
+      remoteRequest: true,
+      signal: expect.any(AbortSignal),
+    },
   ])
+  expect(
+    (await callTool(harness, 'gui_open_url', { url: `https://${selfHost}:5432/` })).isError,
+  ).toBe(false)
 })
 
 test('trustedTailscaleUser allows tokenless Tailscale POSTs only when every security check passes', async () => {
@@ -1184,6 +1275,7 @@ test('trustedTailscaleUser allows tokenless Tailscale POSTs only when every secu
     tailscaleHost: selfHost,
     extraHosts: [selfHost, `${selfHost}:0`],
     trustedTailscaleUser: 'alice@example.com',
+    serveSecret: SERVE_SECRET,
     opener: {
       list: async () => [],
       open: async (req) => {
@@ -1198,6 +1290,7 @@ test('trustedTailscaleUser allows tokenless Tailscale POSTs only when every secu
     method: string,
     headers: Record<string, string>,
     body?: Record<string, unknown>,
+    path = `/ts/${SERVE_SECRET}/mcp`,
   ) =>
     new Promise<{ status: number; raw: string }>((resolve, reject) => {
       const payload = body ? JSON.stringify(body) : undefined
@@ -1205,7 +1298,7 @@ test('trustedTailscaleUser allows tokenless Tailscale POSTs only when every secu
         {
           host: '127.0.0.1',
           port: harness.port,
-          path: '/mcp',
+          path,
           method,
           headers: {
             'content-type': 'application/json',
@@ -1226,6 +1319,12 @@ test('trustedTailscaleUser allows tokenless Tailscale POSTs only when every secu
     })
 
   const listBody = { jsonrpc: '2.0', id: ++id, method: 'tools/list', params: {} }
+  const identity = { host: selfHost, 'tailscale-user-login': 'alice@example.com' }
+  expect((await sendRaw('POST', identity, listBody, '/mcp')).status).toBe(401)
+  expect((await sendRaw('POST', identity, listBody, '/ts/old-secret/mcp')).status).toBe(404)
+  const bearer = { ...identity, authorization: `Bearer ${TOKEN}` }
+  expect((await sendRaw('POST', bearer, listBody, '/mcp')).status).toBe(200)
+  expect((await sendRaw('POST', bearer, listBody)).status).toBe(200)
 
   // 1. Valid tokenless POST with exact *.ts.net Host + matching Tailscale-User-Login (case-insensitive) + no Origin succeeds.
   const ok = await sendRaw(

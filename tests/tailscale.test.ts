@@ -2,6 +2,8 @@ import { expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { execFile } from '../src/main/process'
 import {
   checkTailscaleServe,
   detectTailscaleHost,
@@ -14,6 +16,8 @@ import {
   validateTailscaleHost,
   validateTailscaleUserLogin,
 } from '../src/main/tailscale'
+
+const SECRET = 'a'.repeat(32)
 
 test('validateTailscaleHost accepts valid *.ts.net MagicDNS names and normalizes them', () => {
   expect(validateTailscaleHost('macbook.tail1234.ts.net.')).toBe('macbook.tail1234.ts.net')
@@ -176,7 +180,7 @@ test('parseTailscaleInfo extracts host and userLogin from Self.UserID and reject
   })
 })
 
-test('parseTailscaleServeStatus detects active local proxy on the requested HTTPS port', () => {
+test('parseTailscaleServeStatus distinguishes manual, Gui-owned, and absent routes', () => {
   const active = JSON.stringify({
     TCP: { '29417': { HTTPS: true } },
     Web: {
@@ -187,8 +191,20 @@ test('parseTailscaleServeStatus detects active local proxy on the requested HTTP
       },
     },
   })
-  expect(parseTailscaleServeStatus(active, 29_417)).toBe(true)
-  expect(parseTailscaleServeStatus(active, 29_418)).toBe(false)
+  expect(parseTailscaleServeStatus(active, 29_417)).toEqual({ kind: 'manual' })
+  expect(parseTailscaleServeStatus(active, 29_418)).toEqual({ kind: 'none' })
+  expect(
+    parseTailscaleServeStatus(
+      active.replace('127.0.0.1:29417', `127.0.0.1:29417/ts/${SECRET}`),
+      29_417,
+    ),
+  ).toEqual({ kind: 'gui', secret: SECRET })
+  expect(
+    parseTailscaleServeStatus(active.replace('127.0.0.1:29417', '127.0.0.1:29417/other'), 29_417),
+  ).toEqual({ kind: 'none' })
+  expect(parseTailscaleServeStatus(active.replace('true', 'false'), 29_417)).toEqual({
+    kind: 'none',
+  })
 
   const localhostProxy = JSON.stringify({
     Web: {
@@ -199,7 +215,7 @@ test('parseTailscaleServeStatus detects active local proxy on the requested HTTP
       },
     },
   })
-  expect(parseTailscaleServeStatus(localhostProxy, 29_417)).toBe(true)
+  expect(parseTailscaleServeStatus(localhostProxy, 29_417)).toEqual({ kind: 'manual' })
 
   const wrongUpstream = JSON.stringify({
     Web: {
@@ -210,9 +226,10 @@ test('parseTailscaleServeStatus detects active local proxy on the requested HTTP
       },
     },
   })
-  expect(parseTailscaleServeStatus(wrongUpstream, 29_417)).toBe(false)
-  expect(parseTailscaleServeStatus('{}', 29_417)).toBe(false)
-  expect(parseTailscaleServeStatus('not json', 29_417)).toBe(false)
+  expect(parseTailscaleServeStatus(wrongUpstream, 29_417)).toEqual({ kind: 'none' })
+  expect(parseTailscaleServeStatus('{}', 29_417)).toEqual({ kind: 'none' })
+  expect(parseTailscaleServeStatus('null', 29_417)).toEqual({ kind: 'none' })
+  expect(parseTailscaleServeStatus('not json', 29_417)).toBeNull()
 })
 
 test('detectTailscaleHost and Serve helpers fail cleanly when the CLI is missing', async () => {
@@ -222,8 +239,8 @@ test('detectTailscaleHost and Serve helpers fail cleanly when the CLI is missing
   }
   expect(await detectTailscaleHost(options)).toBeNull()
   expect(await detectTailscaleInfo(options)).toEqual({ host: null, userLogin: null })
-  expect(await checkTailscaleServe(29_417, options)).toBe(false)
-  expect(await startTailscaleServe(29_417, options)).toEqual({
+  expect(await checkTailscaleServe(29_417, options)).toBeNull()
+  expect(await startTailscaleServe(29_417, SECRET, options)).toEqual({
     ok: false,
     error: 'Tailscale CLI was not found.',
   })
@@ -249,17 +266,17 @@ if [ "$1" = "status" ]; then
 fi
 if [ "$1" = "serve" ] && [ "$2" = "status" ]; then
   if [ -f '${stateFile}' ]; then
-    printf '{"TCP":{"29417":{"HTTPS":true}},"Web":{"studio.tail1234.ts.net:29417":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:29417"}}}}}'
+    printf '{"TCP":{"29417":{"HTTPS":true}},"Web":{"studio.tail1234.ts.net:29417":{"Handlers":{"/":{"Proxy":"%s"}}}}}' "$(cat '${stateFile}')"
   else
-    printf '{}'
+    printf 'null'
   fi
   exit 0
 fi
 if [ "$1" = "serve" ] && [ "$2" = "--bg" ]; then
-  touch '${stateFile}'
+  printf '%s' "$4" > '${stateFile}'
   exit 0
 fi
-if [ "$1" = "serve" ] && [ "$3" = "off" ]; then
+if [ "$1" = "serve" ] && [ "$3" = "--set-path=/" ] && [ "$4" = "off" ]; then
   rm -f '${stateFile}'
   exit 0
 fi
@@ -273,15 +290,22 @@ exit 1
       host: 'studio.tail1234.ts.net',
       userLogin: 'alice@example.com',
     })
-    expect(await checkTailscaleServe(29_417, opts)).toBe(false)
-    expect(await startTailscaleServe(29_417, opts)).toEqual({ ok: true, error: null })
-    expect(await checkTailscaleServe(29_417, opts)).toBe(true)
+    expect(await checkTailscaleServe(29_417, opts)).toEqual({ kind: 'none' })
+    expect(await startTailscaleServe(29_417, SECRET, opts)).toEqual({ ok: true, error: null })
+    expect(await checkTailscaleServe(29_417, opts)).toEqual({ kind: 'gui', secret: SECRET })
     expect(await stopTailscaleServe(29_417, opts)).toEqual({ ok: true, error: null })
-    expect(await checkTailscaleServe(29_417, opts)).toBe(false)
+    expect(await checkTailscaleServe(29_417, opts)).toEqual({ kind: 'none' })
 
     const calls = readFileSync(logFile, 'utf8').trim().split('\n')
-    expect(calls).toContain('serve --bg --https=29417 http://127.0.0.1:29417')
-    expect(calls).toContain('serve --https=29417 off')
+    expect(calls).toContain(`serve --bg --https=29417 http://127.0.0.1:29417/ts/${SECRET}`)
+    expect(calls).toContain('serve --https=29417 --set-path=/ off')
+
+    writeFileSync(fakeCli, '#!/bin/sh\necho "$4" >&2\nexit 1\n', { mode: 0o755 })
+    const failed = await startTailscaleServe(29_417, SECRET, opts)
+    expect(failed).toEqual({
+      ok: false,
+      error: 'http://127.0.0.1:29417/ts/[redacted]',
+    })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -299,7 +323,7 @@ exit 1
 `,
       { mode: 0o755 },
     )
-    const res = await startTailscaleServe(29_417, { commands: [fakeCli], timeoutMs: 3000 })
+    const res = await startTailscaleServe(29_417, SECRET, { commands: [fakeCli], timeoutMs: 3000 })
     expect(res.ok).toBe(false)
     expect(res.error).toContain('Enable HTTPS')
     expect(res.error).toContain('https://login.tailscale.com/admin/dns')
@@ -316,3 +340,27 @@ test('parseTailscaleInfo preserves int64 UserIDs above Number.MAX_SAFE_INTEGER',
     userLogin: 'hugeid@example.com',
   })
 })
+
+test.each([
+  { scenario: 'bind-failure', description: 'a failed listener bind removes only Gui-owned Serve' },
+  { scenario: 'manual', description: 'startup cleans stale Serve and preserves manual routes' },
+  {
+    scenario: 'mid-flight',
+    description: 'quit tears down a mid-flight Serve and fences queued work',
+  },
+  { scenario: 'failed-cleanup', description: 'a failed probe and stop retain ownership for quit' },
+  {
+    scenario: 'revoke',
+    description: 'all four revocations drop parked feedback calls immediately',
+  },
+])(
+  '$description',
+  async ({ scenario }) => {
+    await promisify(execFile)(
+      process.execPath,
+      [join(import.meta.dirname, 'fast', 'outside-agents.ts'), scenario],
+      { timeout: 8000 },
+    )
+  },
+  10_000,
+)

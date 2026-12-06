@@ -562,9 +562,10 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
       if ((canvas === undefined) === (folder === undefined))
         return failure(new Error('Pass `canvas` or `folder`, one of them.'))
       try {
-        const opened = await context.opener.open(
-          canvas !== undefined ? { canvas } : { folder: folder ?? '' },
-        )
+        const opened = await context.opener.open({
+          ...(canvas !== undefined ? { canvas } : { folder: folder ?? '' }),
+          ...(context.requestSignal ? { signal: context.requestSignal } : {}),
+        })
         return text(describeTarget(opened, hostInfo()))
       } catch (error) {
         return failure(error)
@@ -610,6 +611,11 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
         }
         const selfTailscale = context.tailscaleHost?.()
         const targetHostname = new URL(parsed.origin).hostname.toLowerCase()
+        if (context.remoteRequest && targetHostname === selfTailscale?.toLowerCase()) {
+          throw new Error(
+            'Remote Tailscale callers cannot open Gui’s own Tailscale hostname. Pass your machine’s Tailscale URL instead.',
+          )
+        }
         if (selfTailscale && targetHostname.endsWith('.ts.net')) {
           const dot = selfTailscale.indexOf('.')
           const tailnetSuffix = dot > 0 ? selfTailscale.slice(dot).toLowerCase() : null
@@ -624,6 +630,7 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
           ...(title !== undefined ? { title } : {}),
           ...(root !== undefined ? { root } : {}),
           ...(context.remoteRequest ? { remoteRequest: true } : {}),
+          ...(context.requestSignal ? { signal: context.requestSignal } : {}),
         })
         return text(describeTarget(opened, hostInfo()))
       } catch (error) {
@@ -695,6 +702,10 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
 
 export interface OutsideServerOptions {
   port: number
+  /** Cancels a listener whose bind is still pending */
+  signal?: AbortSignal
+  /** Checked for every request, even while listener or Serve cleanup is pending */
+  enabled: () => boolean
   /** The token callers must send; null lets none in */
   token: () => string | null
   /** Only while the user is signed in to Gui (where Gui requires an account) */
@@ -709,9 +720,11 @@ export interface OutsideServerOptions {
   extraHosts?: () => readonly string[]
   /** Detected Tailscale DNS name when Tailscale access is enabled, for `gui_status` / `gui_list` */
   tailscaleHost?: () => string | null
+  /** Secret in the upstream path of Gui's current Serve route */
+  serveSecret?: () => string | null
   /**
    * Opt-in: this machine's own Tailscale user login (`Tailscale-User-Login`) allowed without a
-   * bearer token for Tailscale Serve POST requests targeting this machine's `*.ts.net` Host.
+   * bearer token on Gui's private upstream path for this machine's `*.ts.net` Host.
    */
   trustedTailscaleUser?: () => string | null
   /** Machine hostname override (defaults to `os.hostname()`) */
@@ -721,6 +734,8 @@ export interface OutsideServerOptions {
 
 export interface RunningOutsideServer {
   close(): void
+  /** Cancel pending calls and drop their connections without closing the listener */
+  closeConnections(): void
   /** Whether a call is still being answered */
   busy(): boolean
 }
@@ -760,24 +775,21 @@ function trustedTailscaleMatches(
 export async function startOutsideMcpServer(
   options: OutsideServerOptions,
 ): Promise<RunningOutsideServer> {
-  const { port } = options
+  const { port, signal } = options
+  signal?.throwIfAborted()
   const baseAllowedHosts = [`127.0.0.1:${port}`, `localhost:${port}`]
   /** Calls not yet answered */
-  let answering = 0
+  const answering = new Map<AbortController, IncomingMessage['socket']>()
   const http: Server = createServer((req, res) => {
-    answering++
-    const socket = req.socket
-    const requestAbort = new AbortController()
-    const abortIfOpen = () => {
-      if (!res.writableEnded) requestAbort.abort()
+    if (!options.enabled()) {
+      res.writeHead(403).end()
+      return
     }
-    socket?.once('close', abortIfOpen)
-    res.once('close', () => {
-      answering--
-      socket?.off('close', abortIfOpen)
-      abortIfOpen()
-    })
-    if (req.url !== OUTSIDE_MCP_PATH) {
+    const secret = options.serveSecret?.()
+    const onServePath = Boolean(
+      secret && req.url && equalConstantTime(req.url, `/ts/${secret}${OUTSIDE_MCP_PATH}`),
+    )
+    if (req.url !== OUTSIDE_MCP_PATH && !onServePath) {
       res.writeHead(404).end()
       return
     }
@@ -786,6 +798,7 @@ export async function startOutsideMcpServer(
     const token = options.token()
     const bearerAuthorized = Boolean(token && bearerMatches(req.headers.authorization, token))
     const tailscaleUserAuthorized =
+      onServePath &&
       !bearerAuthorized &&
       trustedTailscaleMatches(
         req,
@@ -806,15 +819,27 @@ export async function startOutsideMcpServer(
         )
       return
     }
-    // Tailscale Serve injects `Tailscale-User-Login` on tailnet-proxied requests. Reject those
-    // when Tailscale access is off, even if a proxy rewrote `Host` to loopback.
-    if (extra.length === 0 && req.headers['tailscale-user-login']) {
+    const remoteRequest =
+      onServePath ||
+      Boolean(req.headers['tailscale-user-login']) ||
+      !baseAllowedHosts.includes(hostHeader)
+    if (extra.length === 0 && remoteRequest) {
       res.writeHead(403).end()
       return
     }
     const allowedHosts = extra.length ? [...baseAllowedHosts, ...extra] : baseAllowedHosts
-    const remoteRequest =
-      Boolean(req.headers['tailscale-user-login']) || !baseAllowedHosts.includes(hostHeader)
+    const requestAbort = new AbortController()
+    const socket = req.socket
+    const abortIfOpen = () => {
+      if (!res.writableEnded) requestAbort.abort()
+    }
+    answering.set(requestAbort, socket)
+    socket.once('close', abortIfOpen)
+    res.once('close', () => {
+      answering.delete(requestAbort)
+      socket.off('close', abortIfOpen)
+      abortIfOpen()
+    })
     answerMcp(
       req,
       res,
@@ -833,20 +858,36 @@ export async function startOutsideMcpServer(
     )
   })
 
+  const closeConnections = () => {
+    for (const [request, socket] of answering) {
+      request.abort()
+      socket.destroy()
+    }
+  }
+  const close = () => {
+    http.close()
+    closeConnections()
+    http.closeAllConnections()
+  }
+  let removeAbortListener = () => {}
   await new Promise<void>((resolve, reject) => {
+    const abort = () => {
+      close()
+      reject(signal?.reason)
+    }
+    signal?.addEventListener('abort', abort, { once: true })
+    removeAbortListener = () => signal?.removeEventListener('abort', abort)
     http.once('error', reject)
     http.listen(port, '127.0.0.1', () => {
       http.off('error', reject)
       resolve()
     })
-  })
+  }).finally(() => removeAbortListener())
   http.on('error', (error) => console.error('[gui] outside MCP server failed', error))
 
   return {
-    close: () => {
-      http.close()
-      http.closeAllConnections()
-    },
-    busy: () => answering > 0,
+    close,
+    closeConnections,
+    busy: () => answering.size > 0,
   }
 }

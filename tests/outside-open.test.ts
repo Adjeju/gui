@@ -10,6 +10,7 @@ import {
   openForOutside,
   type RemoteOpenSpec,
 } from '../src/main/outside-open'
+import { deferred } from './deferred'
 
 // gui_open (main/outside-open.ts): an agent outside Gui opens a project or canvas in the front
 // window, without a chat, in the start-screen tab or a new tab there; a folder Gui has never
@@ -26,6 +27,8 @@ class FakeTab {
   root: string | null = null
   remote: { origin: string; url: string; host: string; title?: string; root?: string } | null = null
   answer = true
+  prompt: { id: string; answer: (yes: boolean) => void } | null = null
+  onAsk: (() => Promise<boolean>) | null = null
   asked: { folder: string; ms: number }[] = []
   askedUrls: { origin: string; url: string; title: string | undefined; ms: number }[] = []
   navigatedRemote: { url: string; title?: string; root?: string }[] = []
@@ -70,13 +73,19 @@ class FakeTab {
       backends: { tools: {} as never, recordings: {} as never, board: null },
     }
   }
+  getState() {
+    return { openRequest: this.prompt }
+  }
+  answerOpenRequest(id: string, yes: boolean) {
+    if (this.prompt?.id === id) this.prompt.answer(yes)
+  }
   async askToOpenFolder(folder: string, ms: number) {
     this.asked.push({ folder, ms })
-    return this.answer
+    return this.onAsk ? this.onAsk() : this.answer
   }
   async askToOpenUrl(origin: string, url: string, title: string | undefined, ms: number) {
     this.askedUrls.push({ origin, url, title, ms })
-    return this.answer
+    return this.onAsk ? this.onAsk() : this.answer
   }
   async navigateRemote(url: string, title?: string, root?: string) {
     this.navigatedRemote.push({ url, title, root })
@@ -319,6 +328,36 @@ test('gui_open_url asks once on an untrusted origin, remembers approval, and ope
   expect(target.url).toBe('http://hp-server.tail1234.ts.net:5173/dashboard')
   expect(target.root).toBe('/home/brijr/my-app')
   expect(windows[0].shownInactive).toBeGreaterThan(0)
+})
+
+test.each([
+  { request: { folder: p('/work/new-app') } },
+  { request: { url: 'http://127.0.0.1:5173/' } },
+])('an aborted outside open dismisses its pending consent prompt', async ({ request }) => {
+  const { windows, open, opened, openedRemote, trustedOrigins } = world()
+  const tab = windows[0].activeTab
+  const asked = deferred<void>()
+  tab.onAsk = () =>
+    new Promise((resolve) => {
+      tab.prompt = {
+        id: 'first',
+        answer: (yes) => {
+          tab.prompt = null
+          resolve(yes)
+        },
+      }
+      asked.resolve()
+    })
+  const caller = new AbortController()
+  const pending = open({ ...request, signal: caller.signal })
+  await asked.promise
+  expect(tab.getState().openRequest?.id).toBe('first')
+  caller.abort()
+  expect(tab.getState().openRequest).toBeNull()
+  await expect(pending).rejects.toBe(caller.signal.reason)
+  expect(opened).toEqual([])
+  expect(openedRemote).toEqual([])
+  expect(trustedOrigins.size).toBe(0)
 })
 
 test('gui_open_url skips consent for already-trusted remote origins', async () => {

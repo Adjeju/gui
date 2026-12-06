@@ -83,6 +83,7 @@ test('other agents use the canvas in the front window once Settings lets them', 
     tailscaleHost: null,
     tailscaleUserLogin: null,
     tailscaleTrustSelf: false,
+    tailscaleTrustSelfAvailable: false,
     tailscaleServeActive: false,
     tailscaleServeError: null,
   })
@@ -344,13 +345,14 @@ function postRaw(
   port: number,
   body: string,
   headers: Record<string, string>,
+  path: string,
 ): Promise<{ status: number; text: string }> {
   return new Promise((resolve, reject) => {
     const req = httpRequest(
       {
         host: '127.0.0.1',
         port,
-        path: '/mcp',
+        path,
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -378,6 +380,7 @@ async function rawToolCall(
   name: string,
   args: Record<string, unknown> = {},
   headers: Record<string, string> = {},
+  path = '/mcp',
 ) {
   const res = await postRaw(
     port,
@@ -388,6 +391,7 @@ async function rawToolCall(
       params: { name, arguments: args },
     }),
     { ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers },
+    path,
   )
   if (res.status !== 200) return { status: res.status, isError: true, text: res.text, content: [] }
   const parsed = JSON.parse(res.text) as {
@@ -422,17 +426,17 @@ if [ "$1" = "status" ] && [ "$2" = "--json" ]; then
 fi
 if [ "$1" = "serve" ] && [ "$2" = "status" ] && [ "$3" = "--json" ]; then
   if [ -f '${serveStateFile}' ]; then
-    printf '{"TCP":{"${port2}":{"HTTPS":true}},"Web":{"${fakeHost}:${port2}":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:${port2}"}}}}}'
+    printf '{"TCP":{"${port2}":{"HTTPS":true}},"Web":{"${fakeHost}:${port2}":{"Handlers":{"/":{"Proxy":"%s"}}}}}' "$(cat '${serveStateFile}')"
   else
-    printf '{}'
+    printf 'null'
   fi
   exit 0
 fi
-if [ "$1" = "serve" ] && [ "$2" = "--bg" ] && [ "$3" = "--https=${port2}" ] && [ "$4" = "http://127.0.0.1:${port2}" ]; then
-  touch '${serveStateFile}'
+if [ "$1" = "serve" ] && [ "$2" = "--bg" ] && [ "$3" = "--https=${port2}" ]; then
+  printf '%s' "$4" > '${serveStateFile}'
   exit 0
 fi
-if [ "$1" = "serve" ] && [ "$2" = "--https=${port2}" ] && [ "$3" = "off" ]; then
+if [ "$1" = "serve" ] && [ "$2" = "--https=${port2}" ] && [ "$3" = "--set-path=/" ] && [ "$4" = "off" ]; then
   rm -f '${serveStateFile}'
   exit 0
 fi
@@ -521,8 +525,12 @@ exit 1
     expect(tsOn.outsideAgents.tailscaleHost).toBe(fakeHost)
     expect(tsOn.outsideAgents.tailscaleUserLogin).toBe(fakeLogin)
     expect(tsOn.outsideAgents.tailscaleServeActive).toBe(true)
+    expect(tsOn.outsideAgents.tailscaleTrustSelfAvailable).toBe(true)
     expect(tsOn.outsideAgents.tailscaleServeError).toBeNull()
-    expect(existsSync(serveStateFile)).toBe(true)
+    const upstream = new URL(readFileSync(serveStateFile, 'utf8'))
+    expect(upstream.origin).toBe(`http://127.0.0.1:${port2}`)
+    expect(upstream.pathname).toMatch(/^\/ts\/[a-f0-9]{32}$/)
+    const servePath = `${upstream.pathname}/mcp`
 
     await expect(settings.getByText('Live on your tailnet')).toBeVisible()
     await expect(
@@ -542,13 +550,15 @@ exit 1
     await expect(
       settings.getByText(`tailscale serve --bg --https=${port2} http://127.0.0.1:${port2}`),
     ).toBeVisible()
-    await expect(settings.getByText(`tailscale serve --https=${port2} off`)).toBeVisible()
+    await expect(
+      settings.getByText(`tailscale serve --https=${port2} --set-path=/ off`),
+    ).toBeVisible()
     await settings.getByRole('button', { name: 'Copy Tailscale Serve command' }).click()
     await expect
       .poll(readClipboard)
       .toBe(`tailscale serve --bg --https=${port2} http://127.0.0.1:${port2}`)
     await settings.getByRole('button', { name: 'Copy remove route command' }).click()
-    await expect.poll(readClipboard).toBe(`tailscale serve --https=${port2} off`)
+    await expect.poll(readClipboard).toBe(`tailscale serve --https=${port2} --set-path=/ off`)
     await settings.getByRole('button', { name: 'Copy token' }).click()
     await expect.poll(readClipboard).toBe(token)
 
@@ -571,7 +581,9 @@ exit 1
       host: `${fakeHost}:${port2}`,
       'tailscale-user-login': fakeLogin,
     }
-    expect((await rawToolCall(port2, null, 'gui_list', {}, remoteHeaders)).status).toBe(401)
+    expect((await rawToolCall(port2, null, 'gui_list', {}, remoteHeaders, servePath)).status).toBe(
+      401,
+    )
 
     // Turn on "Trust my Tailscale account": setup omits Authorization and tokenless Tailscale calls succeed!
     const trustSelfToggle = settings.getByRole('switch', {
@@ -589,6 +601,19 @@ exit 1
     await expect(
       settings.getByText('Add as an HTTP MCP server in T3 Code (no token needed on your tailnet).'),
     ).toBeVisible()
+    if (process.env.GUI_E2E_SHOTS === '1') {
+      await settings.getByText('Manual command').click()
+      await expect(settings.getByRole('button', { name: 'Copy remove route command' })).toBeHidden()
+      const viewport = await settings.evaluate(() => ({
+        width: window.innerWidth,
+        height: window.innerHeight,
+      }))
+      await settings.screenshot({ path: test.info().outputPath('tailscale-settings.png') })
+      await settings.setViewportSize({ ...viewport, width: 400 })
+      await trustSelfToggle.scrollIntoViewIfNeeded()
+      await settings.screenshot({ path: test.info().outputPath('tailscale-settings-narrow.png') })
+      await settings.setViewportSize(viewport)
+    }
     await settings.getByRole('button', { name: 'Copy Tailscale setup' }).click()
     await expect.poll(readClipboard).toBe(`https://${fakeHost}:${port2}/mcp`)
 
@@ -600,7 +625,8 @@ exit 1
       .toBe(`claude mcp add --transport http gui https://${fakeHost}:${port2}/mcp`)
 
     // Tokenless MCP call over Tailscale Host + matching Tailscale-User-Login succeeds!
-    const tokenlessList = await rawToolCall(port2, null, 'gui_list', {}, remoteHeaders)
+    expect((await rawToolCall(port2, null, 'gui_list', {}, remoteHeaders)).status).toBe(401)
+    const tokenlessList = await rawToolCall(port2, null, 'gui_list', {}, remoteHeaders, servePath)
     expect(tokenlessList.status).toBe(200)
     expect(tokenlessList.isError).toBe(false)
     expect(tokenlessList.text).toContain(`"tailscaleHost":"${fakeHost}"`)
@@ -616,6 +642,7 @@ exit 1
           'gui_list',
           {},
           { host: `${fakeHost}:${port2}`, 'tailscale-user-login': 'mallory@example.com' },
+          servePath,
         )
       ).status,
     ).toBe(401)
@@ -627,6 +654,7 @@ exit 1
           'gui_list',
           {},
           { ...remoteHeaders, origin: 'https://evil.example' },
+          servePath,
         )
       ).status,
     ).toBe(401)
@@ -638,6 +666,7 @@ exit 1
           'gui_list',
           {},
           { host: `127.0.0.1:${port2}`, 'tailscale-user-login': fakeLogin },
+          servePath,
         )
       ).status,
     ).toBe(401)
@@ -650,6 +679,7 @@ exit 1
       'gui_open_url',
       { url: 'http://127.0.0.1:9999/' },
       remoteHeaders,
+      servePath,
     )
     expect(loopbackBlocked.status).toBe(200)
     expect(loopbackBlocked.isError).toBe(true)
@@ -662,6 +692,7 @@ exit 1
       'gui_open_url',
       { url: 'https://evil.other-tailnet.ts.net:3000/' },
       remoteHeaders,
+      servePath,
     )
     expect(foreignBlocked.status).toBe(200)
     expect(foreignBlocked.isError).toBe(true)
