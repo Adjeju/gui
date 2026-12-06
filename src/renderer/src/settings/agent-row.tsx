@@ -1,11 +1,13 @@
 import { type ReactNode, useState } from 'react'
 import type { AgentHealth, AgentId } from '../../../shared/types'
+import { Badge } from '../components/ui/badge'
+import { Button } from '../components/ui/button'
+import { Switch } from '../components/ui/switch'
 import { gui } from '../lib/api'
 import { TechnicalDetails } from '../lib/disclosure'
 import { readableError } from '../lib/errors'
 import { InlineError } from '../lib/field'
 import { ListItem } from '../lib/surface'
-import { Button, Switch } from '../lib/ui'
 import { AgentOffLabel, AgentStatusLabel } from './agent-status'
 import { useAction } from './use-action'
 
@@ -63,12 +65,9 @@ export function AgentRow({ name, health, defaultAgentId, detail, actions, error 
           </label>
           {live ? <AgentStatusLabel health={live} /> : health && <AgentOffLabel />}
           {health?.id === defaultAgentId && (
-            <span
-              className="shrink-0 text-small font-medium text-accent-text"
-              title="New windows start with this agent"
-            >
+            <Badge variant="default" title="New windows start with this agent">
               Default
-            </span>
+            </Badge>
           )}
         </>
       }
@@ -104,7 +103,7 @@ export function AgentRow({ name, health, defaultAgentId, detail, actions, error 
             id={`agent-switch-${health?.id ?? name}`}
             checked={enabled}
             onCheckedChange={toggle}
-            label={name}
+            aria-label={name}
             disabled={!health}
           />
         </>

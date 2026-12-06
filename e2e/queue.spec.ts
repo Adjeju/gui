@@ -541,7 +541,7 @@ test('with Steer chosen in Settings, Enter steers and ⌘↩ queues', async ({ l
   await waitFor(async () => (await session.state()).project !== null, 'the project to open')
   const recorded = await useQueueAgent(session, true)
 
-  await session.chrome.evaluate(() => window.gui.openSettings('agents'))
+  await session.chrome.evaluate(() => window.gui.openSettings('general'))
   const settings = async () =>
     session.app
       .context()
@@ -550,14 +550,11 @@ test('with Steer chosen in Settings, Enter steers and ⌘↩ queues', async ({ l
   await waitFor(async () => (await settings()) !== undefined, 'the settings window')
   const page = await settings()
   if (!page) throw new Error('Missing settings window')
-  const choice = page.getByRole('group', { name: 'Sending while the agent works' })
+  const choice = page.getByRole('radiogroup', { name: 'Sending while the agent works' })
   // Queue first, and chosen.
-  await expect(choice.getByRole('button')).toHaveText(['Queue', 'Steer'])
-  await expect(choice.getByRole('button', { name: 'Queue' })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  )
-  await choice.getByRole('button', { name: 'Steer' }).click()
+  await expect(choice.getByRole('radio')).toHaveText(['Queue', 'Steer'])
+  await expect(choice.getByRole('radio', { name: 'Queue' })).toHaveAttribute('aria-checked', 'true')
+  await choice.getByRole('radio', { name: 'Steer' }).click()
   await waitFor(
     async () => (await session.chatSnapshot()).meta.whileWorking === 'steer',
     'the chat to follow the setting',

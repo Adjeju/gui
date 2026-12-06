@@ -11,7 +11,7 @@ test('signed-out Projects opens without accessing Keychain', async ({ launch }) 
       throw new Error('Projects must not access Keychain without a saved session')
     }
   })
-  await session.chrome.evaluate(() => window.gui.openSettings('github'))
+  await session.chrome.evaluate(() => window.gui.openSettings('connect'))
   await expect
     .poll(() =>
       session.app
@@ -114,7 +114,7 @@ test('GitHub connects to the Gui account, its repositories clone from Clone…, 
         `test-encrypted:${'b'.repeat(72)}`,
       )
     })
-    await session.chrome.evaluate(() => window.gui.openSettings('github'))
+    await session.chrome.evaluate(() => window.gui.openSettings('connect'))
     let page = session.app
       .context()
       .pages()

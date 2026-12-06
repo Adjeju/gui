@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { THIS_COMPUTER } from '../../../shared/platform'
 import type { SettingsState, StartCommand } from '../../../shared/types'
+import { Button } from '../components/ui/button'
 import { gui } from '../lib/api'
 import { InlineError } from '../lib/field'
 import { PathText } from '../lib/path-text'
 import { List, ListItem } from '../lib/surface'
-import { Button } from '../lib/ui'
 import { SettingsGroup } from './settings-group'
 import { useAction } from './use-action'
 
@@ -95,7 +95,7 @@ function RecentRow({ count }: { count: number }) {
             <Button variant="ghost" disabled={clear.pending} onClick={() => setConfirming(false)}>
               Cancel
             </Button>
-            <Button variant="danger" loading={clear.pending} onClick={confirmClear}>
+            <Button variant="destructive" loading={clear.pending} onClick={confirmClear}>
               Clear
             </Button>
           </>

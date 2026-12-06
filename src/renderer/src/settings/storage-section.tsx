@@ -1,10 +1,10 @@
 import { useId } from 'react'
 import { THIS_COMPUTER } from '../../../shared/platform'
 import type { SettingsState, StorageKind } from '../../../shared/types'
+import { Button } from '../components/ui/button'
 import { gui } from '../lib/api'
 import { InlineError } from '../lib/field'
 import { List, ListItem } from '../lib/surface'
-import { Button } from '../lib/ui'
 import { SettingsGroup } from './settings-group'
 import { useAction } from './use-action'
 

@@ -3,12 +3,12 @@ import { TOOLBAR_HEIGHT } from '../../../shared/layout'
 import type { SettingsSection, SettingsState } from '../../../shared/types'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
-import { GitHubMark } from '../lib/github-mark'
-import { Bot, CircleUser, FolderOpen, HardDrive } from '../lib/icons'
+import { Bot, CircleUser, FolderOpen, Globe, HardDrive, Settings } from '../lib/icons'
 import { PRESS } from '../lib/ui'
 import { AccountSection } from './account-section'
 import { AgentsSection } from './agents-section'
-import { GitHubSection } from './github-section'
+import { ConnectSection } from './connect-section'
+import { GeneralSection } from './general-section'
 import { ProjectsSection } from './projects-section'
 import { StorageSection } from './storage-section'
 
@@ -19,9 +19,10 @@ interface SectionInfo {
 }
 
 const SECTIONS: readonly SectionInfo[] = [
+  { id: 'general', label: 'General', icon: Settings },
   { id: 'agents', label: 'Agents', icon: Bot },
+  { id: 'connect', label: 'Connect', icon: Globe },
   { id: 'projects', label: 'Projects', icon: FolderOpen },
-  { id: 'github', label: 'GitHub', icon: GitHubMark },
   { id: 'storage', label: 'Storage', icon: HardDrive },
   { id: 'account', label: 'Account', icon: CircleUser },
 ]
@@ -36,7 +37,7 @@ export function SettingsApp() {
     void gui.getSettings().then((initial) => {
       if (!live) return
       setSettings(initial)
-      setSection((current) => current ?? initial.initialSection ?? 'agents')
+      setSection((current) => current ?? initial.initialSection ?? 'general')
     })
     return () => {
       live = false
@@ -108,12 +109,14 @@ interface SectionContentProps {
 
 function SectionContent({ section, settings }: SectionContentProps) {
   switch (section) {
+    case 'general':
+      return <GeneralSection settings={settings} />
     case 'agents':
       return <AgentsSection settings={settings} />
+    case 'connect':
+      return <ConnectSection settings={settings} />
     case 'projects':
       return <ProjectsSection settings={settings} />
-    case 'github':
-      return <GitHubSection />
     case 'storage':
       return <StorageSection settings={settings} />
     case 'account':

@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import type { GitHubState } from '../../../shared/github'
+import { Button } from '../components/ui/button'
 import { gui } from '../lib/api'
 import { readableError } from '../lib/errors'
 import { InlineError } from '../lib/field'
 import { GitHubMark } from '../lib/github-mark'
 import { ExternalLink } from '../lib/icons'
 import { Message } from '../lib/surface'
-import { Button, Spinner } from '../lib/ui'
+import { Spinner } from '../lib/ui'
 import { IdentityCard, IdentityTile } from './settings-group'
 import { useAction } from './use-action'
 
@@ -126,7 +127,7 @@ export function GitHubSection() {
         heading="Connect your GitHub account"
         detail="Clone your repositories, private ones included. Local projects never need GitHub."
       >
-        <Button variant="primary" className="self-start" onClick={connect}>
+        <Button variant="default" className="self-start" onClick={connect}>
           Connect GitHub
         </Button>
         {connectError && <InlineError>{connectError}</InlineError>}

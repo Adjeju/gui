@@ -3,12 +3,14 @@ import type { AccountProfile } from '../../../shared/account'
 import { SYSTEM_NAME } from '../../../shared/platform'
 import type { SettingsState } from '../../../shared/types'
 import { SignInError } from '../app/sign-in'
+import { Button } from '../components/ui/button'
+import { Switch } from '../components/ui/switch'
 import { gui } from '../lib/api'
 import { readableError } from '../lib/errors'
 import { InlineError } from '../lib/field'
 import { CircleUser } from '../lib/icons'
 import { List, ListItem } from '../lib/surface'
-import { Button, Spinner, Switch } from '../lib/ui'
+import { Spinner } from '../lib/ui'
 import { useAccount } from '../lib/use-account'
 import { IdentityCard, IdentityTile, SettingsGroup } from './settings-group'
 
@@ -61,7 +63,7 @@ function Privacy({ crashReports, shareUsage }: { crashReports: boolean; shareUsa
               checked={crashReports}
               onCheckedChange={(value) => gui.setCrashReports(value)}
               id="crash-reports"
-              label="Send crash reports"
+              aria-label="Send crash reports"
             />
           }
         />
@@ -73,7 +75,7 @@ function Privacy({ crashReports, shareUsage }: { crashReports: boolean; shareUsa
               checked={shareUsage}
               onCheckedChange={(value) => gui.setShareUsage(value)}
               id="share-usage"
-              label="Share usage data"
+              aria-label="Share usage data"
             />
           }
         />
@@ -226,7 +228,7 @@ function AccountDetails() {
                 disabled={saving || signingOut || !account.email}
                 onCheckedChange={setUpdates}
                 id="email-updates"
-                label="Email me about new Gui features"
+                aria-label="Email me about new Gui features"
               />
             }
           />
@@ -272,7 +274,7 @@ function SignedOut({ expired }: { expired: boolean }) {
       }
       trailing={
         !waiting && (
-          <Button variant="primary" onClick={signIn}>
+          <Button variant="default" onClick={signIn}>
             Sign in
           </Button>
         )

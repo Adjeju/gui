@@ -770,7 +770,14 @@ const isPoint = (value: unknown): value is { x: number; y: number } =>
   isNumber((value as Record<string, unknown>).x) &&
   isNumber((value as Record<string, unknown>).y)
 
-const SECTIONS: readonly SettingsSection[] = ['agents', 'projects', 'github', 'storage', 'account']
+const SECTIONS: readonly SettingsSection[] = [
+  'general',
+  'agents',
+  'connect',
+  'projects',
+  'storage',
+  'account',
+]
 const STORAGE_KINDS: readonly StorageKind[] = ['chats', 'checkpoints', 'previewData']
 const isRecordOfStrings = (value: unknown): value is Record<string, string> =>
   !!value &&
@@ -1377,11 +1384,13 @@ function registerIpc() {
     await refreshSettings()
     return result
   })
-  onAppUi(Send.openSettings, (section) =>
+  onAppUi(Send.openSettings, (section) => {
+    // Keep legacy 'github' deep-links landing on Connect.
+    const mapped = section === 'github' ? 'connect' : section
     openSettings(
-      SECTIONS.includes(section as SettingsSection) ? (section as SettingsSection) : undefined,
-    ),
-  )
+      SECTIONS.includes(mapped as SettingsSection) ? (mapped as SettingsSection) : undefined,
+    )
+  })
   onAppUi(Send.installNode, () => void nodeRuntime.install())
   onAppUi(Send.installDeveloperTools, () => developerTools.install())
   onAppUi(Send.restartToUpdate, () => restartToUpdate())

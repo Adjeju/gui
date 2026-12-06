@@ -62,7 +62,7 @@ test('chat sidebar switches sides, resizes from its inner edge, and saves the ch
   layout = await bounds()
   expect(layout.chat.x + layout.chat.width).toBe(layout.width)
 
-  await session.chrome.evaluate(() => window.gui.openSettings('agents'))
+  await session.chrome.evaluate(() => window.gui.openSettings('general'))
   await expect
     .poll(() =>
       session.app
@@ -76,7 +76,7 @@ test('chat sidebar switches sides, resizes from its inner edge, and saves the ch
     .pages()
     .find((p) => p.url().endsWith('/settings.html'))
   if (!page) throw new Error('Missing settings window')
-  await page.getByRole('button', { name: 'Left', exact: true }).click()
+  await page.getByRole('radio', { name: 'Left', exact: true }).click()
   await expect.poll(async () => (await session.state()).sidebarSide).toBe('left')
   expect((await bounds()).chat.x).toBe(0)
   await expect.poll(async () => (await session.chatSnapshot()).meta.trafficLights).toBe(true)
@@ -88,7 +88,7 @@ test('chat sidebar switches sides, resizes from its inner edge, and saves the ch
     .toBe((await session.state()).sidebarWidth)
   await expect.poll(async () => (await bounds()).previewVisible).toBe(true)
   await session.shot('sidebar-left', true)
-  await session.chrome.evaluate(() => window.gui.openSettings('agents'))
+  await session.chrome.evaluate(() => window.gui.openSettings('general'))
   await expect
     .poll(() =>
       session.app
@@ -103,7 +103,7 @@ test('chat sidebar switches sides, resizes from its inner edge, and saves the ch
     .find((p) => p.url().endsWith('/settings.html'))
   if (!reopened) throw new Error('Missing reopened settings window')
 
-  await reopened.getByRole('button', { name: 'Right', exact: true }).click()
+  await reopened.getByRole('radio', { name: 'Right', exact: true }).click()
   await expect.poll(async () => (await session.state()).sidebarSide).toBe('right')
   const profile = await session.app.evaluate(({ app }) => app.getPath('userData'))
   // The file is written a moment after the change.
@@ -142,7 +142,7 @@ test("Settings' chat position moves the chat of a project that's open", async ({
   expect(await docked()).toBe(false)
   expect(await sidebar()).toBe(0)
 
-  await session.chrome.evaluate(() => window.gui.openSettings('agents'))
+  await session.chrome.evaluate(() => window.gui.openSettings('general'))
   const opened = () =>
     session.app
       .context()
@@ -152,7 +152,7 @@ test("Settings' chat position moves the chat of a project that's open", async ({
   const settings = opened()
   if (!settings) throw new Error('Missing settings window')
   const pick = (position: 'Floating' | 'Left' | 'Right') =>
-    settings.getByRole('button', { name: position, exact: true }).click()
+    settings.getByRole('radio', { name: position, exact: true }).click()
 
   await pick('Right')
   await expect.poll(docked).toBe(true)

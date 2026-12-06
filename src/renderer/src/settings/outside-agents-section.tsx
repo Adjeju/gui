@@ -6,11 +6,16 @@ import {
   tailscaleServeOffCommand,
 } from '../../../shared/outside-setup'
 import type { OutsideClient, SettingsState } from '../../../shared/types'
+import { Button } from '../components/ui/button'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible'
+import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control'
+import { Switch } from '../components/ui/switch'
 import { gui } from '../lib/api'
 import { InlineError } from '../lib/field'
+import { ChevronRight } from '../lib/icons'
 import { StatusDot } from '../lib/status'
 import { Card, List, ListItem } from '../lib/surface'
-import { Button, Code, SegmentedControl, Switch } from '../lib/ui'
+import { Code } from '../lib/ui'
 import { GroupAction, SettingsGroup } from './settings-group'
 import { useAction } from './use-action'
 
@@ -89,7 +94,7 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
                 })
               }
               id="outside-agents"
-              label="Let other agents use Gui"
+              aria-label="Let other agents use Gui"
             />
           }
         />
@@ -108,7 +113,7 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
                   })
                 }
                 id="outside-agents-tailscale"
-                label="Allow over Tailscale"
+                aria-label="Allow over Tailscale"
               />
             }
           />
@@ -129,7 +134,7 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
                   void trustSelfToggle.run(() => gui.setOutsideAgentsTailscaleTrustSelf(value))
                 }
                 id="outside-agents-tailscale-trust-self"
-                label={`Trust my Tailscale account (${tailscaleUserLogin})`}
+                aria-label={`Trust my Tailscale account (${tailscaleUserLogin})`}
               />
             }
           />
@@ -295,6 +300,19 @@ function TailscaleDetails({
     </div>
   )
 
+  const manualCommands = (
+    <Collapsible className="flex flex-col">
+      <CollapsibleTrigger className="group/trigger no-drag inline-flex w-fit items-center gap-1 rounded-sm text-small text-muted transition-colors outline-none select-none hover:text-fg focus-visible:ring-3 focus-visible:ring-line-strong">
+        <ChevronRight
+          className="size-3 shrink-0 transition-transform duration-(--duration-state) ease-(--easing-state) group-data-open/trigger:rotate-90 motion-reduce:transition-none"
+          aria-hidden="true"
+        />
+        <span>Manual command</span>
+      </CollapsibleTrigger>
+      <CollapsibleContent>{commands}</CollapsibleContent>
+    </Collapsible>
+  )
+
   if (tailscaleServeActive) {
     return (
       <Card tone="inset" className="flex flex-col gap-2">
@@ -305,10 +323,7 @@ function TailscaleDetails({
             <Code>{address}</Code>
           </span>
         </div>
-        <details className="text-small text-muted">
-          <summary className="cursor-pointer select-none hover:text-fg">Manual command</summary>
-          {commands}
-        </details>
+        {manualCommands}
       </Card>
     )
   }
@@ -350,10 +365,7 @@ function TailscaleDetails({
           {copyServe.error && <InlineError>{copyServe.error}</InlineError>}
         </div>
       ) : (
-        <details className="text-small text-muted">
-          <summary className="cursor-pointer select-none hover:text-fg">Manual command</summary>
-          {commands}
-        </details>
+        manualCommands
       )}
     </Card>
   )
@@ -405,24 +417,36 @@ function Setup({
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
         <SegmentedControl
-          label="Agent"
+          aria-label="Agent"
           value={client}
-          segments={CLIENTS}
-          onChange={(value) => {
+          onValueChange={(value) => {
+            if (!value) return
             setClient(value)
             setCopied(false)
           }}
-        />
+        >
+          {CLIENTS.map((item) => (
+            <SegmentedControlItem key={item.value} value={item.value}>
+              {item.label}
+            </SegmentedControlItem>
+          ))}
+        </SegmentedControl>
         {remoteAvailable && (
           <SegmentedControl
-            label="Connection"
+            aria-label="Connection"
             value={remote ? 'tailscale' : 'local'}
-            segments={TARGETS}
-            onChange={(value) => {
+            onValueChange={(value) => {
+              if (!value) return
               onTargetChange(value)
               setCopied(false)
             }}
-          />
+          >
+            {TARGETS.map((item) => (
+              <SegmentedControlItem key={item.value} value={item.value}>
+                {item.label}
+              </SegmentedControlItem>
+            ))}
+          </SegmentedControl>
         )}
       </div>
       <p className="text-pretty text-small text-muted">{note}</p>

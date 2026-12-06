@@ -103,7 +103,7 @@ export function openSettings(section?: SettingsSection) {
 export async function getSettings(sender: WebContents): Promise<SettingsState> {
   const state = await buildState()
   if (isSettingsContents(sender)) {
-    state.initialSection = pendingSection ?? 'agents'
+    state.initialSection = pendingSection ?? 'general'
     pendingSection = null
   }
   return state

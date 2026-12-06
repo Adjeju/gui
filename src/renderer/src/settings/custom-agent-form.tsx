@@ -1,10 +1,12 @@
 import { type FormEvent, useEffect, useId, useRef, useState } from 'react'
 import { commandKeyPressed } from '../../../shared/shortcuts'
 import type { CustomAgentEntry } from '../../../shared/types'
+import { Button } from '../components/ui/button'
+import { Input } from '../components/ui/input'
+import { Textarea } from '../components/ui/textarea'
 import { gui } from '../lib/api'
 import { readableError } from '../lib/errors'
-import { Field, InlineError, Input, Textarea } from '../lib/field'
-import { Button } from '../lib/ui'
+import { Field, InlineError } from '../lib/field'
 
 interface Draft {
   name: string
@@ -176,7 +178,7 @@ export function CustomAgentForm({ original, onDone }: CustomAgentFormProps) {
 
       {status.kind === 'error' && !status.field && <InlineError>{status.message}</InlineError>}
       <div className="flex items-center gap-2">
-        <Button type="submit" variant="primary" loading={saving}>
+        <Button type="submit" variant="default" loading={saving}>
           {original ? 'Save' : 'Add agent'}
         </Button>
         <Button variant="ghost" disabled={saving} onClick={onDone}>

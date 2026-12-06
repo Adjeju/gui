@@ -1,11 +1,13 @@
 import { useState } from 'react'
 import { IS_WINDOWS } from '../../../shared/platform'
 import type { SettingsState } from '../../../shared/types'
+import { Badge } from '../components/ui/badge'
+import { Button } from '../components/ui/button'
 import { gui } from '../lib/api'
 import { InlineError } from '../lib/field'
 import { StatusDot } from '../lib/status'
 import { List, ListItem } from '../lib/surface'
-import { Button, Code } from '../lib/ui'
+import { Code } from '../lib/ui'
 import { SettingsGroup } from './settings-group'
 import { useAction } from './use-action'
 
@@ -39,10 +41,10 @@ export function CliSection({ settings }: { settings: SettingsState }) {
                 <Code>gui</Code> command
               </span>
               {cli.installed && (
-                <span className="inline-flex items-center gap-1 text-caption font-normal text-success">
+                <Badge variant="success">
                   <StatusDot status="ready" />
                   Installed
-                </span>
+                </Badge>
               )}
             </span>
           }

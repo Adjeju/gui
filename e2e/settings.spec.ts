@@ -79,20 +79,20 @@ async function shot(page: Page, name: string) {
 
 test('keep-awake mode is set from Settings', async ({ launch }) => {
   const session = await launch({ fixture: 'vite' })
-  await session.chrome.evaluate(() => window.gui.openSettings('agents'))
+  await session.chrome.evaluate(() => window.gui.openSettings('general'))
   const page = await settingsPage(session)
-  const group = page.getByRole('group', { name: 'Keep awake' })
-  const off = group.getByRole('button', { name: 'Off', exact: true })
-  await expect(off).toHaveAttribute('aria-pressed', 'true')
+  const group = page.getByRole('radiogroup', { name: 'Keep awake' })
+  const off = group.getByRole('radio', { name: 'Off', exact: true })
+  await expect(off).toHaveAttribute('aria-checked', 'true')
 
   for (const [label, mode] of [
     ['While agents work', 'working'],
     ['Always', 'always'],
     ['Off', 'off'],
   ]) {
-    const option = group.getByRole('button', { name: label, exact: true })
+    const option = group.getByRole('radio', { name: label, exact: true })
     await option.click()
-    await expect(option).toHaveAttribute('aria-pressed', 'true')
+    await expect(option).toHaveAttribute('aria-checked', 'true')
     await expect
       .poll(() => JSON.parse(readFileSync(join(session.fixture.userData, 'prefs.json'), 'utf8')))
       .toMatchObject({ keepAwakeMode: mode })
@@ -217,15 +217,17 @@ test('settings switches agents, edits custom agents, and manages projects', asyn
   await settingsWhere(page, 'Codex to be the default', (s) => s.defaultAgentId === 'codex')
   await expect(page.getByRole('button', { name: 'Use Codex', exact: true })).toHaveCount(0)
   await shot(page, 'agents-default')
-  // Chat position sits on the Agents page; there's no Chat page.
+  // Chat position sits on the General page; there's no separate Chat tab.
   await expect(page.getByRole('button', { name: 'Chat', exact: true })).toHaveCount(0)
-  await page.getByRole('button', { name: 'Right', exact: true }).click()
+  await page.getByRole('button', { name: 'General', exact: true }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'General' })).toBeVisible()
+  await page.getByRole('radio', { name: 'Right', exact: true }).click()
   await settingsWhere(
     page,
     'the chat defaults to change',
     (s) => s.defaultAgentId === 'codex' && s.chatSidebar,
   )
-  await shot(page, 'chat')
+  await shot(page, 'general')
 
   // Revoking trust means the dev script asks again next time.
   await page.getByRole('button', { name: 'Projects' }).click()
@@ -256,8 +258,9 @@ test('installs the gui command and removes the agent skill from Settings', async
         GUI_E2E_CLI_HOME: cliHome,
       },
     })
-    await session.chrome.evaluate(() => window.gui.openSettings('agents'))
+    await session.chrome.evaluate(() => window.gui.openSettings('connect'))
     const page = await settingsPage(session)
+    await expect(page.getByRole('heading', { level: 1, name: 'Connect' })).toBeVisible()
 
     const section = page.locator('section', {
       has: page.getByRole('heading', { name: 'CLI' }),

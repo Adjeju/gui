@@ -1574,7 +1574,7 @@ export type StorageKind = 'chats' | 'checkpoints' | 'previewData'
 /** Bytes on disk per kind; null while it's being measured. */
 export type StorageUsage = Record<StorageKind, number | null>
 
-export type SettingsSection = 'agents' | 'projects' | 'github' | 'storage' | 'account'
+export type SettingsSection = 'general' | 'agents' | 'connect' | 'projects' | 'storage' | 'account'
 
 const KEEP_AWAKE_MODES = ['off', 'working', 'always'] as const
 

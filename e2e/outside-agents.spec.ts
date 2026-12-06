@@ -33,7 +33,7 @@ async function freePort() {
 }
 
 async function settingsPage(session: GuiSession): Promise<Page> {
-  await session.chrome.evaluate(() => window.gui.openSettings('agents'))
+  await session.chrome.evaluate(() => window.gui.openSettings('connect'))
   const find = () =>
     session.app
       .context()
@@ -553,7 +553,7 @@ exit 1
     await expect.poll(readClipboard).toBe(token)
 
     // T3 Code segment shows JSON with masked token and copies real JSON with token.
-    await settings.getByRole('button', { name: 'T3 Code', exact: true }).click()
+    await settings.getByRole('radio', { name: 'T3 Code', exact: true }).click()
     await settings.getByRole('button', { name: 'Copy Tailscale setup' }).click()
     await expect.poll(readClipboard).toBe(
       JSON.stringify(
@@ -593,7 +593,7 @@ exit 1
     await expect.poll(readClipboard).toBe(`https://${fakeHost}:${port2}/mcp`)
 
     // Claude Code snippet also omits --header when tokenless.
-    await settings.getByRole('button', { name: 'Claude Code', exact: true }).click()
+    await settings.getByRole('radio', { name: 'Claude Code', exact: true }).click()
     await settings.getByRole('button', { name: 'Copy Tailscale setup' }).click()
     await expect
       .poll(readClipboard)

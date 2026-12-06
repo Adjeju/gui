@@ -561,7 +561,7 @@ test('a card waiting in a background tab notifies once per wait, unless switched
   expect(await session.app.evaluate(recordedNotices)).toHaveLength(1)
 
   // Switched off in Settings, the next wait shows nothing.
-  await session.chrome.evaluate(() => window.gui.openSettings('agents'))
+  await session.chrome.evaluate(() => window.gui.openSettings('general'))
   const settings = await waitFor(
     () =>
       session.app

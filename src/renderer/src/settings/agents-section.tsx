@@ -1,27 +1,25 @@
 import { useEffect, useRef, useState } from 'react'
-import { IS_MAC, THIS_COMPUTER } from '../../../shared/platform'
-import { shortcutText } from '../../../shared/shortcuts'
+import { THIS_COMPUTER } from '../../../shared/platform'
 import {
   type AgentHealth,
   type AgentId,
   CUSTOM_AGENT_PREFIX,
   type CustomAgentEntry,
-  type KeepAwakeMode,
   type SettingsState,
 } from '../../../shared/types'
 import { InstallProgress } from '../agents/agent-card'
+import { Button } from '../components/ui/button'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible'
 import { gui } from '../lib/api'
 import { Disclosure, TechnicalDetails } from '../lib/disclosure'
 import { InlineError } from '../lib/field'
-import { ExternalLink, Plus, TriangleAlert } from '../lib/icons'
+import { ChevronRight, ExternalLink, Plus, TriangleAlert } from '../lib/icons'
 import { PathText } from '../lib/path-text'
 import { Card, List, ListItem } from '../lib/surface'
-import { Button, Code, SegmentedControl, Switch } from '../lib/ui'
+import { Code } from '../lib/ui'
 import { AgentRow } from './agent-row'
 import { AgentStatusLabel } from './agent-status'
-import { CliSection } from './cli-section'
 import { CustomAgentForm } from './custom-agent-form'
-import { OutsideAgentsSection } from './outside-agents-section'
 import { GroupAction, SettingsGroup } from './settings-group'
 import { useAction } from './use-action'
 
@@ -100,112 +98,61 @@ export function AgentsSection({ settings }: { settings: SettingsState }) {
       </SettingsGroup>
 
       {missing.length > 0 && (
-        <SettingsGroup heading="Not installed">
-          <List>
-            {missing.map((agent) => (
-              <NotInstalledRow
-                key={agent.id}
-                agent={agent}
-                onInstall={() => startedInstall(agent.id)}
-              />
-            ))}
-          </List>
-        </SettingsGroup>
+        <NotInstalledSection
+          missing={missing}
+          defaultOpen={found.length === 0 || installing.size > 0}
+          onInstall={startedInstall}
+        />
       )}
 
       <CustomAgents settings={settings} />
-
-      <SettingsGroup heading="Chat">
-        <List>
-          <ListItem heading="Chat position" trailing={<ChatPosition settings={settings} />} />
-          <ListItem
-            heading="Sending while the agent works"
-            detail={`Queue holds your message until the agent finishes. Steer adds it to the reply under way. ${shortcutText('sendOther')} does the other for one message.`}
-            trailing={<WhileWorking settings={settings} />}
-          />
-          <ListItem
-            heading={<label htmlFor="notify-when-waiting">{NOTIFY_LABEL}</label>}
-            detail="When you’re not looking at its chat."
-            trailing={
-              <Switch
-                id="notify-when-waiting"
-                label={NOTIFY_LABEL}
-                checked={settings.notifyWhenWaiting}
-                onCheckedChange={(on) => gui.setNotifyWhenWaiting(on)}
-              />
-            }
-          />
-        </List>
-      </SettingsGroup>
-
-      <SettingsGroup heading="Power">
-        <List>
-          <ListItem
-            heading="Keep awake"
-            detail={KEEP_AWAKE_DETAIL}
-            trailing={
-              <SegmentedControl
-                label="Keep awake"
-                value={settings.keepAwakeMode}
-                segments={KEEP_AWAKE_SEGMENTS}
-                onChange={(mode) => gui.setKeepAwakeMode(mode)}
-              />
-            }
-          />
-        </List>
-      </SettingsGroup>
-
-      <OutsideAgentsSection settings={settings} />
-
-      <CliSection settings={settings} />
     </>
   )
 }
 
-const NOTIFY_LABEL = 'Notify me when an agent is waiting for me'
+function NotInstalledSection({
+  missing,
+  defaultOpen,
+  onInstall,
+}: {
+  missing: AgentHealth[]
+  defaultOpen: boolean
+  onInstall: (id: AgentId) => void
+}) {
+  const [open, setOpen] = useState(defaultOpen)
+  useEffect(() => {
+    if (defaultOpen) setOpen(true)
+  }, [defaultOpen])
 
-const KEEP_AWAKE_SEGMENTS: readonly { value: KeepAwakeMode; label: string }[] = [
-  { value: 'off', label: 'Off' },
-  { value: 'working', label: 'While agents work' },
-  { value: 'always', label: 'Always' },
-]
+  if (defaultOpen) {
+    return (
+      <SettingsGroup heading="Not installed">
+        <List>
+          {missing.map((agent) => (
+            <NotInstalledRow key={agent.id} agent={agent} onInstall={() => onInstall(agent.id)} />
+          ))}
+        </List>
+      </SettingsGroup>
+    )
+  }
 
-const KEEP_AWAKE_DETAIL = `${IS_MAC ? 'Your Mac' : 'Your computer'} stays on while agents work, or the whole time Gui is open. The screen still turns off, and closing the lid still sleeps it.`
-
-/** What Enter does while the agent works: queue the message, or steer its reply. */
-function WhileWorking({ settings }: { settings: SettingsState }) {
   return (
-    <SegmentedControl
-      label="Sending while the agent works"
-      value={settings.whileWorking}
-      segments={[
-        { value: 'queue', label: 'Queue' },
-        { value: 'steer', label: 'Steer' },
-      ]}
-      onChange={(choice) => gui.setWhileWorking(choice)}
-    />
-  )
-}
-
-/** Where the chat sits: floating over the preview, or the window's sidebar on either side. */
-function ChatPosition({ settings }: { settings: SettingsState }) {
-  return (
-    <SegmentedControl
-      label="Chat position"
-      value={settings.chatSidebar ? settings.chatSidebarSide : 'floating'}
-      segments={[
-        { value: 'floating', label: 'Floating' },
-        { value: 'left', label: 'Left' },
-        { value: 'right', label: 'Right' },
-      ]}
-      onChange={(position) => {
-        if (position === 'floating') gui.setChatDocked(false)
-        else {
-          gui.setChatSidebarSide(position)
-          gui.setChatDocked(true)
-        }
-      }}
-    />
+    <Collapsible open={open} onOpenChange={setOpen} className="flex flex-col gap-2">
+      <CollapsibleTrigger className="group/trigger no-drag inline-flex w-fit items-center gap-1 rounded-sm text-small font-medium text-muted transition-colors outline-none hover:text-fg focus-visible:ring-3 focus-visible:ring-line-strong">
+        <ChevronRight
+          className="size-3 shrink-0 transition-transform duration-(--duration-state) ease-(--easing-state) group-data-open/trigger:rotate-90 motion-reduce:transition-none"
+          aria-hidden="true"
+        />
+        <span>Not installed ({missing.length})</span>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <List>
+          {missing.map((agent) => (
+            <NotInstalledRow key={agent.id} agent={agent} onInstall={() => onInstall(agent.id)} />
+          ))}
+        </List>
+      </CollapsibleContent>
+    </Collapsible>
   )
 }
 
@@ -439,7 +386,12 @@ function CustomAgentRow({
       <Button variant="ghost" disabled={remove.pending} onClick={cancelRemove}>
         Cancel
       </Button>
-      <Button variant="danger" disabled={locked} loading={remove.pending} onClick={confirmRemove}>
+      <Button
+        variant="destructive"
+        disabled={locked}
+        loading={remove.pending}
+        onClick={confirmRemove}
+      >
         Remove
       </Button>
     </>

@@ -1,3 +1,4 @@
+@import "@ui-sdk/core/layer.css";
 @import "tailwindcss";
 
 /*
@@ -221,6 +222,14 @@
   --motion-exit: 100ms;
   /* Reduced motion: the cross-fade that stands in for movement */
   --motion-fade: 150ms;
+  /* brijr/ui motion aliases mapped onto Gui's desktop motion tokens */
+  --duration-state: var(--motion-press);
+  --duration-popup: var(--motion-pop);
+  --duration-popup-exit: var(--motion-exit);
+  --duration-layout: var(--motion-panel);
+  --easing-state: var(--ease-out);
+  --easing-enter: var(--ease-out);
+  --easing-move: var(--ease-in-out);
 
   /* Behind the preview, and the start screen */
   --canvas: #ececec;
@@ -821,4 +830,10 @@ html.transparent body {
   :where(& > :not(:last-child)) {
     border-bottom-width: var(--hairline);
   }
+}
+
+/* brijr/ui Button pending content swap without width shift */
+[data-slot="button"]:not([data-pending]) [data-show="pending"],
+[data-slot="button"][data-pending] [data-show="idle"] {
+  display: none;
 }
