@@ -27,16 +27,7 @@ import type { PhonePicks, Point, Rect } from '../../../shared/types'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
 import { Button } from '../lib/ui'
-import {
-  ClickHint,
-  DRAG_THRESHOLD,
-  DraggedArea,
-  DragHint,
-  isArea,
-  PickedOutline,
-  PickHint,
-  rectBetween,
-} from '../pick/area'
+import { DRAG_THRESHOLD, DraggedArea, isArea, PickedOutline, rectBetween } from '../pick/area'
 import { DeviceFrame as FrameEdge } from './device-frame'
 import { FramePainter } from './device-frames'
 import {
@@ -230,7 +221,6 @@ function AreaPick({
   const overlay = useRef<HTMLDivElement>(null)
   const press = useRef<{ start: Point; dragging: boolean } | null>(null)
   const [area, setArea] = useState<Rect | null>(null)
-  const [hint, setHint] = useState(true)
 
   // Esc is heard here.
   useEffect(() => overlay.current?.focus({ preventScroll: true }), [])
@@ -269,7 +259,6 @@ function AreaPick({
         if (event.button !== 0) return
         event.currentTarget.setPointerCapture(event.pointerId)
         press.current = { start: pointAt(event), dragging: false }
-        if (onView) setHint(false)
       }}
       onPointerMove={(event) => {
         const pressed = press.current
@@ -278,7 +267,6 @@ function AreaPick({
         const moved = Math.hypot(at.x - pressed.start.x, at.y - pressed.start.y)
         if (!pressed.dragging && moved < DRAG_THRESHOLD) return
         pressed.dragging = true
-        setHint(false)
         setArea(rectBetween(pressed.start, at))
       }}
       onPointerUp={(event) => {
@@ -310,10 +298,6 @@ function AreaPick({
       {area && (
         <DraggedArea area={area} scale={scale * device.scale} room={bounds} radius={radius} />
       )}
-      <PickHint shown={hint} inset={radius}>
-        {onView && <ClickHint what="a view" />}
-        <DragHint />
-      </PickHint>
     </div>
   )
 }

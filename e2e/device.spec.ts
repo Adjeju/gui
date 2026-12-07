@@ -606,8 +606,6 @@ test('an area dragged in design mode goes to the chat, and the phone gets none o
 
   await select.click()
   await expect(overlay).toBeFocused()
-  await expect(overlay).toContainText('Drag for a screenshot')
-  await expect(overlay).not.toContainText('Click')
   const box = await overlay.boundingBox()
   if (!box) throw new Error('No overlay')
   const scale = box.width / 390
@@ -905,7 +903,7 @@ test.describe('an Expo project', () => {
     const failed = async () => (await session.chatSnapshot()).meta.selectionError
     const on = async () => {
       await chrome.evaluate(() => window.gui.toggleSelect())
-      await expect(overlay).toContainText('Click a view')
+      await expect(overlay).toBeVisible()
       const at = await overlay.boundingBox()
       if (!at) throw new Error('No overlay')
       return { at, scale: at.width / 390 }

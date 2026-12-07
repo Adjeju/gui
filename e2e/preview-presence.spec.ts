@@ -72,7 +72,7 @@ test('AI preview actions show steady chrome presence and viewport check attribut
   await expect(session.chrome.locator('[data-preview-agent]')).toHaveCount(0, { timeout: 5000 })
 })
 
-test('leaving Design Mode without clicking never flashes the hint on a later AI click', async ({
+test('leaving Design Mode without clicking never flashes it on a later AI click', async ({
   launch,
 }) => {
   const session = await launch({ fixture: 'vite' })
@@ -82,10 +82,10 @@ test('leaving Design Mode without clicking never flashes the hint on a later AI 
   await expect(page.locator('#go')).toBeVisible()
   await installToolAgent(session)
 
-  // Enter Design Mode, then exit without clicking (the hint stays shown until exit).
+  // Enter Design Mode, then exit without clicking.
   await session.startPicking()
   const overlay = await session.pickPage()
-  await expect(overlay.getByText('Click an element')).toBeVisible()
+  await expect(overlay.getByRole('application', { name: 'Design mode' })).toBeVisible()
   await session.chrome.evaluate(() => window.gui.toggleSelect())
   await waitFor(async () => !(await session.state()).preview.selecting, 'Design Mode off')
   await expect(overlay.getByRole('application', { name: 'Design mode' })).toHaveCount(0)

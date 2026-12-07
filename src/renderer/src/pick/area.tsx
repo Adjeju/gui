@@ -1,10 +1,10 @@
 import type { ReactNode, PointerEvent as ReactPointerEvent } from 'react'
 import type { Point, Rect } from '../../../shared/types'
 import { cn } from '../lib/cn'
-import { Counter, Kbd } from '../lib/ui'
+import { Counter } from '../lib/ui'
 
 /*
- * An area being dragged out, what's been picked, and the hint, as Design mode draws them: over the page
+ * An area being dragged out and what's been picked, as Design mode draws them: over the page
  * (pick/overlay.tsx) and over a phone's screen (app/device-screen.tsx). Places are in the
  * overlay's own pixels, from its top-left corner; `room` is its size.
  */
@@ -98,54 +98,6 @@ export function AreaLabel({
     >
       {children}
     </div>
-  )
-}
-
-export function PickHint({
-  shown,
-  inset,
-  children,
-}: {
-  shown: boolean
-  /** Top offset in px, so the pill stays clear of a phone's rounded top corners */
-  inset?: number
-  children: ReactNode
-}) {
-  return (
-    <div
-      aria-hidden={!shown}
-      className={cn(
-        // As wide as its words, up to the overlay's width less the margins (a phone frame is
-        // narrow): then whole phrases wrap to a second row, never a phrase across two.
-        'pointer-events-none absolute top-2 right-2 left-2 flex w-fit flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-line bg-overlay px-2.5 py-1.5 text-small text-muted shadow-popover transition-opacity duration-(--motion-panel) *:whitespace-nowrap',
-        shown
-          ? 'opacity-100'
-          : 'opacity-0 duration-(--motion-exit) ease-out motion-reduce:duration-(--motion-fade)',
-      )}
-      style={inset ? { top: Math.max(8, inset) } : undefined}
-    >
-      {/* Gestures in words, keys as keycaps */}
-      {children}
-      <span className="flex items-center gap-1">
-        <Kbd>Esc</Kbd> when done
-      </span>
-    </div>
-  )
-}
-
-export function ClickHint({ what }: { what: string }) {
-  return (
-    <span>
-      <span className="font-medium text-fg">Click</span> {what}
-    </span>
-  )
-}
-
-export function DragHint() {
-  return (
-    <span>
-      <span className="font-medium text-fg">Drag</span> for a screenshot
-    </span>
   )
 }
 

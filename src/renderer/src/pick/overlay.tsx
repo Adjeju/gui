@@ -20,14 +20,11 @@ import { trackDrag } from '../lib/pointer-drag'
 import { Button, Counter, IconButton, Kbd } from '../lib/ui'
 import {
   AreaLabel,
-  ClickHint,
   DRAG_THRESHOLD,
   DraggedArea,
-  DragHint,
   isArea,
   Outline,
   PickedOutline,
-  PickHint,
   place,
   rectBetween,
 } from './area'
@@ -56,7 +53,6 @@ const IDLE: PickOverlayState = {
 export function PickOverlay() {
   const [state, setState] = useState<PickOverlayState>(IDLE)
   const [drag, setDrag] = useState<{ start: Point; end: Point } | null>(null)
-  const [hintRun, setHintRun] = useState(0)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [altHeld, setAltHeld] = useState(false)
@@ -84,21 +80,17 @@ export function PickOverlay() {
 
   useEffect(() => gui.onPickState(setState), [])
 
-  // Keep the instructions until the user starts a pick, including time spent reading them.
   // A new run of picking has no click before it to make a double-click with, and leaving
-  // picking clears the hint so it can never flash when the overlay returns for a guide.
+  // picking clears any in-progress drag or inline note state.
   useEffect(() => {
+    void state.run
     clicked.current = null
     if (state.mode !== 'pick') {
       press.current = null
       setDrag(null)
-      setHintRun(0)
       setEditingId(null)
       setAltHeld(false)
-      return
     }
-    if (state.run === 0) return
-    setHintRun(state.run)
   }, [state.mode, state.run])
 
   /** One hover a frame, the latest: main measures what's under it. */
@@ -123,7 +115,6 @@ export function PickOverlay() {
     seenPromptSeq.current = prompt.seq
     clicked.current = null
     hover(null)
-    setHintRun(0)
     setEditingId(target.id)
     setDraft(target.note ?? '')
   }, [state.mode, state.notePrompt, state.picked])
@@ -164,7 +155,6 @@ export function PickOverlay() {
     if (!target) return
     clicked.current = null
     hover(null)
-    setHintRun(0)
     setEditingId(id)
     setDraft(target.note ?? '')
   }
@@ -209,7 +199,6 @@ export function PickOverlay() {
     event.currentTarget.setPointerCapture(event.pointerId)
     const start = pointAt(event)
     press.current = { start, dragging: false, second: secondClick(start) }
-    setHintRun(0)
   }
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -286,7 +275,7 @@ export function PickOverlay() {
   }, [state.mode])
 
   // Render strictly by explicit overlay mode so idle or pre-guide frames never fall through to
-  // Design Mode's crosshair or hint banner.
+  // Design Mode's crosshair.
   const variations = state.variations && <Variations bar={state.variations} />
   if (state.mode === 'idle') return null
   if (state.mode === 'variations') return variations
@@ -393,19 +382,6 @@ export function PickOverlay() {
           }}
         />
       )}
-      <PickHint shown={hintRun !== 0 && hintRun === state.run}>
-        <ClickHint what="an element" />
-        <DragHint />
-        {state.autoNote ? (
-          <span>
-            <span className="font-medium text-fg">Add notes</span> for your agent
-          </span>
-        ) : (
-          <span>
-            <span className="font-medium text-fg">Double-click</span> text to edit it
-          </span>
-        )}
-      </PickHint>
     </div>
   )
 }

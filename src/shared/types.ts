@@ -968,8 +968,8 @@ export const primaryPick = (selection: Picked[]) => selection.find((picked) => p
  */
 export interface PickOverlayState {
   /**
-   * Explicit overlay mode so the overlay never falls through to Design Mode's crosshair or
-   * hint banner while idle or before a guide state arrives.
+   * Explicit overlay mode so the overlay never falls through to Design Mode's crosshair
+   * while idle or before a guide state arrives.
    */
   mode: 'idle' | 'pick' | 'guide' | 'variations'
   /** The element under the pointer: what it is (`name`, h1), its component, size, and parent box */
