@@ -53,7 +53,7 @@ export function Badge({ tone = 'neutral', icon: Icon, title, className, children
     <span
       title={title}
       className={cn(
-        'inline-flex h-5 min-w-0 items-center gap-1 rounded-sm px-1.5 text-caption',
+        'inline-flex h-5 min-w-0 items-center gap-1 rounded-sm px-1.5 text-caption whitespace-nowrap',
         BADGE_TONE[tone],
         className,
       )}

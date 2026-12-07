@@ -50,7 +50,7 @@ const ROW_HIT_AREA =
   'relative before:absolute before:-inset-x-px before:-inset-y-0.5 before:no-drag'
 
 const REVEAL =
-  'absolute inset-y-0 right-7 flex items-center bg-surface pl-4 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100'
+  'absolute inset-y-0 right-7 flex items-center bg-surface pl-4 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100'
 /** The fade is a mask, so the backing matches the row's under it, drop-target tint and all. */
 const REVEAL_FADE = { maskImage: 'linear-gradient(to right, transparent, #000 16px)' }
 

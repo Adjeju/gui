@@ -8,22 +8,27 @@ const UNITS: readonly [Intl.RelativeTimeFormatUnit, number][] = [
   ['minute', 60],
 ]
 
-/** "12s", "2m 5s", "1h 3m"; null under a second or when it isn't known. */
+/** "12s", "2m 5s", "1h 3m", "2d 4h"; null under a second or when it isn't known. */
 export function duration(ms: number | null) {
-  if (ms === null) return null
+  if (ms === null || !Number.isFinite(ms) || ms < 0) return null
   const seconds = Math.round(ms / 1000)
   if (seconds < 1) return null
   if (seconds < 60) return `${seconds}s`
   const minutes = Math.floor(seconds / 60)
   if (minutes < 60) return `${minutes}m ${seconds % 60}s`
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours}h ${minutes % 60}m`
+  return `${Math.floor(hours / 24)}d ${hours % 24}h`
 }
 
-/** "5 minutes ago", "yesterday": when a chat's last message was sent. */
+/** "5 minutes ago", "yesterday", "in 2 hours": when a chat's last message was sent. */
 export function timeAgo(at: number) {
+  if (!Number.isFinite(at) || at <= 0) return ''
   const seconds = (Date.now() - at) / 1000
+  const abs = Math.abs(seconds)
+  const sign = seconds >= 0 ? -1 : 1
   for (const [unit, size] of UNITS) {
-    if (seconds >= size) return RELATIVE.format(-Math.floor(seconds / size), unit)
+    if (abs >= size) return RELATIVE.format(sign * Math.floor(abs / size), unit)
   }
   return 'just now'
 }

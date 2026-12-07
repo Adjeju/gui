@@ -300,8 +300,14 @@ function ArchivedRow({
       row.current?.querySelector<HTMLButtonElement>('button')?.focus()
     wasEditing.current = renaming || deleting
   }, [renaming, deleting])
-  const name = chat.title ?? chat.prompt
-  const detail = `${agentName(chat.agentId)} · ${chat.turns === 1 ? '1 message' : `${chat.turns} messages`} · ${timeAgo(chat.lastAt)}`
+  const name = (chat.title ?? chat.prompt).trim() || 'Untitled chat'
+  const detail = [
+    agentName(chat.agentId),
+    chat.turns === 1 ? '1 message' : `${chat.turns.toLocaleString()} messages`,
+    timeAgo(chat.lastAt),
+  ]
+    .filter(Boolean)
+    .join(' · ')
 
   if (renaming) {
     return (
@@ -348,7 +354,7 @@ function ArchivedRow({
             <div
               className={cn(
                 'flex shrink-0 items-center opacity-0 transition-opacity',
-                'group-hover:opacity-100 group-focus-within:opacity-100',
+                'group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100',
               )}
             >
               <IconButton

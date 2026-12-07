@@ -67,7 +67,11 @@ const url = path === undefined ? undefined : `${site}${path}`
         sessionStorage.setItem("gui-seen-intro", "1")
       } catch {}
     </script>}
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="color-scheme" content="light dark" />
     <title>{title}</title>
     <meta name="description" content={description} />
     {url ? <link rel="canonical" href={url} /> : <meta name="robots" content="noindex" />}
@@ -151,6 +155,7 @@ const url = path === undefined ? undefined : `${site}${path}`
   }
   html {
     color-scheme: light dark;
+    scrollbar-gutter: stable;
     -webkit-tap-highlight-color: transparent;
     -webkit-text-size-adjust: 100%;
   }
@@ -170,8 +175,26 @@ const url = path === undefined ? undefined : `${site}${path}`
     }
   }
   .page {
-    padding: var(--s-6) var(--s-4);
+    padding: calc(var(--s-6) + env(safe-area-inset-top, 0px)) max(var(--s-4), env(safe-area-inset-right, 0px)) calc(var(--s-6) + env(safe-area-inset-bottom, 0px)) max(var(--s-4), env(safe-area-inset-left, 0px));
     background: var(--bg);
+  }
+  button,
+  a,
+  [role='button'] {
+    touch-action: manipulation;
+  }
+  button,
+  [role='button'] {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  @media (pointer: coarse) {
+    input,
+    textarea,
+    select {
+      font-size: 16px;
+    }
   }
   main {
     width: 100%;

@@ -191,7 +191,7 @@ export function Popover({
         placement && 'fixed z-popover',
         'transition-[opacity,scale] duration-(--motion-pop) ease-out',
         !instant && 'starting:opacity-0 motion-safe:starting:scale-97',
-        'data-[state=closed]:pointer-events-none data-[state=closed]:opacity-0 data-[state=closed]:duration-(--motion-exit) data-[state=closed]:ease-in motion-safe:data-[state=closed]:scale-97',
+        'data-[state=closed]:pointer-events-none data-[state=closed]:opacity-0 data-[state=closed]:duration-(--motion-exit) data-[state=closed]:ease-out motion-safe:data-[state=closed]:scale-97',
         // Opening with reduced motion; closing keeps its --motion-exit (data-[state=closed]).
         'motion-reduce:duration-(--motion-fade) motion-reduce:ease-linear',
         className,

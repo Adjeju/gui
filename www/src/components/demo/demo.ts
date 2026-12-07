@@ -48,8 +48,7 @@ type State = 'closed' | 'opening' | 'intro' | 'idle' | 'working' | 'closing'
 
 // The shrink: quick to start, long to settle, like a window going into place.
 const EASE = 'cubic-bezier(0.32, 0.72, 0, 1)'
-const EASE_OUT = 'cubic-bezier(0.2, 0, 0, 1)'
-const EASE_IN = 'cubic-bezier(0.4, 0, 1, 1)'
+const EASE_OUT = 'cubic-bezier(0.23, 1, 0.32, 1)'
 const EASE_MOVE = 'cubic-bezier(0.45, 0, 0.15, 1)'
 const EASE_DRAW = 'cubic-bezier(0.65, 0, 0.35, 1)'
 const FILE = 'src/pages/index.astro'
@@ -445,15 +444,15 @@ function demo(root: HTMLElement, page: HTMLElement, openers: NodeListOf<HTMLElem
       out(
         toolbar,
         { opacity: 0, transform: 'translateY(-6px)' },
-        { duration: 180, easing: EASE_IN },
+        { duration: 160, easing: EASE_OUT },
       )
       out(
         chat,
         { opacity: 0, transform: geo.narrow ? 'translateY(12px)' : 'translateX(-12px)' },
-        { duration: 180, easing: EASE_IN },
+        { duration: 160, easing: EASE_OUT },
       )
-      out(edge, { opacity: 0 }, { duration: 160, easing: EASE_IN })
-      out(win, { opacity: 0 }, { duration: 280, delay: 60, easing: EASE_IN })
+      out(edge, { opacity: 0 }, { duration: 140, easing: EASE_OUT })
+      out(win, { opacity: 0 }, { duration: 240, delay: 40, easing: EASE_OUT })
       out(desk, { opacity: 0 }, { duration: 460, delay: 120, easing: EASE_OUT })
       shrinkBack = out(page, { transform: full }, { duration: 640, easing: EASE })
     }

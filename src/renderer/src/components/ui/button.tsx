@@ -11,7 +11,7 @@ import { useDelayedLoading } from '../../lib/use-delayed-loading'
  * desktop tokens (28px default height, 12px control type, SF Pro, `no-drag`, `PRESS`).
  */
 const buttonVariants = cva(
-  `group/button no-drag relative inline-flex shrink-0 items-center justify-center rounded-md border border-transparent bg-clip-padding font-medium whitespace-nowrap transition-[color,background-color,border-color,opacity] outline-none select-none focus-visible:ring-3 focus-visible:ring-line-strong data-pending:cursor-progress data-disabled:cursor-not-allowed [&_svg]:pointer-events-none [&_svg]:shrink-0 ${PRESS}`,
+  `group/button no-drag relative inline-flex shrink-0 items-center justify-center rounded-md border border-transparent bg-clip-padding font-medium whitespace-nowrap transition-[color,background-color,border-color,opacity,transform] outline-none select-none focus-visible:ring-3 focus-visible:ring-line-strong data-pending:cursor-progress data-disabled:cursor-not-allowed [&_svg]:pointer-events-none [&_svg]:shrink-0 motion-safe:active:not-aria-disabled:not-disabled:scale-[0.97] ${PRESS}`,
   {
     variants: {
       variant: {
@@ -88,18 +88,31 @@ function Button({
       aria-busy={loading || undefined}
       className={cn(
         buttonVariants({ variant, size: resolvedSize }),
-        (Icon || showSpinner) && ICON_INSET[resolvedSize],
+        Icon && ICON_INSET[resolvedSize],
         Trailing && TRAILING_INSET[resolvedSize],
         className,
       )}
       {...props}
     >
-      {showSpinner ? (
-        <Spinner className="size-3.5" />
-      ) : (
-        Icon && <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+      {Icon ? (
+        showSpinner ? (
+          <Spinner className="size-3.5" />
+        ) : (
+          <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+        )
+      ) : null}
+      {children !== undefined && children !== null && children !== false && (
+        <span className="relative inline-flex min-w-0 items-center justify-center">
+          <span
+            className={cn('inline-flex min-w-0 items-center', showSpinner && !Icon && 'invisible')}
+          >
+            {children}
+          </span>
+          {showSpinner && !Icon && (
+            <Spinner className="absolute top-1/2 left-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2" />
+          )}
+        </span>
       )}
-      {children}
       {Trailing && <Trailing className="size-3 shrink-0 opacity-70" aria-hidden="true" />}
     </ButtonPrimitive>
   )

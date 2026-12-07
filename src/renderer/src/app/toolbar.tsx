@@ -354,7 +354,7 @@ function RemotePicksPill({
           <button
             type="button"
             onClick={() => gui.submitPickFeedback()}
-            className="cursor-pointer rounded-xs px-0.5 font-semibold text-accent-text transition-opacity hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+            className="cursor-pointer rounded-xs px-0.5 font-semibold text-accent-text transition-[opacity,transform] hover:underline active:opacity-70 motion-safe:active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
           >
             Send
           </button>
@@ -366,7 +366,7 @@ function RemotePicksPill({
       <button
         type="button"
         onClick={() => gui.clearSelection()}
-        className="cursor-pointer rounded-xs px-0.5 text-accent-text transition-opacity hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+        className="cursor-pointer rounded-xs px-0.5 text-accent-text transition-[opacity,transform] hover:underline active:opacity-70 motion-safe:active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
       >
         Clear
       </button>

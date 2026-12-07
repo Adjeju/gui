@@ -164,6 +164,9 @@ const { slides, sizes } = Astro.props
     align-items: center;
     gap: 0.125rem;
     max-width: calc(100% - 1rem);
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
     padding: 0.25rem;
     border-radius: 999px;
     background: light-dark(rgb(250 250 250 / 0.82), rgb(22 22 22 / 0.78));

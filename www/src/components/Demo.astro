@@ -33,7 +33,15 @@ const fallback = await getImage({ src: wallpaper, width: 1920, format: 'jpg', qu
           <source type={`image/${format}`} srcset={srcset} sizes="100vw" />
         ))
       }
-      <img src={fallback.src} alt="" loading="lazy" decoding="async" data-wallpaper />
+      <img
+        src={fallback.src}
+        width={fallback.attributes.width}
+        height={fallback.attributes.height}
+        alt=""
+        loading="lazy"
+        decoding="async"
+        data-wallpaper
+      />
     </picture>
     <div class="menu-bar" aria-hidden="true">
       <b>Gui</b>
@@ -163,7 +171,7 @@ const fallback = await getImage({ src: wallpaper, width: 1920, format: 'jpg', qu
     top: 0;
     left: 0;
     z-index: 2;
-    height: 100vh;
+    height: 100dvh;
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: none;
@@ -436,6 +444,9 @@ const fallback = await getImage({ src: wallpaper, width: 1920, format: 'jpg', qu
   @media (hover: hover) and (pointer: fine) {
     .demo .lights:hover .light.close svg { opacity: 1; }
   }
+  @media (hover: none) {
+    .demo .light.close svg { opacity: 0.7; }
+  }
   .demo .light.close:focus-visible svg { opacity: 1; }
   .demo .light.min {
     background: #febc2e;
@@ -515,7 +526,13 @@ const fallback = await getImage({ src: wallpaper, width: 1920, format: 'jpg', qu
   }
   button.tool {
     cursor: pointer;
-    transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out);
+    transition:
+      background-color 120ms var(--ease-out),
+      color 120ms var(--ease-out),
+      transform 120ms var(--ease-out);
+  }
+  button.tool:active {
+    transform: scale(0.95);
   }
   @media (hover: hover) and (pointer: fine) {
     button.tool:hover {
@@ -542,7 +559,12 @@ const fallback = await getImage({ src: wallpaper, width: 1920, format: 'jpg', qu
     font-size: 12px;
     font-weight: 500;
     cursor: pointer;
-    transition: opacity 120ms var(--ease-out);
+    transition:
+      opacity 120ms var(--ease-out),
+      transform 120ms var(--ease-out);
+  }
+  .demo .done:active {
+    transform: scale(0.97);
   }
   @media (hover: hover) and (pointer: fine) {
     .demo .done:hover {

@@ -12,7 +12,11 @@ import { useAction } from './use-action'
 function recentLabel(count: number) {
   if (count === 0) return 'No recent projects'
   if (count === 1) return '1 recent project'
-  return `${count} recent projects`
+  return `${count.toLocaleString()} recent projects`
+}
+
+function folderName(root: string) {
+  return root.split(/[/\\]/).filter(Boolean).at(-1) ?? root
 }
 
 export function ProjectsSection({ settings }: { settings: SettingsState }) {
@@ -127,12 +131,18 @@ function StartCommandRow({
 }) {
   const reset = useAction()
   const where = [start.dir, start.url].filter(Boolean).join(' · ')
+  const name = folderName(root)
+  const commandTitle = where ? `${start.command} (${where})` : start.command
   return (
     <ListItem
-      heading={<span className="truncate">{root.split('/').filter(Boolean).at(-1) ?? root}</span>}
+      heading={
+        <span className="truncate" title={name}>
+          {name}
+        </span>
+      }
       detail={
         <span className="flex min-w-0 flex-col">
-          <span className="truncate select-text font-mono text-caption" title={start.command}>
+          <span className="truncate select-text font-mono text-caption" title={commandTitle}>
             {start.command}
             {where && <span className="text-subtle"> ({where})</span>}
           </span>
@@ -156,10 +166,15 @@ function StartCommandRow({
 
 function TrustedRow({ root, home }: { root: string; home: string }) {
   const revoke = useAction()
+  const name = folderName(root)
   return (
     <ListItem
       // The folder name leads, since the path below it truncates in the middle.
-      heading={<span className="truncate">{root.split('/').filter(Boolean).at(-1) ?? root}</span>}
+      heading={
+        <span className="truncate" title={name}>
+          {name}
+        </span>
+      }
       detail={<PathText path={root} home={home} className="select-text text-caption text-subtle" />}
       trailing={
         <Button
@@ -180,7 +195,11 @@ function TrustedRemoteOriginRow({ origin }: { origin: string }) {
   const revoke = useAction()
   return (
     <ListItem
-      heading={<span className="truncate select-text font-mono text-small">{origin}</span>}
+      heading={
+        <span className="truncate select-text font-mono text-small" title={origin}>
+          {origin}
+        </span>
+      }
       trailing={
         <Button
           aria-label={`Revoke remote preview trust for ${origin}`}

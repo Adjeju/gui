@@ -33,7 +33,7 @@ export const PRESS = 'active:not-aria-disabled:opacity-70 active:transition-none
 type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger'
 type ControlSize = 'sm' | 'md' | 'lg'
 
-const CONTROL = `no-drag inline-flex items-center whitespace-nowrap rounded-md font-medium transition-[color,background-color,border-color,opacity] ${PRESS}`
+const CONTROL = `no-drag inline-flex items-center whitespace-nowrap rounded-md font-medium transition-[color,background-color,border-color,opacity,transform] motion-safe:active:not-aria-disabled:not-disabled:scale-[0.97] ${PRESS}`
 
 /** Disabled, a control fades; a primary one goes neutral instead (VARIANT), as a pale accent still reads as live. */
 const FADE = 'disabled:opacity-40 aria-disabled:opacity-40'

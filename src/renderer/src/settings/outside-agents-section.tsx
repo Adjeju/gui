@@ -36,6 +36,34 @@ const TARGETS: { value: SetupTarget; label: string }[] = [
 /** Where the token goes in the setup shown; Copy puts the real one in. */
 const HIDDEN_TOKEN = '••••••••'
 
+/** Stacks idle and active button labels in one grid cell so toggling Copy → Copied never shifts layout. */
+function SwapLabel({
+  active,
+  idle,
+  activeText,
+}: {
+  active: boolean
+  idle: string
+  activeText: string
+}) {
+  return (
+    <span className="inline-grid place-items-center">
+      <span
+        aria-hidden={active || undefined}
+        className={active ? 'invisible col-start-1 row-start-1' : 'col-start-1 row-start-1'}
+      >
+        {idle}
+      </span>
+      <span
+        aria-hidden={!active || undefined}
+        className={active ? 'col-start-1 row-start-1' : 'invisible col-start-1 row-start-1'}
+      >
+        {activeText}
+      </span>
+    </span>
+  )
+}
+
 /**
  * Settings → Agents: agents the user runs outside Gui may use its tools (main/outside-agents.ts),
  * with the setup to paste into each. The token stays in main; Copy puts it on the clipboard.
@@ -207,7 +235,7 @@ function TailscaleTeardownNote({ port, error }: { port: number; error: string })
             })
           }
         >
-          {copied ? 'Copied' : 'Copy'}
+          <SwapLabel active={copied} idle="Copy" activeText="Copied" />
         </Button>
       </div>
       {copy.error && <InlineError>{copy.error}</InlineError>}
@@ -272,7 +300,7 @@ function TailscaleDetails({
               })
             }
           >
-            {copiedCommand ? 'Copied' : 'Copy'}
+            <SwapLabel active={copiedCommand} idle="Copy" activeText="Copied" />
           </Button>
         </div>
         {copyServe.error && <InlineError>{copyServe.error}</InlineError>}
@@ -293,7 +321,7 @@ function TailscaleDetails({
               })
             }
           >
-            {copiedStop ? 'Copied' : 'Copy'}
+            <SwapLabel active={copiedStop} idle="Copy" activeText="Copied" />
           </Button>
         </div>
         {copyStop.error && <InlineError>{copyStop.error}</InlineError>}
@@ -360,7 +388,7 @@ function TailscaleDetails({
                 })
               }
             >
-              {copiedCommand ? 'Copied' : 'Copy'}
+              <SwapLabel active={copiedCommand} idle="Copy" activeText="Copied" />
             </Button>
           </div>
           {copyServe.error && <InlineError>{copyServe.error}</InlineError>}
@@ -465,7 +493,11 @@ function Setup({
             })
           }
         >
-          {copied ? 'Copied' : remote ? 'Copy Tailscale setup' : 'Copy'}
+          <SwapLabel
+            active={copied}
+            idle={remote ? 'Copy Tailscale setup' : 'Copy'}
+            activeText="Copied"
+          />
         </Button>
         <Button
           loading={copyToken.pending}
@@ -476,7 +508,7 @@ function Setup({
             })
           }
         >
-          {copiedToken ? 'Token copied' : 'Copy token'}
+          <SwapLabel active={copiedToken} idle="Copy token" activeText="Token copied" />
         </Button>
       </div>
       {copy.error && <InlineError>{copy.error}</InlineError>}

@@ -479,7 +479,7 @@ function PickNotePopover({
       onPointerMove={stop}
       onPointerUp={stop}
       onWheel={(event) => event.stopPropagation()}
-      className="pointer-events-auto absolute z-10 flex w-72 cursor-default flex-col gap-1.5 rounded-lg border border-line bg-overlay p-2 text-small text-fg shadow-popover motion-safe:animate-fade-in motion-reduce:animate-row-fade"
+      className="pointer-events-auto absolute z-10 flex w-72 cursor-default flex-col gap-1.5 rounded-lg border border-line bg-overlay p-2 text-small text-fg shadow-popover motion-safe:animate-place-in motion-reduce:animate-row-fade"
       style={notePopoverPlace(rect, room)}
     >
       <div className="flex items-start gap-2">
@@ -559,21 +559,25 @@ function notePopoverPlace(rect: Rect, room: { width: number; height: number }) {
 
   const right = rect.x + rect.width + NOTE_POPOVER_GAP
   if (right + NOTE_POPOVER_WIDTH + NOTE_POPOVER_EDGE <= room.width) {
-    return { left: right, top: clampY(rect.y) }
+    return { left: right, top: clampY(rect.y), transformOrigin: '0 12px' }
   }
   const below = rect.y + rect.height + NOTE_POPOVER_GAP
   if (below + NOTE_POPOVER_HEIGHT + NOTE_POPOVER_EDGE <= room.height) {
-    return { left: clampX(rect.x), top: below }
+    return { left: clampX(rect.x), top: below, transformOrigin: '16px 0' }
   }
   const above = rect.y - NOTE_POPOVER_HEIGHT - NOTE_POPOVER_GAP
   if (above >= NOTE_POPOVER_EDGE) {
-    return { left: clampX(rect.x), top: above }
+    return { left: clampX(rect.x), top: above, transformOrigin: '16px 100%' }
   }
   const left = rect.x - NOTE_POPOVER_WIDTH - NOTE_POPOVER_GAP
   if (left >= NOTE_POPOVER_EDGE) {
-    return { left, top: clampY(rect.y) }
+    return { left, top: clampY(rect.y), transformOrigin: '100% 12px' }
   }
-  return { left: clampX(rect.x + NOTE_POPOVER_GAP), top: clampY(rect.y + NOTE_POPOVER_GAP) }
+  return {
+    left: clampX(rect.x + NOTE_POPOVER_GAP),
+    top: clampY(rect.y + NOTE_POPOVER_GAP),
+    transformOrigin: '0 0',
+  }
 }
 
 /** Between the outline and the caption: 8px clear of the outline's 4px ring */
@@ -630,7 +634,7 @@ function Guide({ guide }: { guide: GuideOverlay }) {
         )
       }}
       className={cn(
-        'fixed inset-0 overflow-hidden transition-opacity duration-(--motion-pop) ease-in motion-reduce:duration-(--motion-fade)',
+        'fixed inset-0 overflow-hidden transition-opacity duration-(--motion-pop) ease-out motion-reduce:duration-(--motion-fade)',
         guide.leaving ? 'opacity-0' : 'opacity-100',
       )}
     >

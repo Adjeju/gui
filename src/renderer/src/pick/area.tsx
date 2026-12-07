@@ -120,7 +120,7 @@ export function PickHint({
         'pointer-events-none absolute top-2 right-2 left-2 flex w-fit flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-line bg-overlay px-2.5 py-1.5 text-small text-muted shadow-popover transition-opacity duration-(--motion-panel) *:whitespace-nowrap',
         shown
           ? 'opacity-100'
-          : 'opacity-0 duration-(--motion-exit) ease-in motion-reduce:duration-(--motion-fade)',
+          : 'opacity-0 duration-(--motion-exit) ease-out motion-reduce:duration-(--motion-fade)',
       )}
       style={inset ? { top: Math.max(8, inset) } : undefined}
     >
@@ -230,7 +230,7 @@ export function PickedOutline({
             event.stopPropagation()
             onEditNote()
           }}
-          className="pointer-events-auto flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full bg-accent text-caption font-medium text-accent-fg tabular-nums shadow-raised transition-[transform,opacity] hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+          className="pointer-events-auto flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full bg-accent text-caption font-medium text-accent-fg tabular-nums shadow-raised transition-[transform,opacity] motion-safe:[@media(hover:hover)_and_(pointer:fine)]:hover:scale-110 motion-safe:active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
         >
           {number}
         </button>
@@ -247,7 +247,7 @@ export function PickedOutline({
               event.stopPropagation()
               onEditNote()
             }}
-            className="pointer-events-auto max-w-44 cursor-pointer truncate rounded-md border border-line bg-overlay px-1.5 py-0.5 text-caption font-medium text-fg shadow-raised transition-[background-color,border-color] hover:border-line-strong hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+            className="pointer-events-auto max-w-44 cursor-pointer truncate rounded-md border border-line bg-overlay px-1.5 py-0.5 text-caption font-medium text-fg shadow-raised transition-[background-color,border-color,transform] hover:border-line-strong hover:bg-raised motion-safe:active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
           >
             {note}
           </button>

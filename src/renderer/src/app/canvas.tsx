@@ -1296,12 +1296,16 @@ function OpenRequestCard({
         }
       >
         <div className="flex min-w-0 flex-col gap-1 text-small text-muted">
-          <p className="min-w-0 break-all font-mono font-medium text-fg select-text">
+          <p className="min-w-0 wrap-anywhere font-mono font-medium text-fg select-text">
             {request.origin}
           </p>
-          {request.title && <p className="truncate text-muted">{request.title}</p>}
+          {request.title && (
+            <p className="truncate text-muted" title={request.title}>
+              {request.title}
+            </p>
+          )}
           {showFullUrl && (
-            <p className="min-w-0 break-all font-mono text-caption text-subtle select-text">
+            <p className="min-w-0 wrap-anywhere font-mono text-caption text-subtle select-text">
               {request.url}
             </p>
           )}
@@ -1381,10 +1385,10 @@ function StartScreen({ state }: { state: WindowState }) {
                 key={project.root}
                 root={project.root}
                 kind="chat"
-                title={project.chat.prompt}
+                title={project.chat.prompt.trim() || 'Untitled chat'}
                 detail={
                   <span title={project.root}>
-                    {project.name} · {timeAgo(project.chat.at)}
+                    {[project.name, timeAgo(project.chat.at)].filter(Boolean).join(' · ')}
                   </span>
                 }
               />
@@ -1405,7 +1409,7 @@ function StartScreen({ state }: { state: WindowState }) {
                   <ListRow
                     flush
                     onClick={() => gui.openBoard(board.id)}
-                    heading={board.name}
+                    heading={board.name.trim() || 'Untitled canvas'}
                     detail={
                       board.missing ? (
                         'Moved or deleted'
@@ -1413,22 +1417,29 @@ function StartScreen({ state }: { state: WindowState }) {
                         // Kept in a folder of the user's: where, as for a project.
                         <PathText path={board.folder} home={state.home} />
                       ) : (
-                        `${board.frames === 1 ? '1 frame' : `${board.frames} frames`} · ${timeAgo(board.editedAt)}`
+                        [
+                          board.frames === 1
+                            ? '1 frame'
+                            : `${board.frames.toLocaleString()} frames`,
+                          timeAgo(board.editedAt),
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
                       )
                     }
                     trailing={
-                      <span className="transition-opacity duration-(--motion-pop) motion-reduce:duration-(--motion-fade) group-focus-within:opacity-0 group-hover:opacity-0">
+                      <span className="transition-opacity duration-(--motion-pop) motion-reduce:duration-(--motion-fade) group-focus-within:opacity-0 group-hover:opacity-0 [@media(hover:none)]:opacity-0">
                         {CHEVRON}
                       </span>
                     }
                   />
                   <IconButton
-                    label={`More for ${board.name}`}
+                    label={`More for ${board.name.trim() || 'Untitled canvas'}`}
                     icon={Ellipsis}
                     size="sm"
                     aria-haspopup="menu"
                     onClick={() => gui.showRecentBoardMenu(board.id)}
-                    className="absolute top-1/2 right-1.5 -translate-y-1/2 opacity-0 before:absolute before:-inset-2 before:no-drag duration-(--motion-pop) motion-reduce:duration-(--motion-fade) group-focus-within:opacity-100 group-hover:opacity-100"
+                    className="absolute top-1/2 right-1.5 -translate-y-1/2 opacity-0 before:absolute before:-inset-2 before:no-drag duration-(--motion-pop) motion-reduce:duration-(--motion-fade) group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
                   />
                 </div>
               </li>
@@ -1502,7 +1513,7 @@ function RecentRow({
           heading={title}
           detail={detail}
           trailing={
-            <span className="transition-opacity duration-(--motion-pop) motion-reduce:duration-(--motion-fade) group-focus-within:opacity-0 group-hover:opacity-0">
+            <span className="transition-opacity duration-(--motion-pop) motion-reduce:duration-(--motion-fade) group-focus-within:opacity-0 group-hover:opacity-0 [@media(hover:none)]:opacity-0">
               {CHEVRON}
             </span>
           }
@@ -1524,7 +1535,7 @@ function RecentRow({
               })}
           size="sm"
           aria-disabled={remove.pending}
-          className="absolute top-1/2 right-1.5 -translate-y-1/2 opacity-0 before:absolute before:-inset-2 before:no-drag duration-(--motion-pop) motion-reduce:duration-(--motion-fade) group-focus-within:opacity-100 group-hover:opacity-100"
+          className="absolute top-1/2 right-1.5 -translate-y-1/2 opacity-0 before:absolute before:-inset-2 before:no-drag duration-(--motion-pop) motion-reduce:duration-(--motion-fade) group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
         />
       </div>
       {remove.error && <InlineError className="px-3 pb-2">{remove.error}</InlineError>}

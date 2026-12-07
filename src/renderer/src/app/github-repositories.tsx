@@ -164,8 +164,8 @@ export function GitHubRepositories({
         </p>
       )}
       {repos.length > 50 && (
-        <p className="text-small text-muted">
-          {repos.length - 50} more match. Type to narrow the list.
+        <p className="text-small text-muted tabular-nums">
+          {(repos.length - 50).toLocaleString()} more match. Type to narrow the list.
         </p>
       )}
       {manage.error && <InlineError>{manage.error}</InlineError>}

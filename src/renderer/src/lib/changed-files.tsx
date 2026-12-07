@@ -37,10 +37,10 @@ export function ChangedFiles({ changes, open }: { changes: FileChange[]; open: b
           <ChangeMark status={change.status} />
           <PathText path={change.path} className="flex-1 text-muted" />
           <span className="min-w-7 shrink-0 text-right text-success tabular-nums">
-            +{change.additions}
+            +{change.additions.toLocaleString()}
           </span>
           <span className="min-w-7 shrink-0 text-right text-danger tabular-nums">
-            −{change.deletions}
+            −{change.deletions.toLocaleString()}
           </span>
         </li>
       ))}

@@ -114,9 +114,9 @@
      once), and a short cross-fade (--motion-fade) stands in where something appears or goes.
      Color changes and spinners stay: a spinner is progress, not decoration. */
   --ease-*: initial;
-  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in: cubic-bezier(0.4, 0, 1, 1);
-  --ease-in-out: cubic-bezier(0.645, 0.045, 0.355, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --ease-spring: linear(
     0,
     0.055,
@@ -585,6 +585,14 @@ html,
 body,
 #root {
   height: 100%;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
+a,
+[role="button"] {
+  touch-action: manipulation;
 }
 
 body {
@@ -830,10 +838,4 @@ html.transparent body {
   :where(& > :not(:last-child)) {
     border-bottom-width: var(--hairline);
   }
-}
-
-/* brijr/ui Button pending content swap without width shift */
-[data-slot="button"]:not([data-pending]) [data-show="pending"],
-[data-slot="button"][data-pending] [data-show="idle"] {
-  display: none;
 }
