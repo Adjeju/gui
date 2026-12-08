@@ -12,10 +12,12 @@ set -eu
 usage() {
   cat <<'EOF'
 usage: gui [folder]          open a folder in Gui (default: the current one)
+       gui mcp               print Gui's MCP endpoint and setup instructions
        gui skill             print the skill that teaches coding agents to open projects in Gui
        gui skill setup       install that skill for Claude Code, Codex and other agents
        gui skill remove      remove it again
-To open a folder named "skill", run: gui ./skill
+To preview a dev server on another machine, connect to Gui's MCP server (`gui mcp`) and call `gui_open_url`.
+To open a folder named "skill" or "mcp", run: gui ./skill or gui ./mcp
 EOF
 }
 
@@ -24,15 +26,17 @@ print_skill() {
   cat <<'EOF'
 ---
 name: open-in-gui
-description: Open the project you're working on in Gui, the desktop app for building web apps with agents. Use when the user says "open it in Gui", "open this in gui for me", "show me in Gui", "pull it up in Gui", or asks to see the app/project/worktree you just worked on in Gui.
+description: Open the project or dev server you're working on in Gui, the desktop app for building web apps with agents. Use when the user says "open it in Gui", "open this in gui for me", "show me in Gui", "pull it up in Gui", or asks to see the app/project/worktree/URL you just worked on in Gui.
 metadata:
-  gui-skill: "3"
+  gui-skill: "4"
 ---
 <!-- Installed by Gui. Remove it with "gui skill remove" or Gui > Remove Agent Skill. -->
 
-Gui opens a folder as a project, starts its dev server itself, and shows the preview. Its `gui` command does the opening.
+Gui shows web apps in a live preview with Design mode, screenshots, and inspection tools. How you open an app depends on whether it lives on Gui's machine or on another machine:
 
-## Steps
+## Local project folder (same machine as Gui)
+
+Gui opens a folder as a project, starts its dev server itself, and shows the preview. Its `gui` command does the opening.
 
 1. **Pick the folder.** Use the project or worktree you've been working in, not a guess:
    - Use the repo root of your current checkout (`git rev-parse --show-toplevel`). If you're in a worktree, use the worktree's own folder, not the main checkout. Gui opens worktrees as their own project.
@@ -55,10 +59,103 @@ Gui opens a folder as a project, starts its dev server itself, and shows the pre
 3. **Don't start the dev server yourself.** Gui starts it. If you already have one running for this folder, tell the user: Gui will start its own, and a server pinned to one port may say the port is in use. Offer to stop yours.
 4. **Report back in one line:** which folder you opened and which branch it's on (`git branch --show-current`). If the folder is already open in Gui, its tab is brought forward. The command returns right away and can't confirm the app finished loading, so don't claim it did.
 
+## Remote dev server or URL (another machine, e.g. over Tailscale)
+
+Do **not** copy the repo to Gui's machine or edit `start-commands.json` to point at another host. Use Gui's MCP server instead:
+
+1. Call `gui_open_url` with your dev server's Tailscale URL (e.g. `http://my-laptop:4000` or `http://100.x.x.x:4000`, plus optional `feedbackUrl` to receive Design-mode picks via HTTP POST).
+2. If Gui's MCP tools aren't loaded in your session yet, run `gui mcp` on Gui's machine to print its MCP endpoint and `claude mcp add` command (enable **Settings → Agents → Let other agents use Gui** and **Allow over Tailscale** in Gui if off).
+3. Use `preview_screenshot` to confirm what the user sees, `gui_selection` / `gui_wait_for_feedback` to read Design-mode picks, `gui_resolve_picks` once addressed, and `gui_close_tab` when done.
+
 ## Notes
 
-- Only folders work, not single files or URLs.
+- The `gui` CLI opens local folders only (not single files). For URLs or remote dev servers, use Gui's MCP server (`gui mcp` → `gui_open_url`).
 EOF
+}
+
+user_data_dir() {
+  if [ -n "${GUI_USER_DATA:-}" ]; then
+    printf '%s\n' "$GUI_USER_DATA"
+  elif [ "$(uname)" = Darwin ]; then
+    printf '%s\n' "$HOME/Library/Application Support/Gui"
+  else
+    printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/Gui"
+  fi
+}
+
+pref_is_true() {
+  [ -f "$1" ] && grep -Eq "\"$2\"[[:space:]]*:[[:space:]]*true([[:space:]]*[,}])?" "$1"
+}
+
+tailscale_host() {
+  ts_bin=""
+  if [ -n "${GUI_TAILSCALE_CLI:-}" ] && [ -x "$GUI_TAILSCALE_CLI" ]; then
+    ts_bin="$GUI_TAILSCALE_CLI"
+  elif command -v tailscale >/dev/null 2>&1; then
+    ts_bin=$(command -v tailscale)
+  elif [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]; then
+    ts_bin=/Applications/Tailscale.app/Contents/MacOS/Tailscale
+  fi
+  [ -n "$ts_bin" ] || return 0
+  "$ts_bin" status --json 2>/dev/null |
+    awk '
+      { buf = buf " " $0 }
+      END {
+        s = index(buf, "\"Self\"")
+        if (!s) exit
+        rest = substr(buf, s)
+        d = index(rest, "\"DNSName\"")
+        if (!d) exit
+        rest = substr(rest, d + 9)
+        sub(/^[[:space:]]*:[[:space:]]*"/, "", rest)
+        sub(/\.?".*/, "", rest)
+        rest = tolower(rest)
+        if (rest ~ /^[a-z0-9.-]+\.ts\.net$/) print rest
+      }
+    '
+}
+
+print_mcp() {
+  port="${GUI_MCP_PORT:-29417}"
+  prefs="$(user_data_dir)/prefs.json"
+  local_url="http://127.0.0.1:${port}/mcp"
+
+  enabled=false
+  tailscale_on=false
+  trust_self=false
+  if pref_is_true "$prefs" "outsideAgents"; then enabled=true; fi
+  if pref_is_true "$prefs" "outsideAgentsTailscale"; then tailscale_on=true; fi
+  if pref_is_true "$prefs" "outsideAgentsTailscaleTrustSelf"; then trust_self=true; fi
+
+  if [ "$enabled" = true ]; then
+    echo "Gui MCP server: enabled"
+  else
+    echo 'Gui MCP server: off (enable "Let other agents use Gui" in Gui > Settings > Agents)'
+  fi
+  echo "Local endpoint: $local_url"
+  echo "Claude Code (local): claude mcp add --transport http gui $local_url --header \"Authorization: Bearer <token>\""
+
+  if [ "$tailscale_on" = true ]; then
+    ts_host=$(tailscale_host)
+    if [ -n "$ts_host" ]; then
+      ts_url="https://${ts_host}:${port}/mcp"
+    else
+      ts_url="https://<this-machine>.ts.net:${port}/mcp"
+    fi
+    echo "Tailscale endpoint: $ts_url"
+    if [ "$trust_self" = true ]; then
+      echo "Tailscale auth: same-account trust enabled (no bearer token needed from your own Tailscale devices)"
+      echo "Claude Code (Tailscale): claude mcp add --transport http gui $ts_url"
+    else
+      echo "Tailscale auth: bearer token required (copy from Gui > Settings > Agents)"
+      echo "Claude Code (Tailscale): claude mcp add --transport http gui $ts_url --header \"Authorization: Bearer <token>\""
+    fi
+  else
+    echo 'Tailscale access: off (enable "Allow over Tailscale" in Gui > Settings > Agents to connect from other machines)'
+  fi
+
+  echo "Token: never printed by CLI; copy the setup command from Gui > Settings > Agents."
+  echo "Key tools: gui_open (local folder), gui_open_url (remote dev server), preview_screenshot, gui_selection, gui_wait_for_feedback, gui_resolve_picks, gui_close_tab."
 }
 
 skill_dir="$HOME/.agents/skills/open-in-gui"
@@ -154,6 +251,14 @@ case "${1:-}" in
     usage
     exit 0
     ;;
+  mcp)
+    if [ "${2:-}" != "" ]; then
+      usage >&2
+      exit 1
+    fi
+    print_mcp
+    exit 0
+    ;;
   skill)
     case "${2:-}" in
       "") print_skill ;;
@@ -165,6 +270,10 @@ case "${1:-}" in
         ;;
     esac
     exit 0
+    ;;
+  http://* | https://*)
+    echo "gui: URLs open through Gui's MCP server, not the folder command. Run 'gui mcp' for the endpoint and call gui_open_url with $1." >&2
+    exit 1
     ;;
 esac
 

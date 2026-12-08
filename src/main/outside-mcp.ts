@@ -5,6 +5,7 @@ import { hostname } from 'node:os'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
+import { outsideMcpUrl, outsideSetup } from '../shared/outside-setup'
 import { IS_MAC } from '../shared/platform'
 import type { Picked } from '../shared/types'
 import { registerBoardTools } from './mcp-board-tools'
@@ -941,10 +942,19 @@ export async function startOutsideMcpServer(
       return
     }
     const secret = options.serveSecret?.()
-    const onServePath = Boolean(
+    const onServeMcpPath = Boolean(
       secret && req.url && equalConstantTime(req.url, `/ts/${secret}${OUTSIDE_MCP_PATH}`),
     )
-    if (req.url !== OUTSIDE_MCP_PATH && !onServePath) {
+    const onServeRootPath = Boolean(
+      secret &&
+        req.url &&
+        (equalConstantTime(req.url, `/ts/${secret}`) ||
+          equalConstantTime(req.url, `/ts/${secret}/`)),
+    )
+    const isMcpPath = req.url === OUTSIDE_MCP_PATH || onServeMcpPath
+    const isRootPath = req.url === '/' || onServeRootPath
+    const onServePath = onServeMcpPath || onServeRootPath
+    if (!isMcpPath && !isRootPath) {
       res.writeHead(404).end()
       return
     }
@@ -983,6 +993,40 @@ export async function startOutsideMcpServer(
       return
     }
     const allowedHosts = extra.length ? [...baseAllowedHosts, ...extra] : baseAllowedHosts
+    if (isRootPath) {
+      const hostAllowed = allowedHosts.some((allowed) => allowed.toLowerCase() === hostHeader)
+      if (!hostAllowed || req.headers.origin !== undefined) {
+        res.writeHead(403).end()
+        return
+      }
+      if (req.method !== 'GET') {
+        res.writeHead(405, { allow: 'GET' }).end()
+        return
+      }
+      const tsHost = remoteRequest ? (options.tailscaleHost?.() ?? null) : null
+      const endpoint = outsideMcpUrl(boundPort, tsHost)
+      const setup = outsideSetup(
+        'claude',
+        boundPort,
+        tailscaleUserAuthorized ? null : '<token>',
+        tsHost,
+      )
+      const body = [
+        'Gui MCP server (Streamable HTTP)',
+        `Endpoint: ${endpoint}`,
+        'Protocol: POST /mcp with JSON-RPC 2.0 and Accept: application/json, text/event-stream',
+        `Claude Code: ${setup}`,
+        'Key tools: gui_list, gui_status, gui_open, gui_open_url (remote dev server, supports feedbackUrl), preview_screenshot, gui_selection, gui_wait_for_feedback, gui_resolve_picks, gui_close_tab.',
+        '',
+      ].join('\n')
+      res
+        .writeHead(200, {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+        })
+        .end(body)
+      return
+    }
     const requestAbort = new AbortController()
     const socket = req.socket
     const abortIfOpen = () => {

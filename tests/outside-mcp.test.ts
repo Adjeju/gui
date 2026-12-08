@@ -2120,3 +2120,96 @@ test('gui_close_tab closes agent-opened tabs and surfaces refusal errors cleanly
   expect(missing.isError).toBe(true)
   expect(missing.text).toContain('No open tab with tabId "tab-missing"')
 })
+
+test('authenticated GET / returns MCP discovery instructions and keeps unauthenticated/cross-origin requests blocked', async () => {
+  const harness = await start({
+    tailscaleHost: 'mac-studio.taile0f16.ts.net',
+    trustedTailscaleUser: 'bridger@example.com',
+    serveSecret: SERVE_SECRET,
+  })
+  harness.extraHosts = [
+    'mac-studio.taile0f16.ts.net',
+    `mac-studio.taile0f16.ts.net:${harness.port}`,
+  ]
+
+  const rawRequest = (
+    method: string,
+    path: string,
+    headers: Record<string, string> = {},
+  ): Promise<{
+    status: number
+    body: string
+    headers: Record<string, string | string[] | undefined>
+  }> =>
+    new Promise((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: '127.0.0.1',
+          port: harness.port,
+          path,
+          method,
+          headers: { host: `127.0.0.1:${harness.port}`, ...headers },
+        },
+        (res) => {
+          const chunks: Buffer[] = []
+          res.on('data', (chunk: Buffer) => chunks.push(chunk))
+          res.on('end', () =>
+            resolve({
+              status: res.statusCode ?? 0,
+              body: Buffer.concat(chunks).toString('utf8'),
+              headers: res.headers,
+            }),
+          )
+        },
+      )
+      req.on('error', reject)
+      req.end()
+    })
+
+  // Unauthenticated root GET stays 401 with empty body.
+  const unauth = await rawRequest('GET', '/')
+  expect(unauth.status).toBe(401)
+  expect(unauth.body).toBe('')
+
+  // Browser Origin header is rejected even with valid bearer auth.
+  const crossOrigin = await rawRequest('GET', '/', {
+    authorization: `Bearer ${TOKEN}`,
+    origin: 'https://evil.example',
+  })
+  expect(crossOrigin.status).toBe(403)
+
+  // Disallowed Host header is rejected even with valid bearer auth.
+  const badHost = await rawRequest('GET', '/', {
+    host: 'evil.example:29417',
+    authorization: `Bearer ${TOKEN}`,
+  })
+  expect(badHost.status).toBe(403)
+
+  // Non-GET on / returns 405 with Allow: GET.
+  const postRoot = await rawRequest('POST', '/', { authorization: `Bearer ${TOKEN}` })
+  expect(postRoot.status).toBe(405)
+  expect(postRoot.headers.allow).toBe('GET')
+
+  // Local bearer GET / returns plain-text instructions without echoing the real token.
+  const local = await rawRequest('GET', '/', { authorization: `Bearer ${TOKEN}` })
+  expect(local.status).toBe(200)
+  expect(local.headers['cache-control']).toBe('no-store')
+  expect(local.body).toContain(`http://127.0.0.1:${harness.port}/mcp`)
+  expect(local.body).toContain('gui_open_url')
+  expect(local.body).toContain('preview_screenshot')
+  expect(local.body).toContain('Authorization: Bearer <token>')
+  expect(local.body).not.toContain(TOKEN)
+
+  // Tailscale Serve GET / with same-account trust returns the HTTPS Tailscale endpoint & tokenless setup.
+  const ts = await rawRequest('GET', `/ts/${SERVE_SECRET}/`, {
+    host: `mac-studio.taile0f16.ts.net:${harness.port}`,
+    'tailscale-user-login': 'bridger@example.com',
+  })
+  expect(ts.status).toBe(200)
+  expect(ts.body).toContain(`https://mac-studio.taile0f16.ts.net:${harness.port}/mcp`)
+  expect(ts.body).toContain(
+    `claude mcp add --transport http gui https://mac-studio.taile0f16.ts.net:${harness.port}/mcp`,
+  )
+  expect(ts.body).not.toContain('<token>')
+  expect(ts.body).not.toContain(TOKEN)
+})

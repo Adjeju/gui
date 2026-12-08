@@ -195,6 +195,7 @@ import {
   resolveProject,
   saveStartCommand,
   validateStartCommand,
+  validateStartCommandUrl,
 } from './start-commands'
 import {
   agreedScripts,
@@ -4868,6 +4869,10 @@ export class ProjectTab implements ChatPanelOwner {
       devServer.setPathFirst(pathFirst)
       if (this.state.setup?.node) this.patchSetup({ node: null })
       if (!project.devCommand) return void (await this.confirmFolder(project, agreed))
+      if (project.custom?.url && !project.expo) {
+        const checked = validateStartCommandUrl(project.custom.url)
+        if ('error' in checked) return devServer.fail(checked.error)
+      }
       if (!(await this.confirmScripts(project, installs, agreed))) return
       if (devServer !== this.resources.devServer) return
       this.watchStartFiles(project)

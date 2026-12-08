@@ -45,6 +45,21 @@ export async function saveStartCommand(root: string, start: StartCommand | null)
 }
 
 /**
+ * Validates a folder-mode start command preview URL (must be loopback on this computer).
+ * Used both when saving through Gui and before starting a server whose config was edited on disk.
+ */
+export function validateStartCommandUrl(raw: string): { url: string } | { error: string } {
+  const trimmed = raw.trim()
+  const withScheme = /^[a-z][\w+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
+  if (!isLoopback(withScheme)) {
+    return {
+      error: `The address must be on ${THIS_COMPUTER}, like http://localhost:3000. To preview a dev server on another machine, use Gui's remote preview (gui_open_url) instead.`,
+    }
+  }
+  return { url: new URL(withScheme).toString() }
+}
+
+/**
  * A start command as it's saved, or an error saying what's wrong with it. The folder must
  * really be in the project (a symlink on the way could lead out of it), and the address
  * must be on this Mac: the preview only shows the user's own app.
@@ -76,11 +91,9 @@ export async function validateStartCommand(
   let url: string | null = null
   const address = (input.url ?? '').trim()
   if (address) {
-    const withScheme = /^[a-z][\w+.-]*:\/\//i.test(address) ? address : `http://${address}`
-    if (!isLoopback(withScheme)) {
-      throw new Error(`The address must be on ${THIS_COMPUTER}, like http://localhost:3000.`)
-    }
-    url = new URL(withScheme).toString()
+    const checked = validateStartCommandUrl(address)
+    if ('error' in checked) throw new Error(checked.error)
+    url = checked.url
   }
   return { command, dir, url }
 }

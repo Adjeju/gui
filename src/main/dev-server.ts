@@ -21,6 +21,7 @@ import { listenersOf, listenersOn, loopbackFor, portOpen, processGroups } from '
 import { spawnPty } from './process'
 import { endProcessGroups } from './process-groups'
 import { getShellEnv } from './shell-env'
+import { validateStartCommandUrl } from './start-commands'
 import { isRunnerLine, looksLikeError } from './startup'
 
 const PROBE_TIMEOUT_MS = 120_000
@@ -163,6 +164,14 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   async start(command: string, url: string | null = null, expo: ExpoStart | null = null) {
     // A restart or app switch can still be waiting on the old server when its tab closes.
     if (this.proc || this.disposed) return
+    if (url && !expo) {
+      const checked = validateStartCommandUrl(url)
+      if ('error' in checked) {
+        this.fail(checked.error)
+        return
+      }
+      url = checked.url
+    }
     this.fixedUrl = url
     const run = ++this.run
     const env = await getShellEnv()
