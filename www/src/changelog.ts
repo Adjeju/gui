@@ -11,6 +11,17 @@ export interface Release {
 
 export const releases: Release[] = [
   {
+    version: '0.1.0-alpha.38',
+    date: '2026-12-08',
+    changes: [
+      'Calling gui_resolve_picks after gui_wait_for_feedback now resolves recently submitted picks cleanly, flashing the green check and resolution note on the page and toolbar.',
+      'gui_wait_for_feedback returns a monotonic Cursor and accepts an optional since cursor so outside agents can drain bursts of Design-mode comments in one batch; gui_status and gui_list also report unsent pick counts.',
+      'Design-mode element picks skip HTML comments (including Phoenix LiveView debug annotations) in element text, strip data-phx-loc attribute noise, merge duplicate picks on the same element, and expand tiny element crops (like small badges) to show surrounding layout context.',
+      'Added gui mcp to print Gui’s local and Tailscale MCP endpoints and setup commands (without printing tokens), updated the open-in-gui agent skill and gui --help for remote dev servers, added authenticated GET / discovery instructions on the MCP port, and surfaced clear errors when a start command URL points at another machine.',
+      'Gui now finds the Tailscale CLI in its standard Windows install path when it is not on PATH.',
+    ],
+  },
+  {
     version: '0.1.0-alpha.37',
     date: '2026-12-07',
     changes: [
