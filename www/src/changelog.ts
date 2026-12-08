@@ -11,6 +11,16 @@ export interface Release {
 
 export const releases: Release[] = [
   {
+    version: '0.1.0-alpha.37',
+    date: '2026-12-07',
+    changes: [
+      'Outside agents can resolve and clear your Design-mode picks with gui_resolve_picks once they finish a change, flashing a brief green check confirmation on the page and toolbar.',
+      'Outside agents can pass a local or Tailscale feedbackUrl to gui_open and gui_open_url to receive Design-mode notes asynchronously via HTTP POST without blocking, and Gui now clearly distinguishes active listening (Send) from saved-for-later picks (Save / Saved).',
+      'Outside agents can close remote or agent-opened tabs with gui_close_tab (refusing user-opened tabs or tabs with an active chat turn, and keeping Gui open if it was the last tab).',
+      'gui_open_url now accepts bare Tailscale MagicDNS short hostnames (like http://mbp-strive:4000) and expands them to your tailnet automatically.',
+    ],
+  },
+  {
     version: '0.1.0-alpha.36',
     date: '2026-12-07',
     changes: [
