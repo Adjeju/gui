@@ -504,9 +504,11 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     const attributes: Record<string, string> = {}
     const attrs = described.node.attributes ?? []
     for (let i = 0; i + 1 < attrs.length; i += 2) {
+      if (attrs[i].toLowerCase() === 'data-phx-loc') continue
       attributes[attrs[i]] = attrs[i + 1].slice(0, 300)
     }
-    const html = outer.outerHTML
+    const rawHtml = outer.outerHTML
+    const html = cleanPickedHtml(rawHtml)
     const remote = options.remote === true
     const resolveSources = projectRoot !== null || remote
     const reactSource = resolveSources
@@ -529,7 +531,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
       viewport,
       tag: described.node.localName,
       selector: react?.selector || described.node.localName,
-      text: textFromHtml(html).slice(0, 300),
+      text: textFromHtml(rawHtml).slice(0, 300),
       attributes,
       outerHTML: html.length > MAX_HTML ? `${html.slice(0, MAX_HTML)}…` : html,
       rect,
@@ -734,7 +736,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     await this.ready()
     return this.exclusive(async () => {
       const viewport = await this.viewport()
-      const shot = await this.capture(rect, viewport, 0)
+      const shot = await this.capture(rect, viewport, 0, false)
       return { viewport, shot }
     })
   }
@@ -960,11 +962,9 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     rect: Rect,
     viewport: { width: number; height: number },
     pad = CROP_MARGIN,
+    minContext = true,
   ) {
-    const x = Math.max(0, Math.floor(rect.x - pad))
-    const y = Math.max(0, Math.floor(rect.y - pad))
-    const width = Math.min(viewport.width, Math.ceil(rect.x + rect.width + pad)) - x
-    const height = Math.min(viewport.height, Math.ceil(rect.y + rect.height + pad)) - y
+    const { x, y, width, height } = elementCropRect(rect, viewport, pad, minContext)
     if (width < 2 || height < 2) return null
     const { cssVisualViewport: scroll } = await this.cmd<{
       cssVisualViewport: { pageX: number; pageY: number }
@@ -1101,8 +1101,74 @@ const ENTITIES: Record<string, string> = {
   nbsp: ' ',
 }
 
-function textFromHtml(html: string) {
+/** Minimum CSS-pixel context box for element pick crops so tiny badges still show surroundings. */
+const MIN_ELEMENT_CROP_WIDTH = 240
+const MIN_ELEMENT_CROP_HEIGHT = 160
+
+/**
+ * Computes the viewport-clamped crop rect around `rect`. When `minContext` is true (element picks),
+ * small elements expand evenly around their center to at least 240×160 CSS px (clamped to the
+ * viewport) so badges and icons carry surrounding layout context.
+ */
+export function elementCropRect(
+  rect: Rect,
+  viewport: { width: number; height: number },
+  pad = CROP_MARGIN,
+  minContext = true,
+): Rect {
+  let x1 = rect.x - pad
+  let y1 = rect.y - pad
+  let x2 = rect.x + rect.width + pad
+  let y2 = rect.y + rect.height + pad
+
+  if (minContext) {
+    const targetW = Math.min(viewport.width, Math.max(x2 - x1, MIN_ELEMENT_CROP_WIDTH))
+    const targetH = Math.min(viewport.height, Math.max(y2 - y1, MIN_ELEMENT_CROP_HEIGHT))
+    const cx = rect.x + rect.width / 2
+    const cy = rect.y + rect.height / 2
+    if (x2 - x1 < targetW) {
+      x1 = cx - targetW / 2
+      x2 = cx + targetW / 2
+      if (x1 < 0) {
+        x2 -= x1
+        x1 = 0
+      } else if (x2 > viewport.width) {
+        x1 -= x2 - viewport.width
+        x2 = viewport.width
+      }
+    }
+    if (y2 - y1 < targetH) {
+      y1 = cy - targetH / 2
+      y2 = cy + targetH / 2
+      if (y1 < 0) {
+        y2 -= y1
+        y1 = 0
+      } else if (y2 > viewport.height) {
+        y1 -= y2 - viewport.height
+        y2 = viewport.height
+      }
+    }
+  }
+
+  const x = Math.max(0, Math.floor(x1))
+  const y = Math.max(0, Math.floor(y1))
+  const width = Math.min(viewport.width, Math.ceil(x2)) - x
+  const height = Math.min(viewport.height, Math.ceil(y2)) - y
+  return { x, y, width, height }
+}
+
+/** Strips noisy framework location attributes (e.g. Phoenix `data-phx-loc`) from element HTML. */
+export function cleanPickedHtml(html: string): string {
+  return html.replace(/<!--[\s\S]*?-->|<[^>]+>/g, (match) =>
+    match.startsWith('<!--')
+      ? match
+      : match.replace(/\s+data-phx-loc=(?:"[^"]*"|'[^']*'|[^\s/>]+)/gi, ''),
+  )
+}
+
+export function textFromHtml(html: string) {
   return html
+    .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/<(script|style|template)[\s\S]*?<\/\1>/gi, ' ')
     .replace(/<[^>]*>/g, ' ')
     .replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (_match, name: string) => ENTITIES[name] ?? ' ')

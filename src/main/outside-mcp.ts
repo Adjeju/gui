@@ -141,13 +141,19 @@ export interface OutsideTarget {
   closed: AbortSignal
   /** What the user has picked in design mode, waiting for their next message in Gui's chat */
   selection: () => Picked[]
+  /** Side-effect-free count of unsent Design-mode picks (for `gui_status` and `gui_list`). */
+  selectionCount?: () => number
   /** Resolves (checks off and clears) matching Design-mode picks (or all when `ids` is omitted). */
   resolvePicks?: (ids?: readonly string[], note?: string) => { resolved: number; remaining: number }
   /** Waits until the user submits Design-mode picks/notes (or timeout/abort). */
   waitForFeedback?: (
     signal: AbortSignal,
     timeoutMs: number,
-  ) => Promise<{ status: 'submitted'; picks: Picked[] } | { status: 'timeout' }>
+    since?: number,
+  ) => Promise<
+    | { status: 'submitted'; picks: Picked[]; cursor?: number }
+    | { status: 'timeout'; cursor?: number }
+  >
   backends: Pick<McpBackends, 'tools' | 'recordings' | 'board' | 'onActivity'>
   /**
    * A call finished. What Gui does when its own agent's turn ends: a walkthrough's pointer
@@ -164,6 +170,8 @@ export interface OpenOutsideTab {
   root: string
   url?: string
   focused: boolean
+  /** Count of unsent Design-mode picks currently on this tab (omitted when 0). */
+  unsentPicks?: number
 }
 
 /** Machine identity reported by gui_status and gui_list. */
@@ -411,6 +419,10 @@ export function describeTarget(
     lines.push(
       'Each frame is one HTML page in frames/ (shared images in assets/, referenced as ../assets/name). canvas_list_frames lists them.',
     )
+  const unsentPicks = target.selectionCount ? target.selectionCount() : target.selection().length
+  if (unsentPicks > 0) {
+    lines.push(`Unsent picks: ${unsentPicks} (call gui_selection to read)`)
+  }
   lines.push(target.preview())
   return lines.join('\n')
 }
@@ -440,13 +452,14 @@ export interface OutsideBuildContext {
   opener: OutsideOpener
 }
 
-function formatSelection(selection: Picked[]): CallToolResult {
+function formatSelection(selection: Picked[], cursor?: number): CallToolResult {
   // No message names the picks here (named: false), and the agent sees images.
   // describeSelection gives only text and images; ACP's blocks aren't MCP's type.
-  const idHeader =
+  const idLine =
     selection.length === 1
       ? `Pick ID: ${selection[0].id}`
       : `Pick IDs: ${selection.map((pick, i) => `[Selection ${i + 1}] ${pick.id}`).join(', ')}`
+  const header = cursor !== undefined ? `${idLine}\nCursor: ${cursor}` : idLine
   const content = describeSelection(selection, false, true).flatMap<
     CallToolResult['content'][number]
   >((block) =>
@@ -456,7 +469,7 @@ function formatSelection(selection: Picked[]): CallToolResult {
         ? [{ type: 'image' as const, data: block.data, mimeType: block.mimeType }]
         : [],
   )
-  return { content: [{ type: 'text' as const, text: idHeader }, ...content] }
+  return { content: [{ type: 'text' as const, text: header }, ...content] }
 }
 
 /** Gui's tools for other agents, for one request, resolving the target per tool call. */
@@ -527,16 +540,26 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
                     root: liveFocused.root,
                     ...(liveFocused.url ? { url: liveFocused.url } : {}),
                     focused: true,
+                    ...((liveFocused.selectionCount
+                      ? liveFocused.selectionCount()
+                      : liveFocused.selection().length) > 0
+                      ? {
+                          unsentPicks: liveFocused.selectionCount
+                            ? liveFocused.selectionCount()
+                            : liveFocused.selection().length,
+                        }
+                      : {}),
                   },
                 ]
               : []
-        ).map(({ tabId, kind, name, root, url, focused: isFocused }) => ({
+        ).map(({ tabId, kind, name, root, url, focused: isFocused, unsentPicks }) => ({
           tabId,
           kind,
           name,
           ...(root || kind !== 'remote' ? { folder: root } : {}),
           ...(url ? { url } : {}),
           focused: isFocused,
+          ...(unsentPicks && unsentPicks > 0 ? { unsentPicks } : {}),
         }))
         const info = hostInfo()
         return untrusted(
@@ -769,7 +792,7 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
     {
       title: 'Resolve Design-mode picks in Gui',
       description:
-        'Checks off and clears Design-mode picks in Gui once you have addressed them, flashing a brief resolved check confirmation on the page and toolbar. Pass specific `ids` (from `gui_selection` Pick IDs) to avoid clearing newer picks added while you worked, or omit `ids` to resolve all current picks on the tab.',
+        'Checks off and clears Design-mode picks in Gui once you have addressed them, flashing a brief resolved check confirmation on the page and toolbar. Works for both unsent picks (from gui_selection) and recently submitted picks (from gui_wait_for_feedback or feedbackUrl). Pass specific `ids` (from Pick ID / Pick IDs) to avoid clearing newer picks added while you worked, or omit `ids` to resolve all open or unresolved submitted picks on the tab.',
       inputSchema: {
         ids: z
           .array(z.string().min(1).max(128))
@@ -777,7 +800,7 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
           .max(50)
           .optional()
           .describe(
-            'Specific pick IDs (from gui_selection) to resolve; omit to resolve all current picks on the tab',
+            'Specific pick IDs (from gui_selection or gui_wait_for_feedback) to resolve; omit to resolve all open or unresolved submitted picks on the tab',
           ),
         note: z
           .string()
@@ -809,7 +832,7 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
     {
       title: 'Wait for the user to send Design-mode feedback',
       description:
-        'Waits until the user submits their Design-mode picks and notes in Gui (by pressing Enter on a note or clicking Send), then returns the submitted picks (fenced page data, any "User\'s note" lines outside the fenced blocks, and screenshots — identical to gui_selection) and clears them in Gui. Defaults to 50s so calls finish cleanly before common 60s MCP client timeouts; call it again in a loop to keep listening. If multiple callers wait on the same tab at once, each receives the submitted picks.',
+        'Waits until the user submits their Design-mode picks and notes in Gui (by pressing Enter on a note or clicking Send), then returns the submitted picks (fenced page data, any "User\'s note" lines outside the fenced blocks, screenshots, and a monotonic `Cursor` number) and clears them from the active selection in Gui. Pass `since` (the previous `Cursor`) to immediately drain every submission sent since that cursor in a single batch without missing bursts. Returned Pick IDs can still be passed to `gui_resolve_picks` after you fix them to show the resolved confirmation in Gui. Defaults to 50s so calls finish cleanly before common 60s MCP client timeouts; call it again in a loop to keep listening.',
       inputSchema: {
         timeoutSeconds: z
           .number()
@@ -818,22 +841,31 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
           .max(300)
           .optional()
           .describe('Seconds to wait for feedback (default 50, max 300)'),
+        since: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe(
+            'Optional monotonic cursor from a previous gui_wait_for_feedback response; immediately returns all submissions after this cursor in one batch if any arrived while you were busy',
+          ),
       },
       annotations: { readOnlyHint: false },
     },
-    async ({ timeoutSeconds }: { timeoutSeconds?: number }) => {
+    async ({ timeoutSeconds, since }: { timeoutSeconds?: number; since?: number }) => {
       const current = callTarget.getStore()
       const wait = current?.target.waitForFeedback
       if (!current || !wait) return failure(NOTHING_OPEN)
       const seconds = timeoutSeconds ?? 50
-      const result = await wait(current.signal, seconds * 1000)
+      const result = await wait(current.signal, seconds * 1000, since)
       if (result.status === 'timeout') {
+        const cursorHint = result.cursor !== undefined ? ` (Cursor: ${result.cursor})` : ''
         return text(
-          `No feedback sent within ${seconds}s. Call gui_wait_for_feedback again to keep waiting, or gui_selection to read unsent picks.`,
+          `No feedback sent within ${seconds}s${cursorHint}. Call gui_wait_for_feedback again to keep waiting, or gui_selection to read unsent picks.`,
         )
       }
       if (!result.picks.length) return text(NOTHING_PICKED)
-      return formatSelection(result.picks)
+      return formatSelection(result.picks, result.cursor)
     },
   )
   // Project descriptions (a canvas's tools say where they differ); never preview_open_website.

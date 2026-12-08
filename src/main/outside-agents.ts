@@ -135,6 +135,7 @@ function openTargets(): OpenOutsideTab[] {
   for (const tab of allTabs()) {
     const target = tab.outsideTarget()
     if (!target) continue
+    const unsentPicks = target.selectionCount ? target.selectionCount() : target.selection().length
     list.push({
       tabId: target.tabId,
       kind: target.kind,
@@ -142,6 +143,7 @@ function openTargets(): OpenOutsideTab[] {
       root: target.root,
       ...(target.url ? { url: target.url } : {}),
       focused: tab === focused,
+      ...(unsentPicks > 0 ? { unsentPicks } : {}),
     })
   }
   return list

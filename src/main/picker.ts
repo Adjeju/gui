@@ -88,6 +88,8 @@ export class Picker {
   private outlined: Outlined[] = []
   /** Last measured view rects for active picks, so resolved picks can flash in place after removal. */
   private lastMeasuredPicked: PickOverlayState['picked'] = []
+  /** Recently measured picks kept briefly so post-wait `gui_resolve_picks` can still flash in place. */
+  private readonly recentMeasuredPicked = new Map<string, PickOverlayState['picked'][number]>()
   /** Picks just resolved or delivered by an agent: shown briefly with a green check before clearing. */
   private resolvedPicks: NonNullable<PickOverlayState['resolved']> = []
   private resolvedTimer: NodeJS.Timeout | null = null
@@ -210,13 +212,18 @@ export class Picker {
     if (!this.active || ids.length === 0) return
     const wanted = new Set(ids)
     const label = note?.trim().slice(0, 80) || undefined
-    const matched = this.lastMeasuredPicked
-      .filter((item) => wanted.has(item.id))
-      .map((item) => ({
+    const byId = new Map<string, PickOverlayState['picked'][number]>()
+    for (const item of this.lastMeasuredPicked) byId.set(item.id, item)
+    const matched: NonNullable<PickOverlayState['resolved']> = []
+    for (const id of wanted) {
+      const item = byId.get(id) ?? this.recentMeasuredPicked.get(id)
+      if (!item) continue
+      matched.push({
         id: item.id,
         rect: item.rect,
         ...(label ? { note: label } : item.note ? { note: item.note } : {}),
-      }))
+      })
+    }
     if (!matched.length) return
     if (this.resolvedTimer) clearTimeout(this.resolvedTimer)
     this.resolvedPicks = [
@@ -310,6 +317,7 @@ export class Picker {
     this.editingNote = false
     this.busy = false
     this.lastMeasuredPicked = []
+    this.recentMeasuredPicked.clear()
     this.resolvedPicks = []
     if (this.resolvedTimer) clearTimeout(this.resolvedTimer)
     this.resolvedTimer = null
@@ -659,6 +667,15 @@ export class Picker {
       if (this.active) {
         const [hover, picked] = await Promise.all([this.measureHover(), this.measureOutlined()])
         this.lastMeasuredPicked = picked
+        for (const item of picked) {
+          this.recentMeasuredPicked.delete(item.id)
+          this.recentMeasuredPicked.set(item.id, item)
+        }
+        while (this.recentMeasuredPicked.size > 50) {
+          const oldest = this.recentMeasuredPicked.keys().next().value
+          if (oldest === undefined) break
+          this.recentMeasuredPicked.delete(oldest)
+        }
         if (this.active) {
           const wasVisible = this.visible
           this.send(

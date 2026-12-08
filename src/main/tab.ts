@@ -157,6 +157,7 @@ import type { OutsideTarget } from './outside-mcp'
 import type { RemoteOpenSpec } from './outside-open'
 import { prefersReducedMotion } from './panel-flight'
 import type { ShownPhone } from './phone-tools'
+import { dedupeElementPick, FeedbackTracker, mergeSubmittedPicks } from './pick-selection'
 import { type Outlined, Picker } from './picker'
 import { getPrefs, recordRecentModel, saveAgentSetting, savePreviewTarget, setPrefs } from './prefs'
 import { switchPreviewDevice } from './preview-device'
@@ -578,9 +579,11 @@ export class ProjectTab implements ChatPanelOwner {
   private remoteSelection: Picked[] = []
   /** Outside agents waiting on `gui_wait_for_feedback` for this tab's current opening. */
   private readonly feedbackWaiters = new Set<{
-    resolve: (picks: Picked[]) => void
+    resolve: (picks: Picked[], cursor: number) => void
     cancel: () => void
   }>()
+  /** Monotonic submission cursor, recent batch history, and recently submitted pick IDs. */
+  private readonly feedbackTracker = new FeedbackTracker()
   /** Optional async feedback webhook registered via `gui_open` / `gui_open_url`. */
   private feedbackCallback: FeedbackCallback | null = null
   /** True when the current opening in this tab was created by an outside agent (`gui_open*`). */
@@ -1473,10 +1476,14 @@ export class ProjectTab implements ChatPanelOwner {
       this.pendingFeedback = null
       return this.currentSelection()
     }
+    const selectionCount: OutsideTarget['selectionCount'] = () =>
+      live() ? this.currentSelection().length : 0
     const resolvePicks: OutsideTarget['resolvePicks'] = (ids, note) =>
       live() ? this.resolvePicks(ids, note) : { resolved: 0, remaining: 0 }
-    const waitForFeedback: OutsideTarget['waitForFeedback'] = (signal, timeoutMs) =>
-      live() ? this.waitForFeedback(signal, timeoutMs) : Promise.resolve({ status: 'timeout' })
+    const waitForFeedback: OutsideTarget['waitForFeedback'] = (signal, timeoutMs, since) =>
+      live()
+        ? this.waitForFeedback(signal, timeoutMs, since)
+        : Promise.resolve({ status: 'timeout' })
     if (remote) {
       if (!previewTools || !recordings) return null
       return {
@@ -1496,6 +1503,7 @@ export class ProjectTab implements ChatPanelOwner {
         live,
         closed: resources.signal,
         selection,
+        selectionCount,
         resolvePicks,
         waitForFeedback,
         backends: {
@@ -1531,6 +1539,7 @@ export class ProjectTab implements ChatPanelOwner {
       live,
       closed: resources.signal,
       selection,
+      selectionCount,
       resolvePicks,
       waitForFeedback,
       backends: mcp.backends,
@@ -3561,12 +3570,23 @@ export class ProjectTab implements ChatPanelOwner {
 
   private addPick(picked: Picked) {
     if (this.state.remote) {
+      const { selection, replacedId } = dedupeElementPick(this.remoteSelection, picked)
+      if (replacedId) {
+        this.pickedNodes.delete(replacedId)
+        if (this.activeNoteDraft?.id === replacedId) {
+          this.activeNoteDraft = { id: picked.id, text: this.activeNoteDraft.text }
+        }
+      }
       // The oldest give way: a long Design-mode session on a remote app stays bounded.
-      this.remoteSelection = [...this.remoteSelection, picked].slice(-MAX_REMOTE_PICKS)
+      this.remoteSelection = selection.slice(-MAX_REMOTE_PICKS)
       this.syncRemoteSelection()
       return
     }
-    this.resources.chat?.addToSelection(picked)
+    const chat = this.resources.chat
+    if (!chat) return
+    const { selection, replacedId } = dedupeElementPick(chat.meta.selection, picked)
+    if (replacedId) this.pickedNodes.delete(replacedId)
+    chat.setSelection(selection)
   }
 
   removePick(id: string) {
@@ -3617,34 +3637,44 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /** Resolves queued pick IDs against the live selection so notes are fresh and removals apply. */
-  private consumePendingFeedback(): Picked[] {
+  private consumePendingFeedback(): { picks: Picked[]; cursor: number } | null {
     const pending = this.pendingFeedback
     this.pendingFeedback = null
-    if (!pending || pending.expiresAt <= Date.now()) return []
+    if (!pending || pending.expiresAt <= Date.now()) return null
     const current = this.currentSelection()
-    const delivered = current
-      .filter((each) => pending.ids.has(each.id))
-      .map((each) => ({ ...each }))
-    if (!delivered.length) return []
+    const delivered = mergeSubmittedPicks([
+      current.filter((each) => pending.ids.has(each.id)).map((each) => ({ ...each })),
+    ])
+    if (!delivered.length) return null
     const remaining = current.filter((each) => !pending.ids.has(each.id))
+    const cursor = this.feedbackTracker.record(delivered)
     this.setPicks(remaining)
-    return delivered
+    return { picks: delivered, cursor }
   }
 
   /**
    * Waits for the user to submit Design-mode feedback via Enter or Send, or returns immediately
-   * if feedback was submitted within `PENDING_FEEDBACK_TTL_MS` before this call arrived.
+   * if feedback was submitted after `since` or within `PENDING_FEEDBACK_TTL_MS` before this call.
    */
   waitForFeedback(
     signal: AbortSignal,
     timeoutMs: number,
-  ): Promise<{ status: 'submitted'; picks: Picked[] } | { status: 'timeout' }> {
+    since?: number,
+  ): Promise<
+    { status: 'submitted'; picks: Picked[]; cursor: number } | { status: 'timeout'; cursor: number }
+  > {
     if (signal.aborted || this.feedbackWaiters.size >= MAX_FEEDBACK_WAITERS) {
-      return Promise.resolve({ status: 'timeout' })
+      return Promise.resolve({ status: 'timeout', cursor: this.feedbackTracker.latestSeq })
     }
+    // Always drain any offline-buffered submissions into the tracker first so cursor callers see them.
     const queued = this.consumePendingFeedback()
-    if (queued.length > 0) {
-      return Promise.resolve({ status: 'submitted', picks: queued })
+    if (since !== undefined) {
+      const batch = this.feedbackTracker.since(since)
+      if (batch.picks.length > 0) {
+        return Promise.resolve({ status: 'submitted', picks: batch.picks, cursor: batch.cursor })
+      }
+    } else if (queued) {
+      return Promise.resolve({ status: 'submitted', picks: queued.picks, cursor: queued.cursor })
     }
     return new Promise((resolve) => {
       let settled = false
@@ -3655,18 +3685,26 @@ export class ProjectTab implements ChatPanelOwner {
           this.syncFeedbackListening()
         }
       }
-      const finish = (result: { status: 'submitted'; picks: Picked[] } | { status: 'timeout' }) => {
+      const finish = (
+        result:
+          | { status: 'submitted'; picks: Picked[]; cursor: number }
+          | { status: 'timeout'; cursor: number },
+      ) => {
         if (settled) return
         settled = true
         cleanup()
         resolve(result)
       }
-      const onAbort = () => finish({ status: 'timeout' })
+      const onAbort = () => finish({ status: 'timeout', cursor: this.feedbackTracker.latestSeq })
       const waiter = {
-        resolve: (picks: Picked[]) => finish({ status: 'submitted', picks }),
-        cancel: () => finish({ status: 'timeout' }),
+        resolve: (picks: Picked[], cursor: number) =>
+          finish({ status: 'submitted', picks, cursor }),
+        cancel: () => finish({ status: 'timeout', cursor: this.feedbackTracker.latestSeq }),
       }
-      const timer = setTimeout(() => finish({ status: 'timeout' }), timeoutMs)
+      const timer = setTimeout(
+        () => finish({ status: 'timeout', cursor: this.feedbackTracker.latestSeq }),
+        timeoutMs,
+      )
       signal.addEventListener('abort', onAbort, { once: true })
       this.feedbackWaiters.add(waiter)
       this.syncFeedbackListening()
@@ -3676,27 +3714,41 @@ export class ProjectTab implements ChatPanelOwner {
   /**
    * Resolves (checks off and clears) matching Design-mode picks from an outside agent, flashing a
    * brief green check + fade animation in Design mode and a transient confirmation in the toolbar.
+   * Matches both live unsent picks and recently submitted picks (after `gui_wait_for_feedback`).
    */
   resolvePicks(ids?: readonly string[], note?: string): { resolved: number; remaining: number } {
     const current = this.currentSelection()
-    if (!current.length) return { resolved: 0, remaining: 0 }
     const wanted = ids && ids.length > 0 ? new Set(ids) : null
-    const resolved = wanted ? current.filter((pick) => wanted.has(pick.id)) : current
-    if (!resolved.length) return { resolved: 0, remaining: current.length }
-    const resolvedIds = resolved.map((pick) => pick.id)
-    const resolvedSet = new Set(resolvedIds)
-    const remaining = current.filter((pick) => !resolvedSet.has(pick.id))
-    if (this.pendingFeedback) {
-      for (const id of resolvedIds) this.pendingFeedback.ids.delete(id)
-      if (this.pendingFeedback.ids.size === 0) this.pendingFeedback = null
+    const liveResolved = wanted ? current.filter((pick) => wanted.has(pick.id)) : current
+    const liveResolvedIds = liveResolved.map((pick) => pick.id)
+    const liveResolvedSet = new Set(liveResolvedIds)
+    const remaining = current.filter((pick) => !liveResolvedSet.has(pick.id))
+
+    if (liveResolvedIds.length > 0) {
+      // Mark any live picks also present in the tracker as resolved so they won't double-resolve.
+      this.feedbackTracker.resolveSubmitted(liveResolvedIds)
+      if (this.pendingFeedback) {
+        for (const id of liveResolvedIds) this.pendingFeedback.ids.delete(id)
+        if (this.pendingFeedback.ids.size === 0) this.pendingFeedback = null
+      }
+      this.setPicks(remaining)
     }
+
+    const submittedResolvedIds = wanted
+      ? this.feedbackTracker.resolveSubmitted([...wanted].filter((id) => !liveResolvedSet.has(id)))
+      : liveResolvedIds.length === 0
+        ? this.feedbackTracker.resolveSubmitted()
+        : []
+
+    const allResolvedIds = [...liveResolvedIds, ...submittedResolvedIds]
+    if (!allResolvedIds.length) return { resolved: 0, remaining: current.length }
+
     const cleanNote = note?.trim().slice(0, 80) || undefined
-    this.picker.flashResolved(resolvedIds, cleanNote)
-    this.setPicks(remaining)
+    this.picker.flashResolved(allResolvedIds, cleanNote)
     const noticeText =
-      cleanNote ?? (resolved.length === 1 ? 'Resolved' : `${resolved.length} resolved`)
+      cleanNote ?? (allResolvedIds.length === 1 ? 'Resolved' : `${allResolvedIds.length} resolved`)
     this.showFeedbackNotice('resolved', noticeText, 2400)
-    return { resolved: resolved.length, remaining: remaining.length }
+    return { resolved: allResolvedIds.length, remaining: remaining.length }
   }
 
   /**
@@ -3708,19 +3760,18 @@ export class ProjectTab implements ChatPanelOwner {
     // Send from the toolbar while a note is open: what's typed goes with it.
     const draft = this.activeNoteDraft
     if (draft) this.setPickNote(draft.id, draft.text)
-    const picks = this.currentSelection()
+    const picks = mergeSubmittedPicks([this.currentSelection()])
     if (!picks.length) return
     if (this.feedbackWaiters.size > 0) {
       const submitted = picks.map((picked) => ({ ...picked }))
-      const ids = submitted.map((picked) => picked.id)
+      const cursor = this.feedbackTracker.record(submitted)
       this.pendingFeedback = null
       const waiters = [...this.feedbackWaiters]
       this.feedbackWaiters.clear()
       this.syncFeedbackListening()
-      this.picker.flashResolved(ids)
       this.setPicks([])
       this.showFeedbackNotice('sent', 'Sent to agent', 2400)
-      for (const waiter of waiters) waiter.resolve(submitted)
+      for (const waiter of waiters) waiter.resolve(submitted, cursor)
       return
     }
     const callback = this.feedbackCallback
@@ -3742,18 +3793,21 @@ export class ProjectTab implements ChatPanelOwner {
           if (this.disposed || !resources.stillCurrent(generation)) return
           if (result.ok) {
             const live = this.currentSelection()
-            const deliveredIds = live
-              .filter((pick) => submittedIds.has(pick.id))
-              .map((pick) => pick.id)
             const remaining = live.filter((pick) => !submittedIds.has(pick.id))
+            this.feedbackTracker.record(submitted)
             this.pendingFeedback = null
-            this.picker.flashResolved(deliveredIds)
             this.setPicks(remaining)
             this.showFeedbackNotice('sent', 'Sent to agent', 2400)
           } else {
+            const now = Date.now()
+            const existingIds =
+              this.pendingFeedback && this.pendingFeedback.expiresAt > now
+                ? this.pendingFeedback.ids
+                : new Set<string>()
+            for (const id of submittedIds) existingIds.add(id)
             this.pendingFeedback = {
-              ids: submittedIds,
-              expiresAt: Date.now() + PENDING_FEEDBACK_TTL_MS,
+              ids: existingIds,
+              expiresAt: now + PENDING_FEEDBACK_TTL_MS,
             }
             this.showFeedbackNotice('error', 'Couldn’t reach agent — kept picks', 4000)
           }
@@ -3761,9 +3815,15 @@ export class ProjectTab implements ChatPanelOwner {
       )
       return
     }
+    const now = Date.now()
+    const existingIds =
+      this.pendingFeedback && this.pendingFeedback.expiresAt > now
+        ? this.pendingFeedback.ids
+        : new Set<string>()
+    for (const picked of picks) existingIds.add(picked.id)
     this.pendingFeedback = {
-      ids: new Set(picks.map((picked) => picked.id)),
-      expiresAt: Date.now() + PENDING_FEEDBACK_TTL_MS,
+      ids: existingIds,
+      expiresAt: now + PENDING_FEEDBACK_TTL_MS,
     }
   }
 
@@ -3771,6 +3831,7 @@ export class ProjectTab implements ChatPanelOwner {
     const waiters = [...this.feedbackWaiters]
     this.feedbackWaiters.clear()
     this.pendingFeedback = null
+    this.feedbackTracker.clear()
     for (const waiter of waiters) waiter.cancel()
     this.syncFeedbackListening()
   }

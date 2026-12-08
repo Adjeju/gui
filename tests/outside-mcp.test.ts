@@ -20,6 +20,7 @@ import {
   startOutsideMcpServer,
   WAIT_FEEDBACK_TOOL,
 } from '../src/main/outside-mcp'
+import { FeedbackTracker } from '../src/main/pick-selection'
 import type { PreviewActivityOptions } from '../src/main/preview-presence'
 import { VITE_ALLOWED_HOSTS_HINT } from '../src/main/preview-tools'
 import {
@@ -109,14 +110,20 @@ async function start(initial: Partial<Harness> = {}) {
       openTargets: (): OpenOutsideTab[] =>
         allTabs()
           .filter((each) => each.live())
-          .map((each) => ({
-            tabId: each.tabId,
-            kind: each.kind,
-            name: each.name,
-            root: each.root,
-            ...(each.url ? { url: each.url } : {}),
-            focused: each === harness.target,
-          })),
+          .map((each) => {
+            const unsentPicks = each.selectionCount
+              ? each.selectionCount()
+              : each.selection().length
+            return {
+              tabId: each.tabId,
+              kind: each.kind,
+              name: each.name,
+              root: each.root,
+              ...(each.url ? { url: each.url } : {}),
+              focused: each === harness.target,
+              ...(unsentPicks > 0 ? { unsentPicks } : {}),
+            }
+          }),
       closeTab: (tabId) =>
         harness.closeTab
           ? harness.closeTab(tabId)
@@ -1134,6 +1141,7 @@ test('gui_open_url opens a remote preview tab, rejects invalid/public URLs, and 
       folder: '/home/brijr/remote-app',
       url: 'http://hp-server.tail1234.ts.net:5173/dashboard',
       focused: false,
+      unsentPicks: 1,
     },
   ])
 
@@ -2212,4 +2220,118 @@ test('authenticated GET / returns MCP discovery instructions and keeps unauthent
   )
   expect(ts.body).not.toContain('<token>')
   expect(ts.body).not.toContain(TOKEN)
+})
+
+test('gui_status and gui_list report unsent picks via selectionCount without touching selection()', async () => {
+  let selectionReads = 0
+  const pick: Picked = {
+    id: 'pick-unsent-1',
+    url: 'http://127.0.0.1:4000/',
+    viewport: { width: 1200, height: 800 },
+    tag: 'button',
+    selector: 'button.save',
+    text: 'Save',
+    attributes: {},
+    outerHTML: '<button class="save">Save</button>',
+    rect: { x: 10, y: 20, width: 80, height: 32 },
+    styles: {},
+    componentStack: [],
+    source: null,
+    screenshot: null,
+    crop: null,
+  }
+  const { target } = opening(
+    'lvui',
+    'remote',
+    undefined,
+    'tab-lvui',
+    'http://mbp-strive:4000/design-system',
+  )
+  target.selection = () => {
+    selectionReads++
+    return [pick]
+  }
+  target.selectionCount = () => 2
+  const harness = await start({ target })
+
+  const status = await callTool(harness, STATUS_TOOL)
+  expect(status.isError).toBe(false)
+  expect(status.text).toContain('Unsent picks: 2 (call gui_selection to read)')
+  expect(selectionReads).toBe(0)
+
+  const list = await callTool(harness, 'gui_list')
+  expect(list.isError).toBe(false)
+  expect(list.text).toContain('"unsentPicks":2')
+  expect(selectionReads).toBe(0)
+})
+
+test('gui_wait_for_feedback forwards since cursor, returns Cursor header, and resolves submitted IDs after waiting', async () => {
+  const tracker = new FeedbackTracker()
+  const makePick = (id: string, selector: string, note: string): Picked => ({
+    id,
+    url: 'http://mbp-strive:4000/design-system',
+    viewport: { width: 1200, height: 800 },
+    tag: 'div',
+    selector,
+    text: note,
+    attributes: {},
+    outerHTML: `<div>${note}</div>`,
+    rect: { x: 10, y: 20, width: 100, height: 30 },
+    styles: {},
+    componentStack: [],
+    source: null,
+    screenshot: null,
+    crop: null,
+    note,
+  })
+  const c1 = tracker.record([makePick('p1', '.a', 'First fix')])
+  tracker.record([makePick('p2', '.b', 'Second fix')])
+  tracker.record([makePick('p3', '.c', 'Third fix')])
+
+  const seenSince: (number | undefined)[] = []
+  const { target } = opening(
+    'lvui',
+    'remote',
+    undefined,
+    'tab-lvui',
+    'http://mbp-strive:4000/design-system',
+  )
+  target.waitForFeedback = async (_signal, _timeoutMs, since) => {
+    seenSince.push(since)
+    if (since !== undefined) {
+      const drained = tracker.since(since)
+      if (drained.picks.length > 0) {
+        return { status: 'submitted', picks: drained.picks, cursor: drained.cursor }
+      }
+      return { status: 'timeout', cursor: drained.cursor }
+    }
+    return { status: 'timeout', cursor: tracker.latestSeq }
+  }
+  target.resolvePicks = (ids) => {
+    const resolved = tracker.resolveSubmitted(ids)
+    return { resolved: resolved.length, remaining: 0 }
+  }
+  const harness = await start({ target })
+
+  // Calling wait with since=c1 drains both p2 and p3 in one batch and returns Cursor: 3.
+  const batch = await callTool(harness, WAIT_FEEDBACK_TOOL, { since: c1, timeoutSeconds: 5 })
+  expect(batch.isError).toBe(false)
+  expect(seenSince).toEqual([1])
+  expect(batch.text).toContain('Pick IDs: [Selection 1] p2, [Selection 2] p3')
+  expect(batch.text).toContain('Cursor: 3')
+  expect(batch.text).toContain('Second fix')
+  expect(batch.text).toContain('Third fix')
+
+  // Calling gui_resolve_picks with those post-wait Pick IDs resolves cleanly.
+  const resolved = await callTool(harness, RESOLVE_PICKS_TOOL, {
+    ids: ['p2', 'p3'],
+    note: 'Fixed both',
+  })
+  expect(resolved.isError).toBe(false)
+  expect(resolved.text).toBe('Resolved 2 picks (0 remaining).')
+
+  // Waiting again with since=3 times out cleanly with Cursor: 3.
+  const timedOut = await callTool(harness, WAIT_FEEDBACK_TOOL, { since: 3, timeoutSeconds: 1 })
+  expect(timedOut.isError).toBe(false)
+  expect(timedOut.text).toContain('(Cursor: 3)')
 })
