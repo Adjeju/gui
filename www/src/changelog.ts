@@ -11,6 +11,18 @@ export interface Release {
 
 export const releases: Release[] = [
   {
+    version: '0.1.0-alpha.36',
+    date: '2026-12-07',
+    changes: [
+      'Outside agents on another machine can connect to Gui over Tailscale, target specific open tabs, and open isolated remote preview tabs for remote dev servers. Settings → Outside Agents can manage Tailscale Serve automatically and offers opt-in same-account trust.',
+      'In Design mode, click any picked element’s badge to attach an inline note directly on the page, and press Enter to send batched picks and notes straight back to a waiting outside agent.',
+      'Hold Option while hovering in Design mode to measure pixel spacing to your last picked element or parent container. Agents can also capture light and dark screenshots and inspect CSS tokens, rendered fonts, and WCAG text contrast.',
+      'Settings is reorganized into six tabs (General, Agents, Outside Agents, CLI, GitHub, and Storage), with a CLI tab to install the gui command and agent skill.',
+      'Refined Gui’s light and dark surfaces, shadows, accent focus rings, and Design mode signifiers (active accent toggle, pointer cursor at rest, ringed selection pins, clickable Design mode hint, and no floating hint banner over the page).',
+      'Fixed Next.js 16 hydration and hot-reload when previewed at 127.0.0.1, tightened Tailscale and prompt-fencing security, and cleaned up UI edge cases, layout shifts, and motion.',
+    ],
+  },
+  {
     version: '0.1.0-alpha.35',
     date: '2026-12-01',
     changes: [
