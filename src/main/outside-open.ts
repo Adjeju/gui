@@ -1,5 +1,6 @@
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
+import type { FeedbackCallback } from './outside-feedback'
 import type { OutsideTarget } from './outside-mcp'
 import { parseRemotePreviewUrl } from './remote-url'
 
@@ -17,7 +18,7 @@ export type OpenRequest = (
   | { canvas: string }
   | { folder: string }
   | { url: string; title?: string; root?: string; remoteRequest?: boolean }
-) & { signal?: AbortSignal }
+) & { signal?: AbortSignal; feedbackCallback?: FeedbackCallback }
 
 export interface RemoteOpenSpec {
   url: string
@@ -43,6 +44,8 @@ export interface OpenableTab {
     timeoutMs: number,
   ): Promise<boolean>
   navigateRemote?(url: string, title?: string, root?: string): Promise<void>
+  markOpenedByOutsideAgent?(): void
+  setFeedbackCallback?(callback: FeedbackCallback | null): void
 }
 
 export interface OpenableWindow<T extends OpenableTab> {
@@ -154,6 +157,7 @@ async function openRemoteForOutside<T extends OpenableTab, W extends OpenableWin
       if (tab.navigateRemote && (tab.previewUrl !== parsed.url || title || root)) {
         await tab.navigateRemote(parsed.url, title, root)
       }
+      if (request.feedbackCallback) tab.setFeedbackCallback?.(request.feedbackCallback)
       const target = tab.outsideTarget()
       if (target) return target
       throw new Error(`Gui is still opening ${parsed.origin}. Call gui_status in a moment.`)
@@ -195,6 +199,8 @@ async function openRemoteForOutside<T extends OpenableTab, W extends OpenableWin
     title,
     root,
   })
+  tab.markOpenedByOutsideAgent?.()
+  if (request.feedbackCallback) tab.setFeedbackCallback?.(request.feedbackCallback)
   const target = tab.outsideTarget()
   if (target?.kind !== 'remote') throw new Error(`Gui couldn't open ${parsed.url}.`)
   return target
@@ -233,6 +239,7 @@ export async function openForOutside<T extends OpenableTab, W extends OpenableWi
     if (!tab) continue
     win.showTab(tab)
     deps.reveal(win)
+    if (request.feedbackCallback) tab.setFeedbackCallback?.(request.feedbackCallback)
     const target = tab.outsideTarget()
     if (target) return target
     throw new Error(`Gui is still opening ${root}. Call gui_status in a moment.`)
@@ -259,6 +266,8 @@ export async function openForOutside<T extends OpenableTab, W extends OpenableWi
     deps.reveal(win)
   }
   await deps.open(tab, kind, path)
+  tab.markOpenedByOutsideAgent?.()
+  if (request.feedbackCallback) tab.setFeedbackCallback?.(request.feedbackCallback)
   const target = tab.outsideTarget()
   if (!target || target.root !== root) throw new Error(`Gui couldn't open ${root}.`)
   return target

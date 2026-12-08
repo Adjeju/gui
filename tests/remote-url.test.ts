@@ -43,6 +43,31 @@ test('parseRemotePreviewUrl accepts valid *.ts.net MagicDNS URLs with isTailscal
   })
 })
 
+test('parseRemotePreviewUrl expands bare MagicDNS short names only when tailscaleHost is known', () => {
+  expect(() => parseRemotePreviewUrl('http://mbp-strive:4000/design-system')).toThrow()
+  expect(
+    parseRemotePreviewUrl('http://mbp-strive:4000/design-system', {
+      tailscaleHost: 'mac-studio.taile0f16.ts.net',
+    }),
+  ).toEqual({
+    url: 'http://mbp-strive.taile0f16.ts.net:4000/design-system',
+    origin: 'http://mbp-strive.taile0f16.ts.net:4000',
+    host: 'mbp-strive.taile0f16.ts.net:4000',
+    isTailscale: true,
+  })
+  // Never expand numeric/hex IP tricks or dotted public hosts into *.ts.net.
+  for (const bad of [
+    'http://2130706433:3000/',
+    'http://0x64400001:3000/',
+    'https://example.com/app',
+    'http://mbp-strive.local:4000/',
+  ]) {
+    expect(() =>
+      parseRemotePreviewUrl(bad, { tailscaleHost: 'mac-studio.taile0f16.ts.net' }),
+    ).toThrow()
+  }
+})
+
 test('parseRemotePreviewUrl enforces exact 100.64.0.0/10 Tailscale CGNAT boundaries', () => {
   for (const ok of [
     'http://100.64.0.0:3000/',

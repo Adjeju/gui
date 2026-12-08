@@ -252,12 +252,14 @@ export function Toolbar({ state }: { state: WindowState }) {
             {shown('select') && (
               <SelectButton unavailable={uncapturable} selecting={preview.selecting} />
             )}
-            {state.remote && state.remote.pickedCount > 0 && (
-              <RemotePicksPill
-                count={state.remote.pickedCount}
-                feedbackListening={state.remote.feedbackListening}
-              />
-            )}
+            {state.remote &&
+              (state.remote.pickedCount > 0 || state.remote.feedbackNotice != null) && (
+                <RemotePicksPill
+                  count={state.remote.pickedCount}
+                  feedbackListening={state.remote.feedbackListening}
+                  feedbackNotice={state.remote.feedbackNotice ?? null}
+                />
+              )}
             {/* Mounted while it's in the "…" menu too: ⇧⌘S opens its menu from here. */}
             <ScreenshotButton unavailable={uncapturable} hidden={!shown('screenshot')} />
             <RecordButton
@@ -327,26 +329,60 @@ function UpdateButton({ offer, words }: { offer: UpdateOffer | null; words: bool
 }
 
 /**
- * Quiet toolbar pill showing queued Design-mode picks on a remote preview tab (where there is no
- * Gui chat), so the user can see, send (when an outside agent is waiting), and clear what
- * `gui_selection` / `gui_wait_for_feedback` returns to their remote agent.
+ * Quiet toolbar pill showing Design-mode picks on a remote preview tab (where there is no Gui
+ * chat), whether an outside agent is actively listening (`Send`) or waiting to pull (`Saved`),
+ * and brief confirmations when picks are resolved or delivered.
  */
 function RemotePicksPill({
   count,
   feedbackListening,
+  feedbackNotice,
 }: {
   count: number
   feedbackListening: boolean
+  feedbackNotice: NonNullable<WindowState['remote']>['feedbackNotice']
 }) {
+  if (count === 0 && feedbackNotice) {
+    const isError = feedbackNotice.kind === 'error'
+    return (
+      <span
+        key={feedbackNotice.seq}
+        data-remote-feedback-notice={feedbackNotice.kind}
+        role="status"
+        aria-live="polite"
+        title={feedbackNotice.text}
+        className={cn(
+          'no-drag inline-flex h-6 max-w-52 shrink-0 items-center gap-1 rounded-md px-2 text-caption font-medium whitespace-nowrap select-none motion-safe:animate-fade-in motion-reduce:animate-row-fade',
+          isError ? 'bg-danger-soft text-danger' : 'bg-success-soft text-success',
+        )}
+      >
+        {!isError && <Check className="size-3 shrink-0" aria-hidden="true" />}
+        <span className="truncate">{feedbackNotice.text}</span>
+      </span>
+    )
+  }
+  const deliveryError = feedbackNotice?.kind === 'error' ? feedbackNotice.text : undefined
   return (
     <span
       data-remote-picks=""
       role="status"
       aria-live="polite"
-      className="no-drag inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-accent-soft px-2 text-caption font-medium whitespace-nowrap text-accent-text select-none"
+      title={
+        deliveryError ??
+        (feedbackListening
+          ? 'An outside agent is listening — click Send or press Enter to deliver'
+          : 'Saved for your agent to read via gui_selection')
+      }
+      className={cn(
+        'no-drag inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-caption font-medium whitespace-nowrap select-none',
+        deliveryError ? 'bg-danger-soft text-danger' : 'bg-accent-soft text-accent-text',
+      )}
     >
+      {feedbackListening && !deliveryError && (
+        <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
+      )}
       <span className="tabular-nums">{count} picked</span>
-      {feedbackListening && (
+      {feedbackListening ? (
         <>
           <span aria-hidden="true" className="opacity-50">
             ·
@@ -354,11 +390,13 @@ function RemotePicksPill({
           <button
             type="button"
             onClick={() => gui.submitPickFeedback()}
-            className="cursor-pointer rounded-xs px-0.5 font-semibold text-accent-text transition-[opacity,transform] hover:underline active:opacity-70 motion-safe:active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+            className="cursor-pointer rounded-xs px-0.5 font-semibold text-current transition-[opacity,transform] hover:underline active:opacity-70 motion-safe:active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
           >
             Send
           </button>
         </>
+      ) : (
+        <span className="opacity-70">· Saved</span>
       )}
       <span aria-hidden="true" className="opacity-50">
         ·
@@ -366,7 +404,7 @@ function RemotePicksPill({
       <button
         type="button"
         onClick={() => gui.clearSelection()}
-        className="cursor-pointer rounded-xs px-0.5 text-accent-text transition-[opacity,transform] hover:underline active:opacity-70 motion-safe:active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+        className="cursor-pointer rounded-xs px-0.5 text-current transition-[opacity,transform] hover:underline active:opacity-70 motion-safe:active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
       >
         Clear
       </button>

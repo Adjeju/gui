@@ -45,6 +45,7 @@ mock.module('../../src/main/prefs', () => ({
 mock.module('../../src/main/shell-env', () => ({ getShellEnv: async () => ({}) }))
 mock.module('../../src/main/window', () => ({
   allTabs: () => [],
+  allWindows: () => [],
   lastFocusedWindow: () => ({ activeTab: { outsideTarget: () => target } }),
 }))
 mock.module('../../src/main/tailscale', () => ({

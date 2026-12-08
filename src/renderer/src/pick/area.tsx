@@ -1,6 +1,7 @@
 import type { ReactNode, PointerEvent as ReactPointerEvent } from 'react'
 import type { Point, Rect } from '../../../shared/types'
 import { cn } from '../lib/cn'
+import { Check } from '../lib/icons'
 import { Counter } from '../lib/ui'
 
 /*
@@ -209,5 +210,29 @@ export function PickedOutline({
         )}
       </div>
     </Outline>
+  )
+}
+
+/** A pick just resolved or delivered by an outside agent: brief green check that fades out cleanly. */
+export function ResolvedOutline({ id, rect, note }: { id: string; rect: Rect; note?: string }) {
+  const corner = rect.x < 10 || rect.y < 10 ? 'top-0.5 left-0.5' : '-top-2.5 -left-2.5'
+  return (
+    <div
+      data-resolved-outline={id}
+      aria-hidden="true"
+      className="pointer-events-none absolute rounded-sm border-2 border-success bg-success-soft motion-safe:animate-resolved-out motion-reduce:animate-resolved-fade"
+      style={place(rect)}
+    >
+      <div className={cn('absolute flex items-center gap-1', corner)}>
+        <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-success text-knob shadow-raised ring-2 ring-raised">
+          <Check className="size-3" />
+        </span>
+        {note && (
+          <span className="max-w-44 truncate rounded-md border border-line bg-overlay px-1.5 py-0.5 text-caption font-medium text-fg shadow-raised">
+            {note}
+          </span>
+        )}
+      </div>
+    </div>
   )
 }

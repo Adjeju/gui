@@ -325,7 +325,12 @@ test('another agent reads what the user picked in a project, with its screenshot
   })
   const { result } = await reply.json()
   expect(result.isError).toBeUndefined()
-  const [block, image] = result.content as { type: string; text?: string; mimeType?: string }[]
+  const [header, block, image] = result.content as {
+    type: string
+    text?: string
+    mimeType?: string
+  }[]
+  expect(header.text).toMatch(/^Pick ID: \S+/)
   expect(block.text).toMatch(/^<selected_element_[0-9a-f]{8}>/)
   expect(block.text).toContain('Element: <button>')
   expect(block.text).toContain(
@@ -1084,7 +1089,7 @@ test('remote preview Design-mode picks auto-open inline notes, edit cleanly, and
     const noteInput = overlay.locator('[data-pick-note-input]')
     await expect(noteInput).toBeVisible({ timeout: 10_000 })
     await expect(noteInput).toBeFocused()
-    await expect(popover).toContainText('Queue')
+    await expect(popover).toContainText('Save')
     await expect(popover).toContainText('Add more')
 
     // Type a note and press Enter -> popover closes, pick stays active, note pill shows, gui_selection returns it.
@@ -1315,10 +1320,10 @@ test('gui_wait_for_feedback delivers Enter-to-send notes and Shift+Enter batched
       return s.remote?.pickedCount === 0 && s.remote?.feedbackListening === false ? s : null
     }, 'batched picks cleared and feedbackListening reset')
 
-    // 3. Queued Enter followed by note edit delivers the fresh edited note (not a stale snapshot).
+    // 3. Saved Enter followed by note edit delivers the fresh edited note (not a stale snapshot).
     await session.overlayGesture(ctaCenter)
     await expect(noteInput).toBeVisible({ timeout: 10_000 })
-    await expect(popover).toContainText('Queue')
+    await expect(popover).toContainText('Save')
     await noteInput.fill('Old draft')
     await noteInput.press('Enter')
     await expect(noteInput).toBeHidden()
@@ -1347,5 +1352,204 @@ test('gui_wait_for_feedback delivers Enter-to-send notes and Shift+Enter batched
     }, 'queued picks cleared after delivery')
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
+
+test('gui_resolve_picks, async feedbackUrl delivery, and gui_close_tab work end-to-end', async ({
+  launch,
+}) => {
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    res.end(`<!doctype html>
+      <html>
+        <body style="padding:24px;font-family:sans-serif">
+          <button id="first" style="padding:12px 20px">First</button>
+          <button id="second" style="padding:12px 20px;margin-left:16px">Second</button>
+        </body>
+      </html>`)
+  })
+  const delivered: { auth?: string; body: Record<string, unknown> }[] = []
+  let failWebhook = false
+  const webhook = createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => chunks.push(chunk))
+    req.on('end', () => {
+      if (failWebhook) {
+        res.writeHead(503).end('unavailable')
+        return
+      }
+      delivered.push({
+        auth: req.headers.authorization,
+        body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>,
+      })
+      res.writeHead(200).end('ok')
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  await new Promise<void>((resolve) => webhook.listen(0, '127.0.0.1', resolve))
+  const port = (server.address() as AddressInfo).port
+  const webhookPort = (webhook.address() as AddressInfo).port
+  const remoteUrl = `http://127.0.0.1:${port}/`
+  const feedbackUrl = `http://127.0.0.1:${webhookPort}/feedback`
+  try {
+    const mcpPort = await freePort()
+    const session = await launch({
+      fixture: 'vite',
+      open: 'recent',
+      env: { GUI_E2E_OUTSIDE_MCP_PORT: String(mcpPort) },
+    })
+    const settings = await settingsPage(session)
+    await settings.getByRole('switch', { name: 'Let other agents use Gui' }).click()
+    await settingsWhere(settings, 'listening', (state) => state.outsideAgents.on)
+    await waitFor(
+      () =>
+        fetch(`http://127.0.0.1:${mcpPort}/mcp`, { method: 'POST' }).then(
+          (reply) => reply.status === 401,
+          () => false,
+        ),
+      'MCP ready',
+    )
+    const token = readFileSync(
+      join(session.fixture.userData, 'outside-agents-token'),
+      'utf8',
+    ).trim()
+    await settings.close()
+
+    // 1. Open remote tab without feedbackUrl -> picks show "Saved", gui_resolve_picks resolves by ID.
+    const openCall = rawToolCall(mcpPort, token, 'gui_open_url', {
+      url: remoteUrl,
+      title: 'Resolve QA',
+    })
+    const approve = session.chrome.getByRole('button', { name: 'Open Preview' })
+    await expect(approve).toBeVisible({ timeout: 10_000 })
+    await approve.click()
+
+    const opened = await openCall
+    expect(opened.isError).toBe(false)
+    const tabId = opened.text.match(/^Tab:\s+(\S+)/m)?.[1] ?? ''
+    expect(tabId).toMatch(/^tab-\d+$/)
+
+    const preview = await session.previewPage()
+    const overlay = await session.pickPage()
+    await waitFor(
+      async () => ((await session.state()).preview.visible ? true : null),
+      'remote preview visible',
+    )
+
+    await session.startPicking()
+    const firstBox = await preview.locator('#first').boundingBox()
+    const secondBox = await preview.locator('#second').boundingBox()
+    expect(firstBox).not.toBeNull()
+    expect(secondBox).not.toBeNull()
+    const firstCenter = {
+      x: (firstBox?.x ?? 0) + (firstBox?.width ?? 0) / 2,
+      y: (firstBox?.y ?? 0) + (firstBox?.height ?? 0) / 2,
+    }
+    const secondCenter = {
+      x: (secondBox?.x ?? 0) + (secondBox?.width ?? 0) / 2,
+      y: (secondBox?.y ?? 0) + (secondBox?.height ?? 0) / 2,
+    }
+
+    const noteInput = overlay.locator('[data-pick-note-input]')
+    await session.overlayGesture(firstCenter)
+    await expect(noteInput).toBeVisible({ timeout: 10_000 })
+    await noteInput.fill('Fix first')
+    await noteInput.press('Shift+Enter')
+    await expect(noteInput).toBeHidden()
+
+    await session.overlayGesture(secondCenter)
+    await expect(noteInput).toBeVisible({ timeout: 10_000 })
+    await noteInput.fill('Fix second')
+    await noteInput.press('Shift+Enter')
+    await expect(noteInput).toBeHidden()
+
+    // Toolbar honestly shows "Saved" (not Send) while no listener or callback is registered.
+    const pill = session.chrome.locator('[data-remote-picks]')
+    await expect(pill).toContainText('2 picked')
+    await expect(pill).toContainText('Saved')
+
+    const sel = await rawToolCall(mcpPort, token, 'gui_selection', { tabId })
+    const pickIds = [...sel.text.matchAll(/\[Selection \d+\]\s+(\S+?)(?:,|$)/gm)].map((m) => m[1])
+    expect(pickIds).toHaveLength(2)
+
+    // Resolve only the first pick -> second pick remains, resolved outline flashes.
+    const resolvedOne = await rawToolCall(mcpPort, token, 'gui_resolve_picks', {
+      tabId,
+      ids: [pickIds[0]],
+      note: 'Fixed first',
+    })
+    expect(resolvedOne).toMatchObject({ isError: false, text: 'Resolved 1 pick (1 remaining).' })
+    await waitFor(
+      async () => ((await session.state()).remote?.pickedCount === 1 ? true : null),
+      'one pick remaining after partial resolve',
+    )
+
+    // Resolve remaining picks -> cleared and toolbar shows transient resolved notice.
+    const resolvedRest = await rawToolCall(mcpPort, token, 'gui_resolve_picks', { tabId })
+    expect(resolvedRest).toMatchObject({ isError: false, text: 'Resolved 1 pick (0 remaining).' })
+    await waitFor(
+      async () => ((await session.state()).remote?.pickedCount === 0 ? true : null),
+      'zero picks remaining after full resolve',
+    )
+    await expect(session.chrome.locator('[data-remote-feedback-notice="resolved"]')).toBeVisible()
+
+    // 2. Register async feedbackUrl on the reused remote tab -> feedbackListening becomes true.
+    const rebound = await rawToolCall(mcpPort, token, 'gui_open_url', {
+      url: remoteUrl,
+      feedbackUrl,
+      feedbackToken: 'async-secret',
+    })
+    expect(rebound.isError).toBe(false)
+    await waitFor(
+      async () => ((await session.state()).remote?.feedbackListening === true ? true : null),
+      'feedbackListening active via feedbackUrl',
+    )
+
+    // When the webhook fails, picks stay preserved rather than being silently dropped.
+    failWebhook = true
+    await session.overlayGesture(firstCenter)
+    await expect(noteInput).toBeVisible({ timeout: 10_000 })
+    await expect(overlay.locator('[data-pick-note-popover]')).toContainText('Send')
+    await noteInput.fill('Async push note')
+    await noteInput.press('Enter')
+    await expect(noteInput).toBeHidden()
+    await waitFor(
+      async () => ((await session.state()).remote?.feedbackNotice?.kind === 'error' ? true : null),
+      'delivery failure notice shown',
+    )
+    expect((await session.state()).remote?.pickedCount).toBe(1)
+
+    // Once the webhook recovers, clicking Send delivers asynchronously and clears picks.
+    failWebhook = false
+    await pill.getByRole('button', { name: 'Send' }).click()
+    await waitFor(async () => (delivered.length === 1 ? delivered[0] : null), 'async webhook POST')
+    expect(delivered[0].auth).toBe('Bearer async-secret')
+    expect(delivered[0].body.tabId).toBe(tabId)
+    expect(delivered[0].body.text).toContain('Async push note')
+    await waitFor(
+      async () => ((await session.state()).remote?.pickedCount === 0 ? true : null),
+      'picks cleared after async POST delivery',
+    )
+
+    // 3. gui_close_tab closes the agent-opened remote tab (keeping Gui open on the start screen
+    // when it was the only tab) and refuses to close a user-opened project tab.
+    const closedRemote = await rawToolCall(mcpPort, token, 'gui_close_tab', { tabId })
+    expect(closedRemote.isError).toBe(false)
+    expect(closedRemote.text).toContain(`Closed tab ${tabId}`)
+    await waitFor(async () => {
+      const s = await session.state()
+      return s.tabs.every((t) => t.id !== tabId) && s.project === null ? s : null
+    }, 'remote tab closed and window reset to start screen')
+
+    // Open a canvas as the user from the start screen -> gui_close_tab must refuse.
+    await session.chrome.getByRole('button', { name: /New canvas/ }).click()
+    await waitFor(async () => ((await session.state()).board ? true : null), 'user canvas opened')
+    const userTabId = (await session.state()).activeTab
+    const refuseUser = await rawToolCall(mcpPort, token, 'gui_close_tab', { tabId: userTabId })
+    expect(refuseUser.isError).toBe(true)
+    expect(refuseUser.text).toContain('opened by the user')
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    await new Promise<void>((resolve) => webhook.close(() => resolve()))
   }
 })

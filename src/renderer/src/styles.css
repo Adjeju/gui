@@ -173,6 +173,37 @@
     }
   }
 
+  /* A Design-mode pick just resolved or delivered by an agent: holds crisp with a check, then
+     fades gently away. With reduced motion, fades in place without scaling. */
+  --animate-resolved-out: resolved-out 850ms var(--ease-out) forwards;
+  --animate-resolved-fade: resolved-fade 850ms linear forwards;
+
+  @keyframes resolved-out {
+    0% {
+      opacity: 0.9;
+      transform: scale(0.985);
+    }
+    15%,
+    55% {
+      opacity: 1;
+      transform: scale(1);
+    }
+    100% {
+      opacity: 0;
+      transform: scale(0.985);
+    }
+  }
+
+  @keyframes resolved-fade {
+    0%,
+    55% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0;
+    }
+  }
+
   /* The agent's click in a walkthrough (pick/overlay.tsx): a ring spreading from the pointer.
      With reduced motion, the ring is hidden. */
   --animate-click-ring: click-ring var(--motion-panel) var(--ease-out) both;

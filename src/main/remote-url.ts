@@ -27,9 +27,28 @@ const HTTP_SCHEME = /^https?:\/\//i
 const STRICT_IPV4 = /^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/
 const HEX_GROUP = /^[0-9a-f]{1,4}$/i
 const DIGITS = /^\d{1,5}$/
+/** Single DNS label eligible for Tailscale MagicDNS short-name expansion (e.g. `mbp-strive`). */
+const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i
+const NUMERIC_OR_HEX_HOST = /^(?:\d+|0x[0-9a-f]+)$/i
 
 const INVALID_REMOTE_URL =
   'Only http(s) URLs on localhost, 127.0.0.1, [::1], or a Tailscale address (*.ts.net, 100.64.0.0/10, fd7a:115c:a1e0::/48) are allowed.'
+
+export interface ParseRemoteUrlOptions {
+  /**
+   * This machine's Tailscale MagicDNS host (e.g. `mac-studio.tail1234.ts.net`). When provided,
+   * bare MagicDNS short names (e.g. `http://mbp-strive:4000/`) expand to `<host>.<tailnet>.ts.net`.
+   */
+  tailscaleHost?: string | null
+}
+
+function tailnetSuffixOf(tailscaleHost?: string | null): string | null {
+  if (!tailscaleHost) return null
+  const valid = validateTailscaleHost(tailscaleHost)
+  if (!valid) return null
+  const dot = valid.indexOf('.')
+  return dot > 0 ? valid.slice(dot) : null
+}
 
 function parseIpv6Groups(address: string): number[] | null {
   if (!address || address.includes('%') || address.includes('.')) return null
@@ -111,7 +130,10 @@ function extractRawAuthorityHost(input: string): string {
 /**
  * Parses and strictly validates a remote preview URL. Throws a descriptive error if rejected.
  */
-export function parseRemotePreviewUrl(input: string): RemotePreviewUrl {
+export function parseRemotePreviewUrl(
+  input: string,
+  options?: ParseRemoteUrlOptions,
+): RemotePreviewUrl {
   if (typeof input !== 'string') throw new Error(INVALID_REMOTE_URL)
   const trimmed = input.trim()
   if (!trimmed || /[\r\n\t]/.test(trimmed)) throw new Error(INVALID_REMOTE_URL)
@@ -129,7 +151,11 @@ export function parseRemotePreviewUrl(input: string): RemotePreviewUrl {
   } else if (isTailscaleUlaIpv6(rawHost)) {
     isTailscale = true
   } else {
-    const tsHost = validateTailscaleHost(rawHost)
+    let tsHost = validateTailscaleHost(rawHost)
+    if (!tsHost && DNS_LABEL.test(rawHost) && !NUMERIC_OR_HEX_HOST.test(rawHost)) {
+      const suffix = tailnetSuffixOf(options?.tailscaleHost)
+      if (suffix) tsHost = validateTailscaleHost(`${lowerHost}${suffix}`)
+    }
     if (!tsHost) throw new Error(INVALID_REMOTE_URL)
     isTailscale = true
     normalizedTailscaleHost = tsHost

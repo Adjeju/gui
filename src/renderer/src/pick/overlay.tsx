@@ -26,6 +26,7 @@ import {
   Outline,
   PickedOutline,
   place,
+  ResolvedOutline,
   rectBetween,
 } from './area'
 import { measureSpacing, type SpacingMeasurement, sameBox } from './measure'
@@ -333,6 +334,9 @@ export function PickOverlay() {
         state.busy ? 'cursor-progress' : area ? 'cursor-crosshair' : 'cursor-default',
       )}
     >
+      {state.resolved?.map((item) => (
+        <ResolvedOutline key={item.id} id={item.id} rect={item.rect} note={item.note} />
+      ))}
       {state.picked.map((picked, i) => (
         <PickedOutline
           key={picked.id}
@@ -494,7 +498,7 @@ function PickNotePopover({
           {canSubmit ? (
             <>
               <span className="inline-flex items-center gap-1">
-                <Kbd>↵</Kbd> {feedbackListening ? 'Send' : 'Queue'}
+                <Kbd>↵</Kbd> {feedbackListening ? 'Send' : 'Save'}
               </span>
               <span className="inline-flex items-center gap-1">
                 <Kbd>⇧↵</Kbd> Add more
@@ -514,6 +518,14 @@ function PickNotePopover({
             </>
           )}
         </span>
+        {!feedbackListening && autoNote && (
+          <span
+            className="truncate text-caption text-subtle select-none"
+            title="No outside agent is actively listening — saved for your agent to read via gui_selection"
+          >
+            For agent
+          </span>
+        )}
         <IconButton
           icon={Trash2}
           size="xs"

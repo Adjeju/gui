@@ -2,7 +2,9 @@ import { afterEach, expect, test } from 'bun:test'
 import { createServer, request as httpRequest } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { ASK_FIRST_TOOLS, GUI_TOOL_NAMES } from '../src/main/mcp-server'
+import { deliverFeedbackCallback, parseFeedbackCallbackUrl } from '../src/main/outside-feedback'
 import {
+  CLOSE_TAB_TOOL,
   CLOSED_MID_CALL,
   NOTHING_OPEN,
   NOTHING_PICKED,
@@ -12,6 +14,7 @@ import {
   OUTSIDE_TOOL_NAMES,
   type OutsideOpener,
   type OutsideTarget,
+  RESOLVE_PICKS_TOOL,
   type RunningOutsideServer,
   STATUS_TOOL,
   startOutsideMcpServer,
@@ -58,6 +61,7 @@ interface Harness {
   host: string
   signedIn: boolean
   token: string | null
+  closeTab?: (tabId: string) => { ok: true; name: string } | { ok: false; error: string }
   opener: OutsideOpener
 }
 
@@ -113,6 +117,10 @@ async function start(initial: Partial<Harness> = {}) {
             ...(each.url ? { url: each.url } : {}),
             focused: each === harness.target,
           })),
+      closeTab: (tabId) =>
+        harness.closeTab
+          ? harness.closeTab(tabId)
+          : { ok: false as const, error: noOpenTab(tabId) },
       extraHosts: () => harness.extraHosts,
       tailscaleHost: () => harness.tailscaleHost,
       tailscaleIps: () => harness.tailscaleIps,
@@ -228,9 +236,11 @@ test('other agents get exactly the allowlisted tools, and nothing that runs comm
       'canvas_screenshot',
       'canvas_section',
       'dev_server_logs',
+      'gui_close_tab',
       'gui_list',
       'gui_open',
       'gui_open_url',
+      'gui_resolve_picks',
       'gui_selection',
       'gui_status',
       'gui_wait_for_feedback',
@@ -297,7 +307,8 @@ test('gui_selection gives what the user picked, fenced as page data, with its sc
   }
   picks.push(button)
   const reply = await post(harness, 'tools/call', { name: 'gui_selection', arguments: {} })
-  const [block, image] = (await reply.json()).result.content
+  const [header, block, image] = (await reply.json()).result.content
+  expect(header.text).toBe('Pick ID: p1')
   expect(block.text).toMatch(/^<selected_element_[0-9a-f]{8}>/)
   expect(block.text).toContain('Source: src/App.tsx:12')
   expect(block.text).toContain('Components (innermost first): BuyButton')
@@ -307,11 +318,12 @@ test('gui_selection gives what the user picked, fenced as page data, with its sc
   picks.push({ ...button, id: 'p2', tag: 'a', screenshot: null })
   const several = await post(harness, 'tools/call', { name: 'gui_selection', arguments: {} })
   const texts = (await several.json()).result.content.map((part: { text?: string }) => part.text)
-  expect(texts[0]).toBe('The user selected 2 things in the preview, in this order:')
-  expect(texts[1]).toContain('[Selection 1]\nPage:')
-  expect(texts[1]).toContain('Element: <button>')
-  expect(texts[3]).toContain('[Selection 2]\nPage:')
-  expect(texts[3]).toContain('Element: <a>')
+  expect(texts[0]).toBe('Pick IDs: [Selection 1] p1, [Selection 2] p2')
+  expect(texts[1]).toBe('The user selected 2 things in the preview, in this order:')
+  expect(texts[2]).toContain('[Selection 1]\nPage:')
+  expect(texts[2]).toContain('Element: <button>')
+  expect(texts[4]).toContain('[Selection 2]\nPage:')
+  expect(texts[4]).toContain('Element: <a>')
 })
 
 test('only the token from Settings gets in, at /mcp, by POST, while signed in', async () => {
@@ -1804,4 +1816,307 @@ test('gui_wait_for_feedback returns non-error on timeout and cleans up waiters o
   expect(await pendingClose).toEqual({ isError: true, text: CLOSED_MID_CALL })
   expect(queue.isListening()).toBe(false)
   expect(queue.waiterCount()).toBe(0)
+})
+
+const makeTestPick = (pickId: string, note?: string): Picked => ({
+  id: pickId,
+  url: 'http://127.0.0.1:4399/',
+  tag: 'button',
+  selector: 'button.cta',
+  text: 'Copy',
+  attributes: {},
+  outerHTML: '<button class="cta">Copy</button>',
+  styles: {},
+  screenshot: '',
+  rect: { x: 10, y: 20, width: 80, height: 32 },
+  viewport: { width: 1280, height: 800 },
+  componentStack: ['CodeBlock'],
+  source: { file: 'src/CodeBlock.tsx', line: 12, approximate: false },
+  ...(note ? { note } : {}),
+})
+
+test('gui_selection includes stable Pick IDs and gui_resolve_picks resolves specific IDs or all picks', async () => {
+  const remote = opening('Remote App', 'remote', undefined, 'tab-resolve')
+  let picks: Picked[] = [
+    makeTestPick('pick-1', 'Tighten padding'),
+    makeTestPick('pick-2', 'Fix button contrast'),
+  ]
+  const resolvedNotes: (string | undefined)[] = []
+  remote.target.selection = () => picks
+  remote.target.resolvePicks = (ids, note) => {
+    resolvedNotes.push(note)
+    const wanted = ids && ids.length > 0 ? new Set(ids) : null
+    const matched = wanted ? picks.filter((pick) => wanted.has(pick.id)) : picks
+    if (!matched.length) return { resolved: 0, remaining: picks.length }
+    const matchedIds = new Set(matched.map((pick) => pick.id))
+    picks = picks.filter((pick) => !matchedIds.has(pick.id))
+    return { resolved: matched.length, remaining: picks.length }
+  }
+
+  const harness = await start({ target: remote.target })
+
+  const selected = await callTool(harness, 'gui_selection', { tabId: 'tab-resolve' })
+  expect(selected.isError).toBe(false)
+  expect(selected.text).toContain('Pick IDs: [Selection 1] pick-1, [Selection 2] pick-2')
+
+  // Unknown ID resolves nothing and leaves both picks intact.
+  const unknown = await callTool(harness, RESOLVE_PICKS_TOOL, {
+    tabId: 'tab-resolve',
+    ids: ['pick-999'],
+  })
+  expect(unknown).toEqual({
+    isError: false,
+    text: 'No matching picks to resolve (2 remaining).',
+  })
+
+  // Resolving pick-1 leaves pick-2 untouched.
+  const first = await callTool(harness, RESOLVE_PICKS_TOOL, {
+    tabId: 'tab-resolve',
+    ids: ['pick-1'],
+    note: 'Tightened padding',
+  })
+  expect(first).toEqual({ isError: false, text: 'Resolved 1 pick (1 remaining).' })
+  expect(resolvedNotes).toEqual([undefined, 'Tightened padding'])
+
+  const remaining = await callTool(harness, 'gui_selection', { tabId: 'tab-resolve' })
+  expect(remaining.text).toContain('Pick ID: pick-2')
+  expect(remaining.text).not.toContain('pick-1')
+
+  // Omitting `ids` resolves all remaining picks.
+  const rest = await callTool(harness, RESOLVE_PICKS_TOOL, { tabId: 'tab-resolve' })
+  expect(rest).toEqual({ isError: false, text: 'Resolved 1 pick (0 remaining).' })
+  expect(await callTool(harness, RESOLVE_PICKS_TOOL, { tabId: 'tab-resolve' })).toEqual({
+    isError: false,
+    text: 'No picks were open on this tab.',
+  })
+})
+
+test('feedbackUrl validation enforces loopback/Tailscale bounds and deliverFeedbackCallback POSTs JSON without redirects', async () => {
+  // Validation rules
+  expect(parseFeedbackCallbackUrl('http://127.0.0.1:4310/hook', { ownPort: 29_417 })).toEqual({
+    url: 'http://127.0.0.1:4310/hook',
+    origin: 'http://127.0.0.1:4310',
+  })
+  expect(() =>
+    parseFeedbackCallbackUrl('https://evil.example.com/hook', { ownPort: 29_417 }),
+  ).toThrow()
+  expect(() => parseFeedbackCallbackUrl('http://127.0.0.1:29417/mcp', { ownPort: 29_417 })).toThrow(
+    /own MCP port/,
+  )
+  expect(() =>
+    parseFeedbackCallbackUrl('http://127.0.0.1:4310/hook', {
+      remoteRequest: true,
+      ownPort: 29_417,
+    }),
+  ).toThrow(/loopback/)
+  expect(() =>
+    parseFeedbackCallbackUrl('http://100.64.0.9:4310/hook', {
+      remoteRequest: true,
+      tailscaleHost: 'mac.tail123.ts.net',
+      tailscaleIps: ['100.64.0.9'],
+      ownPort: 29_417,
+    }),
+  ).toThrow(/own Tailscale address/)
+  expect(() =>
+    parseFeedbackCallbackUrl('https://peer.other-tailnet.ts.net/hook', {
+      remoteRequest: true,
+      tailscaleHost: 'mac.tail123.ts.net',
+      ownPort: 29_417,
+    }),
+  ).toThrow(/tailnet/)
+
+  // Real loopback delivery + Bearer header + redirect refusal
+  const received: { auth?: string; event?: string; body?: Record<string, unknown> }[] = []
+  const webhookServer = createServer((req, res) => {
+    if (req.url === '/redirect') {
+      res.writeHead(302, { location: 'http://127.0.0.1:9/nope' }).end()
+      return
+    }
+    if (req.url === '/fail') {
+      res.writeHead(500).end('boom')
+      return
+    }
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => chunks.push(chunk))
+    req.on('end', () => {
+      received.push({
+        auth: req.headers.authorization,
+        event: String(req.headers['x-gui-event'] ?? ''),
+        body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>,
+      })
+      res.writeHead(200).end('ok')
+    })
+  })
+  await new Promise<void>((resolve) => webhookServer.listen(0, '127.0.0.1', resolve))
+  const webhookPort = (webhookServer.address() as AddressInfo).port
+  try {
+    const ok = await deliverFeedbackCallback(
+      {
+        url: `http://127.0.0.1:${webhookPort}/hook`,
+        origin: `http://127.0.0.1:${webhookPort}`,
+        token: 'secret-hook-token',
+      },
+      { tabId: 'tab-4', kind: 'remote', name: 'pshot', url: 'http://127.0.0.1:4399/' },
+      [makeTestPick('pick-7', 'Move copy button left')],
+    )
+    expect(ok).toEqual({ ok: true, status: 200 })
+    expect(received).toHaveLength(1)
+    expect(received[0]?.auth).toBe('Bearer secret-hook-token')
+    expect(received[0]?.event).toBe('design-feedback')
+    expect(received[0]?.body?.tabId).toBe('tab-4')
+    expect(received[0]?.body?.text).toContain('Pick ID: pick-7')
+    expect(received[0]?.body?.text).toContain('Move copy button left')
+
+    const failed = await deliverFeedbackCallback(
+      {
+        url: `http://127.0.0.1:${webhookPort}/fail`,
+        origin: `http://127.0.0.1:${webhookPort}`,
+      },
+      { tabId: 'tab-4', kind: 'remote', name: 'pshot' },
+      [makeTestPick('pick-7', 'Keep me')],
+    )
+    expect(failed.ok).toBe(false)
+    expect(failed.status).toBe(500)
+
+    const redirected = await deliverFeedbackCallback(
+      {
+        url: `http://127.0.0.1:${webhookPort}/redirect`,
+        origin: `http://127.0.0.1:${webhookPort}`,
+      },
+      { tabId: 'tab-4', kind: 'remote', name: 'pshot' },
+      [makeTestPick('pick-7', 'No redirect')],
+    )
+    expect(redirected.ok).toBe(false)
+  } finally {
+    await new Promise<void>((resolve) => webhookServer.close(() => resolve()))
+  }
+
+  // gui_open_url forwards validated feedbackCallback and rejects public feedbackUrl.
+  const openedRequests: Parameters<OutsideOpener['open']>[0][] = []
+  const remoteTab = opening('pshot', 'remote', undefined, 'tab-cb')
+  const harness = await start({
+    opener: {
+      list: async () => [],
+      open: async (request) => {
+        openedRequests.push(request)
+        return remoteTab.target
+      },
+    },
+  })
+  const rejected = await callTool(harness, 'gui_open_url', {
+    url: 'http://127.0.0.1:4399/',
+    feedbackUrl: 'https://public.example.com/hook',
+  })
+  expect(rejected.isError).toBe(true)
+  expect(openedRequests).toHaveLength(0)
+
+  const accepted = await callTool(harness, 'gui_open_url', {
+    url: 'http://127.0.0.1:4399/',
+    feedbackUrl: `http://127.0.0.1:${webhookPort}/hook`,
+    feedbackToken: 'tok-1',
+  })
+  expect(accepted.isError).toBe(false)
+  expect(openedRequests[0]?.feedbackCallback).toEqual({
+    url: `http://127.0.0.1:${webhookPort}/hook`,
+    origin: `http://127.0.0.1:${webhookPort}`,
+    token: 'tok-1',
+  })
+})
+
+test('gui_open_url expands bare MagicDNS short names and still blocks self short name for remote callers', async () => {
+  const openedUrls: string[] = []
+  const remoteTab = opening('lvui', 'remote', undefined, 'tab-lvui')
+  const harness = await start({
+    extraHosts: ['mac-studio.taile0f16.ts.net:29417'],
+    tailscaleHost: 'mac-studio.taile0f16.ts.net',
+    tailscaleIps: ['100.125.183.38'],
+    opener: {
+      list: async () => [],
+      open: async (request) => {
+        if ('url' in request) openedUrls.push(request.url)
+        return remoteTab.target
+      },
+    },
+  })
+
+  // Bare peer short name expands to full tailnet FQDN.
+  const expanded = await callTool(harness, 'gui_open_url', {
+    url: 'http://mbp-strive:4000/design-system',
+  })
+  expect(expanded.isError).toBe(false)
+  expect(openedUrls).toEqual(['http://mbp-strive.taile0f16.ts.net:4000/design-system'])
+
+  // Remote caller passing Gui's own bare short name is expanded and caught by self-host SSRF guard.
+  harness.extraHosts = [
+    'mac-studio.taile0f16.ts.net',
+    `mac-studio.taile0f16.ts.net:${harness.port}`,
+  ]
+  const selfBody = await new Promise<{ result: { isError: boolean; content: { text: string }[] } }>(
+    (resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: '127.0.0.1',
+          port: harness.port,
+          path: '/mcp',
+          method: 'POST',
+          headers: {
+            host: `mac-studio.taile0f16.ts.net:${harness.port}`,
+            authorization: `Bearer ${TOKEN}`,
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream',
+            'tailscale-user-login': 'bridger@example.com',
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = []
+          res.on('data', (chunk: Buffer) => chunks.push(chunk))
+          res.on('end', () => resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))))
+        },
+      )
+      req.on('error', reject)
+      req.end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: ++id,
+          method: 'tools/call',
+          params: { name: 'gui_open_url', arguments: { url: 'http://mac-studio:4000/' } },
+        }),
+      )
+    },
+  )
+  expect(selfBody.result.isError).toBe(true)
+  expect(selfBody.result.content[0].text).toContain('own Tailscale address')
+})
+
+test('gui_close_tab closes agent-opened tabs and surfaces refusal errors cleanly', async () => {
+  const closed: string[] = []
+  const harness = await start({
+    closeTab: (tabId) => {
+      if (tabId === 'tab-agent') {
+        closed.push(tabId)
+        return { ok: true, name: 'pshot' }
+      }
+      if (tabId === 'tab-user') {
+        return {
+          ok: false,
+          error: 'Refused to close tab tab-user (“my-app”): it was opened by the user.',
+        }
+      }
+      return { ok: false, error: noOpenTab(tabId) }
+    },
+  })
+
+  expect(await callTool(harness, CLOSE_TAB_TOOL, { tabId: 'tab-agent' })).toEqual({
+    isError: false,
+    text: 'Closed tab tab-agent (“pshot”).',
+  })
+  expect(closed).toEqual(['tab-agent'])
+
+  const refused = await callTool(harness, CLOSE_TAB_TOOL, { tabId: 'tab-user' })
+  expect(refused.isError).toBe(true)
+  expect(refused.text).toContain('opened by the user')
+
+  const missing = await callTool(harness, CLOSE_TAB_TOOL, { tabId: 'tab-missing' })
+  expect(missing.isError).toBe(true)
+  expect(missing.text).toContain('No open tab with tabId "tab-missing"')
 })

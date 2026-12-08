@@ -12,6 +12,7 @@ import type { OutsideAgentsState, OutsideClient } from '../shared/types'
 import { mustSignIn } from './account'
 import { writeFileAtomic } from './atomic-file'
 import {
+  noOpenTab,
   type OpenOutsideTab,
   OUTSIDE_MCP_PORT,
   type OutsideOpener,
@@ -28,7 +29,7 @@ import {
   stopTailscaleServe,
   stopTailscaleServeSync,
 } from './tailscale'
-import { allTabs, lastFocusedWindow } from './window'
+import { allTabs, allWindows, lastFocusedWindow } from './window'
 
 // "Let other agents use Gui" (Settings → Agents): Gui's tools for agents the user runs outside
 // Gui, on a fixed loopback port (outside-mcp.ts), only while the setting is on. The token is a
@@ -144,6 +145,38 @@ function openTargets(): OpenOutsideTab[] {
     })
   }
   return list
+}
+
+/**
+ * Safely closes a tab opened by an outside agent (`gui_open` / `gui_open_url`). Refuses to close
+ * user-opened tabs or tabs with an active local chat turn, and keeps the window open on the start
+ * screen if it was the only tab.
+ */
+function closeAgentTab(tabId: string): { ok: true; name: string } | { ok: false; error: string } {
+  for (const win of allWindows()) {
+    const tab = win.tabs.find((each) => each.id === tabId)
+    if (!tab) continue
+    const target = tab.outsideTarget()
+    const name = target?.name ?? tab.getState().project?.name ?? tabId
+    if (!tab.openedByOutsideAgent && !tab.remoteOrigin) {
+      return {
+        ok: false,
+        error: `Refused to close tab ${tabId} (“${name}”): it was opened by the user, not an outside agent.`,
+      }
+    }
+    if (tab.hasActiveChatTurn) {
+      return {
+        ok: false,
+        error: `Refused to close tab ${tabId} (“${name}”): a local chat turn is currently running in it.`,
+      }
+    }
+    if (win.tabs.length === 1) {
+      win.newTab()
+    }
+    win.closeTab(tab.id)
+    return { ok: true, name }
+  }
+  return { ok: false, error: noOpenTab(tabId) }
 }
 
 function outsideEnabled(): boolean {
@@ -319,6 +352,7 @@ async function startListener() {
       target: focusedTarget,
       targetById,
       openTargets,
+      closeTab: closeAgentTab,
       extraHosts: () => {
         const host = activeTailscaleHost()
         return host ? [host, `${host}:${port()}`] : []

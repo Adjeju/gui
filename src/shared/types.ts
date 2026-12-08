@@ -659,8 +659,10 @@ export interface RemotePreviewState {
   root: string | null
   /** Number of Design-mode picks queued for the remote agent (`gui_selection`) */
   pickedCount: number
-  /** True while an external MCP agent is waiting on `gui_wait_for_feedback` for this tab */
+  /** True while an external MCP agent is waiting on `gui_wait_for_feedback` or registered a `feedbackUrl` */
   feedbackListening: boolean
+  /** Transient confirmation or delivery notice in the toolbar (resolved picks, async send result) */
+  feedbackNotice?: { kind: 'resolved' | 'sent' | 'error'; text: string; seq: number } | null
 }
 
 /**
@@ -981,6 +983,8 @@ export interface PickOverlayState {
     size: string
   } | null
   picked: { id: string; rect: Rect; kind: 'element' | 'region'; note?: string }[]
+  /** Picks just resolved or delivered by an agent: shown briefly with a green check before fading */
+  resolved?: { id: string; rect: Rect; note?: string }[]
   /** Open the inline note popover automatically when a new pick lands (remote preview tabs) */
   autoNote?: boolean
   /** True while an external MCP agent is waiting on `gui_wait_for_feedback` for this tab */

@@ -86,6 +86,11 @@ export class Picker {
   private active = false
   private pointer: Point | null = null
   private outlined: Outlined[] = []
+  /** Last measured view rects for active picks, so resolved picks can flash in place after removal. */
+  private lastMeasuredPicked: PickOverlayState['picked'] = []
+  /** Picks just resolved or delivered by an agent: shown briefly with a green check before clearing. */
+  private resolvedPicks: NonNullable<PickOverlayState['resolved']> = []
+  private resolvedTimer: NodeJS.Timeout | null = null
   private autoNote = false
   private feedbackListening = false
   private notePrompt: { id: string; seq: number } | null = null
@@ -197,6 +202,35 @@ export class Picker {
     this.schedule()
   }
 
+  /**
+   * Briefly displays a green check + fade-out animation over picks that were just resolved or
+   * delivered while Design mode is active, using their last-measured overlay rectangles.
+   */
+  flashResolved(ids: readonly string[], note?: string) {
+    if (!this.active || ids.length === 0) return
+    const wanted = new Set(ids)
+    const label = note?.trim().slice(0, 80) || undefined
+    const matched = this.lastMeasuredPicked
+      .filter((item) => wanted.has(item.id))
+      .map((item) => ({
+        id: item.id,
+        rect: item.rect,
+        ...(label ? { note: label } : item.note ? { note: item.note } : {}),
+      }))
+    if (!matched.length) return
+    if (this.resolvedTimer) clearTimeout(this.resolvedTimer)
+    this.resolvedPicks = [
+      ...this.resolvedPicks.filter((existing) => !wanted.has(existing.id)),
+      ...matched,
+    ]
+    this.resolvedTimer = setTimeout(() => {
+      this.resolvedTimer = null
+      this.resolvedPicks = []
+      if (this.active) this.schedule()
+    }, 900)
+    this.schedule()
+  }
+
   requestNote(id: string) {
     if (!this.active) return
     this.notePrompt = { id, seq: ++this.noteSeq }
@@ -275,6 +309,10 @@ export class Picker {
     this.notePrompt = null
     this.editingNote = false
     this.busy = false
+    this.lastMeasuredPicked = []
+    this.resolvedPicks = []
+    if (this.resolvedTimer) clearTimeout(this.resolvedTimer)
+    this.resolvedTimer = null
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
     this.labels.clear()
@@ -620,6 +658,7 @@ export class Picker {
     try {
       if (this.active) {
         const [hover, picked] = await Promise.all([this.measureHover(), this.measureOutlined()])
+        this.lastMeasuredPicked = picked
         if (this.active) {
           const wasVisible = this.visible
           this.send(
@@ -627,6 +666,7 @@ export class Picker {
               mode: 'pick',
               hover,
               picked,
+              ...(this.resolvedPicks.length ? { resolved: this.resolvedPicks } : {}),
               autoNote: this.autoNote,
               feedbackListening: this.feedbackListening,
               notePrompt: this.notePrompt,

@@ -152,6 +152,7 @@ import { startMcpServer } from './mcp-server'
 import { NODE } from './node-paths'
 import { nodeRuntime } from './node-runtime'
 import { nodeRanges, nodeVersionIn, oldestAllowed, wantsGuiNode } from './node-version'
+import { deliverFeedbackCallback, type FeedbackCallback } from './outside-feedback'
 import type { OutsideTarget } from './outside-mcp'
 import type { RemoteOpenSpec } from './outside-open'
 import { prefersReducedMotion } from './panel-flight'
@@ -579,6 +580,13 @@ export class ProjectTab implements ChatPanelOwner {
     resolve: (picks: Picked[]) => void
     cancel: () => void
   }>()
+  /** Optional async feedback webhook registered via `gui_open` / `gui_open_url`. */
+  private feedbackCallback: FeedbackCallback | null = null
+  /** True when the current opening in this tab was created by an outside agent (`gui_open*`). */
+  private openedOutside = false
+  /** Auto-clear timer and sequence counter for transient remote toolbar feedback notices. */
+  private feedbackNoticeTimer: NodeJS.Timeout | null = null
+  private feedbackNoticeSeq = 0
   /** What's typed in the open note popover and not saved yet; Send saves it, Esc drops it. */
   private activeNoteDraft: { id: string; text: string } | null = null
   /** Pick IDs submitted just before an agent called `gui_wait_for_feedback`. */
@@ -1427,6 +1435,25 @@ export class ProjectTab implements ChatPanelOwner {
     }
   }
 
+  /** True when the current opening in this tab was opened by an outside MCP agent. */
+  get openedByOutsideAgent() {
+    return this.openedOutside
+  }
+
+  /** True while a local Gui chat turn is actively running in this tab. */
+  get hasActiveChatTurn() {
+    return this.resources.chat?.turnRunning === true
+  }
+
+  markOpenedByOutsideAgent() {
+    this.openedOutside = true
+  }
+
+  setFeedbackCallback(callback: FeedbackCallback | null) {
+    this.feedbackCallback = callback
+    this.syncFeedbackListening()
+  }
+
   /**
    * What Gui's tools for other agents act on while this tab is the one in front
    * (outside-mcp.ts): this opening, for as long as it lasts. Null while nothing is open.
@@ -1445,6 +1472,8 @@ export class ProjectTab implements ChatPanelOwner {
       this.pendingFeedback = null
       return this.currentSelection()
     }
+    const resolvePicks: OutsideTarget['resolvePicks'] = (ids, note) =>
+      live() ? this.resolvePicks(ids, note) : { resolved: 0, remaining: 0 }
     const waitForFeedback: OutsideTarget['waitForFeedback'] = (signal, timeoutMs) =>
       live() ? this.waitForFeedback(signal, timeoutMs) : Promise.resolve({ status: 'timeout' })
     if (remote) {
@@ -1466,6 +1495,7 @@ export class ProjectTab implements ChatPanelOwner {
         live,
         closed: resources.signal,
         selection,
+        resolvePicks,
         waitForFeedback,
         backends: {
           tools: previewTools,
@@ -1500,6 +1530,7 @@ export class ProjectTab implements ChatPanelOwner {
       live,
       closed: resources.signal,
       selection,
+      resolvePicks,
       waitForFeedback,
       backends: mcp.backends,
       // What a chat turn's end does, unless the chat's own turn is under way.
@@ -2561,6 +2592,9 @@ export class ProjectTab implements ChatPanelOwner {
     this.variations.clear()
     this.opening = null
     this.openingRemote = null
+    this.openedOutside = false
+    this.feedbackCallback = null
+    this.clearFeedbackNotice()
     this.clearFeedbackWaiters()
     this.stopWatchingForApp()
     this.declinedStart = null
@@ -3639,9 +3673,35 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /**
+   * Resolves (checks off and clears) matching Design-mode picks from an outside agent, flashing a
+   * brief green check + fade animation in Design mode and a transient confirmation in the toolbar.
+   */
+  resolvePicks(ids?: readonly string[], note?: string): { resolved: number; remaining: number } {
+    const current = this.currentSelection()
+    if (!current.length) return { resolved: 0, remaining: 0 }
+    const wanted = ids && ids.length > 0 ? new Set(ids) : null
+    const resolved = wanted ? current.filter((pick) => wanted.has(pick.id)) : current
+    if (!resolved.length) return { resolved: 0, remaining: current.length }
+    const resolvedIds = resolved.map((pick) => pick.id)
+    const resolvedSet = new Set(resolvedIds)
+    const remaining = current.filter((pick) => !resolvedSet.has(pick.id))
+    if (this.pendingFeedback) {
+      for (const id of resolvedIds) this.pendingFeedback.ids.delete(id)
+      if (this.pendingFeedback.ids.size === 0) this.pendingFeedback = null
+    }
+    const cleanNote = note?.trim().slice(0, 80) || undefined
+    this.picker.flashResolved(resolvedIds, cleanNote)
+    this.setPicks(remaining)
+    const noticeText =
+      cleanNote ?? (resolved.length === 1 ? 'Resolved' : `${resolved.length} resolved`)
+    this.showFeedbackNotice('resolved', noticeText, 2400)
+    return { resolved: resolved.length, remaining: remaining.length }
+  }
+
+  /**
    * Delivers the tab's current Design-mode picks/notes to any outside agent waiting on
-   * `gui_wait_for_feedback`, or buffers their IDs briefly (`PENDING_FEEDBACK_TTL_MS`) if none is
-   * waiting yet so a re-arming agent gets the latest notes immediately.
+   * `gui_wait_for_feedback`, POSTs them to a registered async `feedbackUrl` if present, or buffers
+   * their IDs briefly (`PENDING_FEEDBACK_TTL_MS`) if none is listening yet.
    */
   submitPickFeedback() {
     // Send from the toolbar while a note is open: what's typed goes with it.
@@ -3651,12 +3711,53 @@ export class ProjectTab implements ChatPanelOwner {
     if (!picks.length) return
     if (this.feedbackWaiters.size > 0) {
       const submitted = picks.map((picked) => ({ ...picked }))
+      const ids = submitted.map((picked) => picked.id)
       this.pendingFeedback = null
       const waiters = [...this.feedbackWaiters]
       this.feedbackWaiters.clear()
       this.syncFeedbackListening()
+      this.picker.flashResolved(ids)
       this.setPicks([])
+      this.showFeedbackNotice('sent', 'Sent to agent', 2400)
       for (const waiter of waiters) waiter.resolve(submitted)
+      return
+    }
+    const callback = this.feedbackCallback
+    if (callback) {
+      const resources = this.resources
+      const generation = resources.generation
+      const submitted = picks.map((picked) => ({ ...picked }))
+      const submittedIds = new Set(submitted.map((picked) => picked.id))
+      const { project, board, remote, preview } = this.state
+      const context = {
+        tabId: this.id,
+        kind: (remote ? 'remote' : board ? 'canvas' : 'project') as 'canvas' | 'project' | 'remote',
+        name: board?.name ?? project?.name ?? this.id,
+        ...(remote ? { url: preview.url ?? remote.url } : preview.url ? { url: preview.url } : {}),
+        ...(remote?.root ? { root: remote.root } : project?.root ? { root: project.root } : {}),
+      }
+      void deliverFeedbackCallback(callback, context, submitted, resources.signal).then(
+        (result) => {
+          if (this.disposed || !resources.stillCurrent(generation)) return
+          if (result.ok) {
+            const live = this.currentSelection()
+            const deliveredIds = live
+              .filter((pick) => submittedIds.has(pick.id))
+              .map((pick) => pick.id)
+            const remaining = live.filter((pick) => !submittedIds.has(pick.id))
+            this.pendingFeedback = null
+            this.picker.flashResolved(deliveredIds)
+            this.setPicks(remaining)
+            this.showFeedbackNotice('sent', 'Sent to agent', 2400)
+          } else {
+            this.pendingFeedback = {
+              ids: submittedIds,
+              expiresAt: Date.now() + PENDING_FEEDBACK_TTL_MS,
+            }
+            this.showFeedbackNotice('error', 'Couldn’t reach agent — kept picks', 4000)
+          }
+        },
+      )
       return
     }
     this.pendingFeedback = {
@@ -3673,8 +3774,31 @@ export class ProjectTab implements ChatPanelOwner {
     this.syncFeedbackListening()
   }
 
+  private showFeedbackNotice(
+    kind: 'resolved' | 'sent' | 'error',
+    text: string,
+    durationMs: number,
+  ) {
+    if (!this.state.remote) return
+    if (this.feedbackNoticeTimer) clearTimeout(this.feedbackNoticeTimer)
+    const notice = { kind, text, seq: ++this.feedbackNoticeSeq }
+    this.patch({ remote: { ...this.state.remote, feedbackNotice: notice } })
+    const seq = notice.seq
+    this.feedbackNoticeTimer = setTimeout(() => {
+      this.feedbackNoticeTimer = null
+      if (!this.disposed && this.state.remote?.feedbackNotice?.seq === seq) {
+        this.patch({ remote: { ...this.state.remote, feedbackNotice: null } })
+      }
+    }, durationMs)
+  }
+
+  private clearFeedbackNotice() {
+    if (this.feedbackNoticeTimer) clearTimeout(this.feedbackNoticeTimer)
+    this.feedbackNoticeTimer = null
+  }
+
   private syncFeedbackListening() {
-    const listening = this.feedbackWaiters.size > 0
+    const listening = this.feedbackWaiters.size > 0 || this.feedbackCallback !== null
     this.picker.setFeedbackListening(listening)
     if (this.state.remote && this.state.remote.feedbackListening !== listening) {
       this.patch({ remote: { ...this.state.remote, feedbackListening: listening } })
