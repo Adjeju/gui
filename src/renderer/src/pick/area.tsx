@@ -129,8 +129,8 @@ export function Outline({
       className={cn(
         'pointer-events-none absolute rounded-sm border-accent',
         kind === 'hover'
-          ? 'border bg-accent-soft'
-          : 'motion-safe:animate-fade-in motion-reduce:animate-row-fade border-2',
+          ? 'border-[1.5px] bg-accent-soft/75'
+          : 'motion-safe:animate-fade-in motion-reduce:animate-row-fade border-2 shadow-raised',
       )}
       style={place(rect)}
     >
@@ -154,11 +154,14 @@ export function PickedOutline({
   onEditNote?: () => void
 }) {
   // Inside the corner when the element is at the view's edge, where it'd be cut off.
-  const corner = rect.x < 8 || rect.y < 8 ? 'top-0.5 left-0.5' : '-top-2 -left-2'
+  const corner = rect.x < 10 || rect.y < 10 ? 'top-0.5 left-0.5' : '-top-2.5 -left-2.5'
   if (!onEditNote) {
     return (
       <Outline rect={rect} kind="picked">
-        <Counter data-pick-badge={number} className={cn('absolute shadow-raised', corner)}>
+        <Counter
+          data-pick-badge={number}
+          className={cn('absolute size-5 shadow-raised ring-2 ring-raised', corner)}
+        >
           {number}
         </Counter>
       </Outline>
@@ -182,7 +185,7 @@ export function PickedOutline({
             event.stopPropagation()
             onEditNote()
           }}
-          className="pointer-events-auto flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full bg-accent text-caption font-medium text-accent-fg tabular-nums shadow-raised transition-[transform,opacity] motion-safe:[@media(hover:hover)_and_(pointer:fine)]:hover:scale-110 motion-safe:active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+          className="pointer-events-auto flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-accent text-caption font-medium text-accent-fg tabular-nums shadow-raised ring-2 ring-raised transition-[transform,opacity] motion-safe:[@media(hover:hover)_and_(pointer:fine)]:hover:scale-110 motion-safe:active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
         >
           {number}
         </button>

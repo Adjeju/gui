@@ -9,7 +9,7 @@ import { expect, test } from './helpers/test'
 // start at all.
 
 /** The board's background, --canvas, in light and dark (styles.css). */
-const CANVAS = { light: [236, 236, 236], dark: [14, 14, 15] }
+const CANVAS = { light: [240, 240, 242], dark: [22, 22, 24] }
 
 /** A canvas with two captured frames, fitted, every thumbnail drawn. */
 async function openBoard(session: GuiSession): Promise<BoardState> {

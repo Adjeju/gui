@@ -804,7 +804,11 @@ function BoardToolbar({
           {shown('section') && (
             <IconButton
               label="Add section"
-              title="Add a section around the selected frames"
+              title={
+                selection
+                  ? 'Add a section around the selected frames'
+                  : 'Select frames first to group them in a section'
+              }
               shortcut="canvasSection"
               icon={Group}
               disabled={!selection}
@@ -828,6 +832,7 @@ function BoardToolbar({
               {shown('export') && (
                 <IconButton
                   label={exportLabel}
+                  title={selection ? undefined : 'Select a frame to export as PNG'}
                   shortcut="canvasExport"
                   icon={ImageDown}
                   disabled={!selection}
@@ -838,6 +843,9 @@ function BoardToolbar({
               {shown('select') && (
                 <IconButton
                   label="Design mode"
+                  title={
+                    canPick ? 'Open frame in Design mode' : 'Select one frame to use Design mode'
+                  }
                   icon={MousePointer2}
                   disabled={!canPick}
                   onClick={() => gui.toggleSelect()}
@@ -967,19 +975,19 @@ function captureBlocked(
   remote = false,
 ): string | null {
   if (preview.target !== 'web') {
-    if (!up) return 'Start the dev server to capture'
+    if (!up) return 'Start your app first'
     return preview.device.status === 'running'
       ? null
       : `The ${DEVICE_NAMES[preview.target]} isn’t running`
   }
-  if (preview.website) return 'Only your own app can be captured'
+  if (preview.website) return 'Only available on your own app'
   if (!preview.visible)
     return board
-      ? 'Open a frame to capture it'
+      ? 'Open a frame first'
       : remote
-        ? 'Wait for the remote preview to load'
-        : 'Start the dev server to capture'
-  if (!preview.selectable) return 'Only your own app can be captured'
+        ? 'Waiting for the remote preview to load'
+        : 'Start your app first'
+  if (!preview.selectable) return 'Only available on your own app'
   return null
 }
 
@@ -1012,6 +1020,7 @@ function SelectButton({
       shortcut="selectElement"
       icon={MousePointer2}
       pressed={selecting}
+      activeTone="accent"
       className={HIT_AREA}
       title={unavailable ?? undefined}
       aria-disabled={unavailable !== null || undefined}

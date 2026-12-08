@@ -206,6 +206,8 @@ interface IconButtonProps extends Omit<ComponentProps<'button'>, 'children'> {
   variant?: 'ghost' | 'primary' | 'secondary'
   /** Makes it a toggle: aria-pressed, and the neutral ON fill while pressed */
   pressed?: boolean
+  /** Highlight a pressed toggle in the accent color (active creative mode like Design mode). */
+  activeTone?: 'neutral' | 'accent'
   /** Turns the icon while something loads (Reload) */
   loading?: boolean
   /** Fills the icon's shape (Stop's square) */
@@ -220,6 +222,7 @@ export function IconButton({
   size = 'md',
   variant = 'ghost',
   pressed,
+  activeTone = 'neutral',
   loading = false,
   filled = false,
   disabled,
@@ -244,7 +247,13 @@ export function IconButton({
         CONTROL,
         'shrink-0 justify-center',
         size === 'xs' ? 'size-5 rounded-sm' : size === 'sm' ? 'size-6' : 'size-7',
-        pressed ? ON : variant === 'ghost' ? ICON_GHOST : VARIANT[variant],
+        pressed
+          ? activeTone === 'accent'
+            ? VARIANT.primary
+            : ON
+          : variant === 'ghost'
+            ? ICON_GHOST
+            : VARIANT[variant],
         className,
       )}
       {...props}
@@ -581,9 +590,10 @@ export function PromptButton({
       disabled={disabled && !loading}
       aria-busy={loading || undefined}
       className={cn(
-        'no-drag inline-flex max-w-full items-center gap-1 rounded-md px-2 py-1 text-left text-small font-medium transition-[color,background-color,border-color,opacity]',
+        'no-drag inline-flex max-w-full cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1.5 text-left text-small font-medium transition-[color,background-color,border-color,opacity,transform] motion-safe:active:not-aria-disabled:not-disabled:scale-[0.985]',
         PRESS,
         VARIANT.secondary,
+        'enabled:not-aria-disabled:hover:border-accent/40',
       )}
       {...props}
       aria-disabled={loading || props['aria-disabled']}

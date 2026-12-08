@@ -388,7 +388,7 @@ function CanvasMessage({ state }: { state: WindowState }) {
       <SetupCard
         icon="loading"
         heading="Your app is taking a while to start"
-        detail="No address yet. If your app is running, enter its address."
+        detail="Still waiting for a preview URL. If your app is already running, enter its address."
         note={devServer.lastLine}
         actions={
           <>
@@ -1027,13 +1027,11 @@ const FORMS: Record<
 
 /** What a new project starts as, under its name field. */
 const TEMPLATE_HINTS: Record<ProjectTemplate, string> = {
-  website:
-    'Starts as a simple landing page, ready to make your own. You choose where to save it next.',
-  dashboard: 'Starts as an app dashboard with sample data. You choose where to save it next.',
-  mobile:
-    'Starts as an Expo app with one screen, shown on an iPhone. You choose where to save it next.',
+  website: 'A clean landing page ready to customize. You’ll pick where to save it next.',
+  dashboard: 'An app dashboard with sample data. You’ll pick where to save it next.',
+  mobile: 'An Expo app with one screen, previewed on an iPhone. You’ll pick where to save it next.',
   blank:
-    'An empty folder: ask your agent to build your app from scratch. You choose where to save it next.',
+    'An empty project ready for your agent to build from scratch. You’ll pick where to save it next.',
 }
 
 /**

@@ -7,20 +7,20 @@ import { cn } from './cn'
  * shows at once, border and ring together (the ring is a shadow, which doesn't fade with them).
  */
 const FRAME = 'rounded-md border border-edge bg-raised text-fg'
-const FIELD = `${FRAME} px-2.5 outline-none placeholder:text-subtle focus:border-muted focus:ring-3 focus:ring-line-strong focus-visible:outline-none aria-invalid:border-danger disabled:pointer-events-none disabled:opacity-40`
+const FIELD = `${FRAME} px-2.5 outline-none placeholder:text-subtle focus:border-accent focus:ring-3 focus:ring-accent-soft focus-visible:outline-none aria-invalid:border-danger disabled:pointer-events-none disabled:opacity-40`
 /**
  * The field's look without its size or type, for a field sized to what it edits in place (a
  * frame's or section's name on the canvas).
  */
-export const FIELD_LOOK = `${FRAME} outline-none focus:border-muted focus:ring-3 focus:ring-line-strong focus-visible:outline-none`
+export const FIELD_LOOK = `${FRAME} outline-none focus:border-accent focus:ring-3 focus:ring-accent-soft focus-visible:outline-none`
 /** The same frame around an input and a control at its start; it takes the focus look from the input. */
-const GROUP = `${FRAME} flex items-center has-[input:focus]:border-muted has-[input:focus]:ring-3 has-[input:focus]:ring-line-strong`
+const GROUP = `${FRAME} flex items-center has-[input:focus]:border-accent has-[input:focus]:ring-3 has-[input:focus]:ring-accent-soft`
 /**
  * A field that sits in the chrome rather than a form (the toolbar's address): a light fill with
- * no outline at rest, and the field's own raised, neutral-edged look while it's being edited.
+ * no outline at rest, and the field's own raised, accent-ringed look while it's being edited.
  */
 const FILLED =
-  'flex items-center rounded-md border border-transparent bg-fill text-fg has-[input:focus]:border-muted has-[input:focus]:bg-raised has-[input:focus]:ring-3 has-[input:focus]:ring-line-strong'
+  'flex items-center rounded-md border border-transparent bg-fill text-fg has-[input:focus]:border-accent has-[input:focus]:bg-raised has-[input:focus]:ring-3 has-[input:focus]:ring-accent-soft'
 
 /** Body text, or for code-like values (commands, branches, addresses) monospace at small */
 const text = (mono: boolean) => (mono ? 'font-mono text-small' : 'text-body')

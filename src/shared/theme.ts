@@ -4,7 +4,7 @@
  */
 
 /** --surface: window backgrounds, shown while a page loads and as the window resizes. */
-export const SURFACE = { light: '#f7f7f7', dark: '#18181a' } as const
+export const SURFACE = { light: '#f8f8fa', dark: '#1e1e21' } as const
 
 /** --accent: the element highlight in the preview. */
 export const ACCENT = { light: '#0066ff', dark: '#5c9dff' } as const

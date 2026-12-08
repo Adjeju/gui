@@ -390,8 +390,9 @@ const FrameLabel = memo(
       <p
         data-frame-label={frame.id}
         className={cn(
-          'flex items-center gap-1.5 truncate text-caption whitespace-nowrap',
+          'flex items-center gap-1.5 truncate text-caption whitespace-nowrap transition-colors',
           selected ? 'text-accent-text' : 'text-muted',
+          !hand && !selected && 'cursor-default hover:text-fg',
         )}
         style={style}
         // Its own clicks: a press selects the frame (no drag from here), a double-click renames.
@@ -493,9 +494,10 @@ const SectionLabel = memo(function SectionLabel({
     <p
       data-section={id}
       className={cn(
-        'flex items-center truncate rounded-md px-2 text-small font-medium whitespace-nowrap',
+        'flex items-center truncate rounded-md px-2 text-small font-medium whitespace-nowrap transition-colors',
         picked ? 'bg-accent-soft text-accent-text' : 'bg-raised text-fg shadow-raised',
         !hand && 'cursor-default',
+        !hand && !picked && 'hover:bg-overlay',
       )}
       style={style}
     >

@@ -232,9 +232,9 @@
   --easing-move: var(--ease-in-out);
 
   /* Behind the preview, and the start screen */
-  --canvas: #ececec;
+  --canvas: #f0f0f2;
   /* Toolbar, panel chrome, the Settings window */
-  --surface: #f7f7f7;
+  --surface: #f8f8fa;
   /* Cards, popovers, fields, the chat panel's body */
   --raised: #ffffff;
   /* Popovers, menus and dialogs: in dark, a step lighter than whatever they open over */
@@ -242,7 +242,7 @@
   --line: rgb(0 0 0 / 0.08);
   --line-strong: rgb(0 0 0 / 0.14);
   /* Neutral fills: switch tracks, idle dots, inline code, badges, segmented tracks */
-  --fill: rgb(0 0 0 / 0.06);
+  --fill: rgb(0 0 0 / 0.055);
   --hover: rgb(0 0 0 / 0.045);
   --fg: #18181a;
   --muted: #545458;
@@ -266,7 +266,7 @@
   /* The edge of a control the user sets: a field's and a checkbox's border, a switch's track
      while off, an idle dot's ring. 3:1 on canvas, surface and raised, and against the knob;
      dividers and panel borders stay on the quieter --line and --line-strong. */
-  --edge: rgb(0 0 0 / 0.44);
+  --edge: rgb(0 0 0 / 0.43);
   /* Agent icons: a dark tile in either appearance, with an edge that holds on dark rows */
   --tile: #000000;
   --tile-fg: #ffffff;
@@ -276,15 +276,15 @@
   /* Selected text, in the page and the terminals */
   --selection: oklch(0 0 0 / 0.14);
   /* Cards on the canvas */
-  --elevation-raised: 0 1px 2px rgb(0 0 0 / 0.06);
+  --elevation-raised: 0 1px 3px rgb(0 0 0 / 0.08), 0 4px 12px rgb(0 0 0 / 0.04);
   /* Bordered controls (secondary buttons, fields' neighbours): a slight lift */
   --elevation-control: 0 1px 1px rgb(0 0 0 / 0.04);
   /* Menus and pickers */
-  --elevation-popover: 0 8px 24px rgb(0 0 0 / 0.14), 0 1px 3px rgb(0 0 0 / 0.08);
+  --elevation-popover: 0 10px 28px rgb(0 0 0 / 0.12), 0 2px 6px rgb(0 0 0 / 0.06);
   /* Modal sheets and dialogs, a step above popovers */
-  --elevation-sheet: 0 24px 64px rgb(0 0 0 / 0.2), 0 2px 8px rgb(0 0 0 / 0.08);
+  --elevation-sheet: 0 24px 64px rgb(0 0 0 / 0.18), 0 2px 8px rgb(0 0 0 / 0.08);
   /* Stays within the floating chat view's transparent margin (PANEL_SHADOW_MARGIN, 18px). */
-  --elevation-panel: 0 4px 14px rgb(0 0 0 / 0.16);
+  --elevation-panel: 0 4px 16px rgb(0 0 0 / 0.14), 0 1px 3px rgb(0 0 0 / 0.06);
 
   /*
    * The drawer's terminals (app/terminal.ts): the 16 ANSI colors programs print in, on
@@ -311,22 +311,22 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --canvas: #0e0e0f;
-    --surface: #18181a;
-    --raised: #202023;
-    --overlay: #2a2a2d;
+    --canvas: #161618;
+    --surface: #1e1e21;
+    --raised: #26262a;
+    --overlay: #2f2f34;
     --line: rgb(255 255 255 / 0.08);
     --line-strong: rgb(255 255 255 / 0.15);
     --fill: rgb(255 255 255 / 0.08);
     --hover: rgb(255 255 255 / 0.06);
-    --fg: #ededef;
-    --muted: #c4c4c9;
-    --subtle: #b4b4b9;
+    --fg: #f0f0f2;
+    --muted: #c6c6cc;
+    --subtle: #b4b4bc;
     --accent: #5c9dff;
     --accent-hover: #78b0ff;
     --accent-fg: #04122b;
     --accent-soft: rgb(92 157 255 / 0.16);
-    --accent-text: #99c0ff;
+    --accent-text: #9ec3ff;
     --success: #4ade80;
     --success-soft: rgb(74 222 128 / 0.16);
     --warning: #fcaa2b;
@@ -334,7 +334,7 @@
     --danger: #fb9894;
     --danger-soft: rgb(251 152 148 / 0.16);
     --knob: #f2f2f4;
-    --edge: rgb(255 255 255 / 0.35);
+    --edge: rgb(255 255 255 / 0.36);
     --tile: #000000;
     --tile-fg: #ffffff;
     --tile-edge: rgb(255 255 255 / 0.16);
@@ -342,12 +342,12 @@
     --selection: oklch(1 0 0 / 0.2);
     /* Shadows only; every elevated surface draws its own 1px border, which carries the edge
        here where a shadow barely shows. */
-    --elevation-raised: 0 1px 2px rgb(0 0 0 / 0.4);
+    --elevation-raised: 0 1px 3px rgb(0 0 0 / 0.4), 0 6px 16px rgb(0 0 0 / 0.22);
     --elevation-control: 0 1px 1px rgb(0 0 0 / 0.3);
     --elevation-sheet: 0 24px 64px rgb(0 0 0 / 0.6);
-    --elevation-popover: 0 8px 24px rgb(0 0 0 / 0.5), 0 1px 3px rgb(0 0 0 / 0.3);
+    --elevation-popover: 0 10px 28px rgb(0 0 0 / 0.5), 0 2px 6px rgb(0 0 0 / 0.3);
     /* Stronger, so the panel holds over dark previews. */
-    --elevation-panel: 0 4px 14px rgb(0 0 0 / 0.55);
+    --elevation-panel: 0 4px 16px rgb(0 0 0 / 0.55);
 
     --terminal-black: #768390;
     --terminal-red: #ff7b72;

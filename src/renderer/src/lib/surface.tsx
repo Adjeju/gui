@@ -35,7 +35,8 @@ type CardProps = CardRecipeProps &
 /** A bordered container, padded by the card recipe. */
 export function Card({ tone = 'raised', padding = 'card', className, ...props }: CardProps) {
   const look = cn(
-    'rounded-lg border border-line',
+    'border border-line',
+    padding === 'canvas' ? 'rounded-xl' : 'rounded-lg',
     tone === 'raised' ? 'bg-raised shadow-raised' : 'bg-surface',
     CARD_PADDING[padding],
     className,

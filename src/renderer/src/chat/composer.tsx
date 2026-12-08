@@ -29,7 +29,16 @@ import {
   X,
 } from '../lib/icons'
 import { Card, Thumbnail } from '../lib/surface'
-import { Button, HIT_AREA, IconButton, Kbd, Spinner, TIGHT_HIT_AREA, withCode } from '../lib/ui'
+import {
+  Button,
+  HIT_AREA,
+  IconButton,
+  Kbd,
+  Spinner,
+  TextButton,
+  TIGHT_HIT_AREA,
+  withCode,
+} from '../lib/ui'
 import { AgentSetup, shouldShowAgentSetup } from './agent-setup'
 import { AutoToggle } from './auto-toggle'
 import { useCommandMenu } from './command-menu'
@@ -300,8 +309,9 @@ export function Composer({
         {unseenProblem && <ProblemsLine meta={meta} running={running} />}
         {firstMessage && meta.canSelect && meta.selection.length === 0 && !unseenProblem && (
           <Line tone="info" icon={MousePointer2}>
-            Point something out in design mode <Kbd>{shortcutText('selectElement')}</Kbd>, or just
-            ask.
+            Point something out in{' '}
+            <TextButton onClick={() => gui.toggleSelect()}>Design mode</TextButton>{' '}
+            <Kbd>{shortcutText('selectElement')}</Kbd>, or just ask.
           </Line>
         )}
         <QueuedMessages meta={meta} running={running} />
@@ -329,7 +339,7 @@ export function Composer({
           Popovers from the controls in it open off its edge (data-popover-anchor), not over it. */}
         <div
           data-popover-anchor=""
-          className="relative rounded-lg border border-edge bg-raised focus-within:border-muted focus-within:ring-3 focus-within:ring-line-strong"
+          className="relative rounded-lg border border-edge bg-raised transition-[border-color,box-shadow] focus-within:border-accent focus-within:ring-3 focus-within:ring-accent-soft"
         >
           {onShowConversation && (
             // Centered on the same line as Send below it, level with the first line of text.

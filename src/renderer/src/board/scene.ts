@@ -217,18 +217,17 @@ export function buildScene(
     )
   }
 
-  // --elevation-raised (0 1px 2px) is in the board's own pixels: it grows with the zoom, and
-  // is nothing at all once it's under half a device pixel.
-  const blur = 2 * zoom
+  // Soft artboard shadow in board pixels: grows with zoom, and drops out once zoomed far out.
+  const blur = 4 * zoom
   const shown: { frame: SceneFrame; rect: BoardViewRect }[] = []
   for (const frame of input.frames) {
     const rect = toView(frame)
     if (!inView(rect, SELECTION_WIDTH + blur * 2 + HANDLE)) continue
     shown.push({ frame, rect })
   }
-  if (blur * scale >= 0.5) {
+  if (blur * scale >= 1) {
     for (const { rect } of shown) {
-      const shadow = boardViewRect(rect.x, rect.y + zoom, rect.width, rect.height)
+      const shadow = boardViewRect(rect.x, rect.y + 1.5 * zoom, rect.width, rect.height)
       quads.push(shadow, QUAD.shadow, INK.shadow, INK.none, 0, false, 0, blur)
     }
   }
