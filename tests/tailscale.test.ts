@@ -16,6 +16,7 @@ import {
   validateTailscaleHost,
   validateTailscaleUserLogin,
 } from '../src/main/tailscale'
+import { IS_WINDOWS } from '../src/shared/platform'
 
 const SECRET = 'a'.repeat(32)
 
@@ -275,39 +276,67 @@ test('detectTailscaleHost and Serve helpers fail cleanly when the CLI is missing
   })
 })
 
+/** Writes a cross-platform fake CLI executable backed by the current Bun runtime. */
+function writeFakeCli(dir: string, name: string, scriptBody: string): string {
+  const scriptPath = join(dir, `${name}.mjs`)
+  writeFileSync(scriptPath, scriptBody, 'utf8')
+  if (IS_WINDOWS) {
+    const cmdPath = join(dir, `${name}.cmd`)
+    writeFileSync(cmdPath, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`, 'utf8')
+    return cmdPath
+  }
+  const shPath = join(dir, name)
+  writeFileSync(
+    shPath,
+    `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(scriptPath)} "$@"\n`,
+    { mode: 0o755 },
+  )
+  return shPath
+}
+
 test('detectTailscaleInfo, startTailscaleServe, checkTailscaleServe, and stopTailscaleServe drive the CLI cleanly', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'gui-tailscale-test-'))
   try {
     const stateFile = join(dir, 'serve-active')
     const logFile = join(dir, 'calls.log')
-    const fakeCli = join(dir, 'tailscale')
-    writeFileSync(
-      fakeCli,
-      `#!/bin/sh
-echo "$*" >> '${logFile}'
-if [ "$1" = "status" ]; then
-  printf '{"BackendState":"Running","Self":{"DNSName":"studio.tail1234.ts.net.","UserID":7},"User":{"7":{"LoginName":"Alice@Example.com"}}}'
-  exit 0
-fi
-if [ "$1" = "serve" ] && [ "$2" = "status" ]; then
-  if [ -f '${stateFile}' ]; then
-    printf '{"TCP":{"29417":{"HTTPS":true}},"Web":{"studio.tail1234.ts.net:29417":{"Handlers":{"/":{"Proxy":"%s"}}}}}' "$(cat '${stateFile}')"
-  else
-    printf 'null'
-  fi
-  exit 0
-fi
-if [ "$1" = "serve" ] && [ "$2" = "--bg" ]; then
-  printf '%s' "$4" > '${stateFile}'
-  exit 0
-fi
-if [ "$1" = "serve" ] && [ "$3" = "--set-path=/" ] && [ "$4" = "off" ]; then
-  rm -f '${stateFile}'
-  exit 0
-fi
-exit 1
+    const fakeCli = writeFakeCli(
+      dir,
+      'tailscale',
+      `import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+const args = process.argv.slice(2)
+const stateFile = ${JSON.stringify(stateFile)}
+const logFile = ${JSON.stringify(logFile)}
+appendFileSync(logFile, args.join(' ') + '\\n')
+if (args[0] === 'status') {
+  process.stdout.write(JSON.stringify({
+    BackendState: 'Running',
+    Self: { DNSName: 'studio.tail1234.ts.net.', UserID: 7 },
+    User: { '7': { LoginName: 'Alice@Example.com' } },
+  }))
+  process.exit(0)
+}
+if (args[0] === 'serve' && args[1] === 'status') {
+  if (existsSync(stateFile)) {
+    const proxy = readFileSync(stateFile, 'utf8')
+    process.stdout.write(JSON.stringify({
+      TCP: { '29417': { HTTPS: true } },
+      Web: { 'studio.tail1234.ts.net:29417': { Handlers: { '/': { Proxy: proxy } } } },
+    }))
+  } else {
+    process.stdout.write('null')
+  }
+  process.exit(0)
+}
+if (args[0] === 'serve' && args[1] === '--bg') {
+  writeFileSync(stateFile, args[3] ?? '')
+  process.exit(0)
+}
+if (args[0] === 'serve' && args[2] === '--set-path=/' && args[3] === 'off') {
+  rmSync(stateFile, { force: true })
+  process.exit(0)
+}
+process.exit(1)
 `,
-      { mode: 0o755 },
     )
 
     const opts = { commands: [fakeCli], timeoutMs: 3000 }
@@ -322,12 +351,19 @@ exit 1
     expect(await stopTailscaleServe(29_417, opts)).toEqual({ ok: true, error: null })
     expect(await checkTailscaleServe(29_417, opts)).toEqual({ kind: 'none' })
 
-    const calls = readFileSync(logFile, 'utf8').trim().split('\n')
+    const calls = readFileSync(logFile, 'utf8').trim().split(/\r?\n/)
     expect(calls).toContain(`serve --bg --https=29417 http://127.0.0.1:29417/ts/${SECRET}`)
     expect(calls).toContain('serve --https=29417 --set-path=/ off')
 
-    writeFileSync(fakeCli, '#!/bin/sh\necho "$4" >&2\nexit 1\n', { mode: 0o755 })
-    const failed = await startTailscaleServe(29_417, SECRET, opts)
+    const failingCli = writeFakeCli(
+      dir,
+      'tailscale-fail',
+      `process.stderr.write((process.argv[5] ?? '') + '\\n')\nprocess.exit(1)\n`,
+    )
+    const failed = await startTailscaleServe(29_417, SECRET, {
+      commands: [failingCli],
+      timeoutMs: 3000,
+    })
     expect(failed).toEqual({
       ok: false,
       error: 'http://127.0.0.1:29417/ts/[redacted]',
@@ -340,14 +376,10 @@ exit 1
 test('startTailscaleServe returns a friendly message when HTTPS certificates are not enabled', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'gui-tailscale-https-err-'))
   try {
-    const fakeCli = join(dir, 'tailscale')
-    writeFileSync(
-      fakeCli,
-      `#!/bin/sh
-echo "HTTPS is not enabled in your tailnet. Visit https://login.tailscale.com/admin/dns to enable HTTPS certificates." >&2
-exit 1
-`,
-      { mode: 0o755 },
+    const fakeCli = writeFakeCli(
+      dir,
+      'tailscale',
+      `process.stderr.write('HTTPS is not enabled in your tailnet. Visit https://login.tailscale.com/admin/dns to enable HTTPS certificates.\\n')\nprocess.exit(1)\n`,
     )
     const res = await startTailscaleServe(29_417, SECRET, { commands: [fakeCli], timeoutMs: 3000 })
     expect(res.ok).toBe(false)

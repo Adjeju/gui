@@ -1,6 +1,7 @@
 import { isIP } from 'node:net'
+import { join } from 'node:path'
 import { tailscaleServeOffArgs } from '../shared/outside-setup'
-import { IS_MAC } from '../shared/platform'
+import { IS_MAC, IS_WINDOWS } from '../shared/platform'
 import { execFile, execFileSync } from './process'
 
 /**
@@ -19,6 +20,12 @@ const SERVE_TIMEOUT_MS = 10_000
 
 /** macOS app bundle CLI fallback when `tailscale` isn't on PATH. */
 const MAC_TAILSCALE_CLI = '/Applications/Tailscale.app/Contents/MacOS/Tailscale'
+
+/** Windows default MSI install path fallback when `tailscale` isn't on PATH. */
+function windowsTailscaleCli(env?: NodeJS.ProcessEnv): string {
+  const programFiles = env?.ProgramFiles || process.env.ProgramFiles || 'C:\\Program Files'
+  return join(programFiles, 'Tailscale', 'tailscale.exe')
+}
 
 export interface TailscaleInfo {
   host: string | null
@@ -229,7 +236,10 @@ interface ExecTailscaleResult {
 }
 
 function defaultCommands(options: DetectTailscaleOptions): readonly string[] {
-  return options.commands ?? (IS_MAC ? ['tailscale', MAC_TAILSCALE_CLI] : ['tailscale'])
+  if (options.commands) return options.commands
+  if (IS_MAC) return ['tailscale', MAC_TAILSCALE_CLI]
+  if (IS_WINDOWS) return ['tailscale', windowsTailscaleCli(options.env)]
+  return ['tailscale']
 }
 
 function execTailscaleOnce(
@@ -401,7 +411,7 @@ export function stopTailscaleServeSync(
 ): boolean {
   if (!Number.isInteger(port) || port <= 0 || port > 65_535) return false
   const timeout = options.timeoutMs ?? 1500
-  const commands = options.commands ?? (IS_MAC ? ['tailscale', MAC_TAILSCALE_CLI] : ['tailscale'])
+  const commands = defaultCommands(options)
   for (const command of commands) {
     try {
       execFileSync(command, tailscaleServeOffArgs(port), {
