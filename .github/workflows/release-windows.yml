@@ -1,0 +1,286 @@
+# Builds and signs Gui for Windows (x64) from a release's tag and publishes it next to the Mac
+# build. scripts/release.sh publishes the Mac build, pushes the tag and creates the GitHub
+# Release; that release starts this workflow. Run it again by hand (Actions → Release Windows →
+# Run workflow, or `gh workflow run release-windows.yml -f tag=v<version>`) for the newest release
+# only: scripts/publish-windows.sh refuses a version the Mac feed doesn't name.
+#
+# Signing uses Microsoft Azure Artifact Signing through electron-builder's native
+# azureSignOptions (passed via CLI so unsigned test runs in windows.yml need no credentials).
+# The build job verifies the Authenticode signature, RFC 3161 timestamp, app-update.yml
+# publisherName (using electron-updater's own verifier), package contents, app launch, and
+# Windows integration checks before anything is uploaded. Only then does the publish job, the one
+# job with the R2 secrets, upload to the gui-releases R2 bucket and attach to the GitHub Release.
+name: Release Windows
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and publish, such as v0.1.0-alpha.39
+        required: true
+        type: string
+
+permissions: {}
+
+# One publish at a time for every tag, so an older tag can't write the feeds after a newer one.
+concurrency:
+  group: release-windows
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  build:
+    name: Build and sign (x64)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check the tag
+        run: |
+          if ($env:TAG -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$') {
+            Write-Host "::error::$($env:TAG) isn't a version tag such as v0.1.0-alpha.39."
+            exit 1
+          }
+
+      - name: Check Azure Artifact Signing config
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT || secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT || secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE || secrets.AZURE_SIGNING_PROFILE }}
+          AZURE_SIGNING_PUBLISHER: ${{ vars.AZURE_SIGNING_PUBLISHER || secrets.AZURE_SIGNING_PUBLISHER }}
+        run: |
+          $required = @(
+            'AZURE_TENANT_ID',
+            'AZURE_CLIENT_ID',
+            'AZURE_CLIENT_SECRET',
+            'AZURE_SIGNING_ENDPOINT',
+            'AZURE_SIGNING_ACCOUNT',
+            'AZURE_SIGNING_PROFILE',
+            'AZURE_SIGNING_PUBLISHER'
+          )
+          $missing = @($required | Where-Object { [string]::IsNullOrWhiteSpace((Get-Item "Env:$_" -ErrorAction SilentlyContinue).Value) })
+          if ($missing.Count -gt 0) {
+            Write-Host "::error::Missing Azure Artifact Signing configuration: $($missing -join ', '). Configure these repository secrets/variables before releasing Windows."
+            exit 1
+          }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+
+      - name: Check the version
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ("v$version" -ne $env:TAG) {
+            Write-Host "::error::package.json at $($env:TAG) says $version, not $($env:TAG.Substring(1))."
+            exit 1
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+
+      # The integration checks' batch shim runs `node`, as npm's do.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - run: bun install --frozen-lockfile
+
+      # The runner's TEMP is its 8.3 short form (C:\Users\RUNNER~1\…), which realpathSync
+      # keeps and fs.promises.realpath expands, so tests that compare the two disagree. A
+      # person's TEMP is the long form; so is this one.
+      - name: Check
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: bun run check
+
+      # Official: asks for a Gui account, takes updates and sends crash reports
+      # (src/main/official-build.ts), as scripts/release.sh builds the Mac app.
+      - name: Build
+        env:
+          GUI_OFFICIAL_BUILD: '1'
+        run: bun run build
+
+      - name: Package and sign
+        timeout-minutes: 20
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT || secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT || secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE || secrets.AZURE_SIGNING_PROFILE }}
+          AZURE_SIGNING_PUBLISHER: ${{ vars.AZURE_SIGNING_PUBLISHER || secrets.AZURE_SIGNING_PUBLISHER }}
+        run: |
+          bun x --bun electron-builder --win --x64 --publish never `
+            "-c.forceCodeSigning=true" `
+            "-c.win.azureSignOptions.endpoint=$env:AZURE_SIGNING_ENDPOINT" `
+            "-c.win.azureSignOptions.codeSigningAccountName=$env:AZURE_SIGNING_ACCOUNT" `
+            "-c.win.azureSignOptions.certificateProfileName=$env:AZURE_SIGNING_PROFILE" `
+            "-c.win.azureSignOptions.publisherName=$env:AZURE_SIGNING_PUBLISHER"
+
+      # app.asar holds only out/, node_modules/ and package.json, and node-pty's Windows build is
+      # where node-pty loads it, without debug symbols or the darwin builds.
+      - name: Check package contents
+        shell: bash
+        run: |
+          resources=release/win-unpacked/resources
+          entries=$(node node_modules/@electron/asar/bin/asar.js list "$resources/app.asar" | tr '\\' /)
+          [ -n "$entries" ] || { echo "Couldn't list app.asar." >&2; exit 1; }
+          stray=$(printf '%s\n' "$entries" | grep -Ev '^/(out|node_modules)(/|$)|^/package\.json$' || true)
+          if [ -n "$stray" ]; then
+            printf '%s\n' "$stray" | head -20 >&2
+            echo "app.asar has $(printf '%s\n' "$stray" | grep -c '') entries from outside out/, node_modules/ and package.json." >&2
+            exit 1
+          fi
+          pty=$resources/app.asar.unpacked/node_modules/node-pty/prebuilds
+          for f in pty.node conpty.node conpty_console_list.node conpty/conpty.dll conpty/OpenConsole.exe winpty.dll winpty-agent.exe; do
+            [ -f "$pty/win32-x64/$f" ] || { echo "node-pty's Windows build is missing $f." >&2; exit 1; }
+          done
+          extra=$(ls "$pty" | grep -vx win32-x64 || true; find "$pty" -name '*.pdb')
+          [ -z "$extra" ] || { echo "node-pty's prebuilds has more than its Windows build: $extra" >&2; exit 1; }
+          echo "app.asar: $(printf '%s\n' "$entries" | grep -c '') entries, all in out/, node_modules/ or package.json. node-pty's win32-x64 build is there."
+
+      # Verify Authenticode signatures and timestamps on both the unpacked executable and the NSIS
+      # installer, and verify the installer through electron-updater's own signature check against
+      # the publisherName written into resources/app-update.yml.
+      - name: Verify signature and update config
+        run: |
+          $setup = "release\Gui-$env:VERSION-x64-setup.exe"
+          $unpackedExe = "release\win-unpacked\Gui.exe"
+          $appUpdate = "release\win-unpacked\resources\app-update.yml"
+          foreach ($target in @($unpackedExe, $setup)) {
+            if (-not (Test-Path $target)) { throw "Missing signed binary: $target" }
+            $sig = Get-AuthenticodeSignature -LiteralPath $target
+            if ($sig.Status -ne 'Valid') {
+              throw "$target Authenticode signature is $($sig.Status): $($sig.StatusMessage)"
+            }
+            if ($null -eq $sig.TimeStamperCertificate) {
+              throw "$target has no RFC 3161 timestamp; signature would expire with the short-lived Artifact Signing cert."
+            }
+            Write-Host "Verified $target — Subject: $($sig.SignerCertificate.Subject)"
+          }
+          if (-not (Test-Path $appUpdate)) { throw "Missing $appUpdate" }
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const yaml = require("js-yaml");
+            const { verifySignature } = require("electron-updater/out/windowsExecutableCodeSignatureVerifier");
+            const config = yaml.load(fs.readFileSync(process.argv[1], "utf8"));
+            const names = Array.isArray(config?.publisherName)
+              ? config.publisherName
+              : config?.publisherName ? [config.publisherName] : [];
+            if (names.length === 0) {
+              console.error("app-update.yml has no publisherName; auto-update signature verification would be skipped.");
+              process.exit(1);
+            }
+            verifySignature(names, path.resolve(process.argv[2]), console).then((err) => {
+              if (err != null) {
+                console.error("electron-updater signature check failed:", err);
+                process.exit(1);
+              }
+              console.log("electron-updater verified signature against app-update.yml publisherName:", names);
+            }).catch((err) => {
+              console.error(err);
+              process.exit(1);
+            });
+          ' $appUpdate $setup
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install
+        id: install
+        run: |
+          Get-ChildItem release | Format-Table Name, Length
+          $setup = "release\Gui-$env:VERSION-x64-setup.exe"
+          $started = Get-Date
+          Start-Process -Wait -FilePath $setup -ArgumentList '/S'
+          "Installed in $([int]((Get-Date) - $started).TotalSeconds) s"
+          # A one-click installer may start Gui when it's done; the checks start their own.
+          Get-Process Gui -ErrorAction SilentlyContinue | Stop-Process -Force
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\Gui\Gui.exe'
+          if (-not (Test-Path $exe)) { throw "Gui.exe isn't at $exe" }
+          "exe=$exe" >> $env:GITHUB_OUTPUT
+
+      - name: Check launch
+        run: bun scripts/check-launch.ts "${{ steps.install.outputs.exe }}"
+
+      - name: Windows checks
+        timeout-minutes: 30
+        run: |
+          bun build scripts/windows-checks.ts --target=node --format=esm --external electron --external node-pty --outfile out/windows-checks/main.mjs
+          node node_modules/electron/install.js
+          $electron = node -p "require('electron')"
+          & $electron out/windows-checks/main.mjs "${{ steps.install.outputs.exe }}" | Out-Host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Windows checks log
+        if: always()
+        run: if (Test-Path out/windows-checks/log.txt) { Get-Content out/windows-checks/log.txt }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64
+          path: |
+            release/Gui-*-x64-setup.exe
+            release/Gui-*-x64-setup.exe.blockmap
+            release/*.yml
+            !release/builder-*.yml
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # gh release upload
+      id-token: write # build provenance
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+          path: dist
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.exe
+
+      - name: Checksums
+        run: |
+          mkdir attach
+          cp "dist/Gui-${TAG#v}-x64-setup.exe" "attach/Gui-x64-setup.exe"
+          cd attach && sha256sum -- Gui-x64-setup.exe | tee SHA256SUMS-windows
+
+      - name: Publish to usegui.com
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: sh scripts/publish-windows.sh dist "${TAG#v}"
+
+      - name: Attach to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" attach/* --clobber --repo "$GITHUB_REPOSITORY"

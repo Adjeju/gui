@@ -1,6 +1,6 @@
 ---
 name: release
-description: Sign, notarize, and publish a Gui macOS build, and the Linux build GitHub Actions makes from it. Use when cutting a version, debugging Gatekeeper, notarization or the Linux release workflow, or changing electron-builder / scripts/release.sh / .github/workflows/release-linux.yml.
+description: Sign, notarize, and publish a Gui macOS build, and the Linux and Windows builds GitHub Actions makes from it. Use when cutting a version, debugging Gatekeeper, notarization, Azure Artifact Signing or the Linux/Windows release workflows, or changing electron-builder / scripts/release.sh / .github/workflows/release-linux.yml / .github/workflows/release-windows.yml.
 ---
 
 # Release Gui
@@ -32,5 +32,18 @@ The Linux build is made in GitHub Actions from the tag, by `.github/workflows/re
 14. Repository secrets, read only by the publish step: `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `CLOUDFLARE_ACCOUNT_ID` (the account in `www/wrangler.jsonc`). The first two come from one Cloudflare account API token limited to the `gui-releases` bucket, with R2 object read and write: the access key is the token's id and the secret is the SHA-256 (hex) of the token's value. `scripts/publish-linux.sh` uploads with curl through R2's S3 API; Wrangler won't take a token limited to one bucket.
 15. To run it again, re-run the failed jobs in Actions (same workflow file), or `gh workflow run release-linux.yml -f tag=v<version>`, which uses `main`'s workflow file to build the tag. Uploads overwrite what an earlier run put there.
 16. The AppImage updates itself from the Linux feeds. A `.deb` install never checks; Check for Updates tells the user to download the new version (`src/main/updates.ts`). On Linux, `usegui.com/download` is the download page for the browser's processor (`www/src/pages/download/[page].astro`), whose links are the worker's `/download/<file>`. Deploy the site with that page only once a Linux build is in the bucket.
+
+## Windows
+
+The Windows build is made and signed in GitHub Actions from the tag, by `.github/workflows/release-windows.yml`; nothing runs on the Mac.
+
+17. The GitHub Release that `scripts/release.sh` creates last starts it. On `windows-latest`, the build job checks that `package.json` at the tag has the tag's version and that all Azure Artifact Signing credentials are present, runs `bun run check`, builds with `GUI_OFFICIAL_BUILD=1`, and packages and signs a per-user NSIS installer (`electron-builder --win --x64 --publish never` with `-c.forceCodeSigning=true` and `-c.win.azureSignOptions.*`). Passing `azureSignOptions` on the command line keeps `.github/workflows/windows.yml` working unsigned without credentials.
+18. Before anything is uploaded, the build job checks `app.asar` and `node-pty`'s `win32-x64` prebuilds, verifies the Authenticode signature and RFC 3161 timestamp on both `release/win-unpacked/Gui.exe` and `release/Gui-<version>-x64-setup.exe`, runs `electron-updater`'s own signature verifier against `resources/app-update.yml`'s `publisherName`, installs silently (`/S`), and runs `scripts/check-launch.ts` and `scripts/windows-checks.ts`.
+19. One publish job then attests build provenance for the `.exe`, writes `SHA256SUMS-windows`, and runs `scripts/publish-windows.sh`. Like Linux, it refuses a version that `usegui.com/releases/<channel>-mac.yml` doesn't name. It uploads `Gui-<version>-x64-setup.exe` and `Gui-<version>-x64-setup.exe.blockmap`, checks that the site answers a Range request with 206, uploads `Gui-<channel>-x64-setup.exe` (and `Gui-x64-setup.exe` on stable), and uploads the Windows feeds (`<channel>.yml`; on stable also `alpha.yml` and `beta.yml`) last, reading them back from the site. Last, it attaches `Gui-x64-setup.exe` and `SHA256SUMS-windows` to the GitHub Release.
+20. Repository secrets and variables:
+    - Reuses the Linux publish job's R2 secrets (`CLOUDFLARE_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`).
+    - Azure Artifact Signing secrets (read only by the build job): `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` (Microsoft Entra app registration with the **Artifact Signing Certificate Profile Signer** role on the certificate profile).
+    - Azure Artifact Signing variables (or secrets): `AZURE_SIGNING_ENDPOINT` (e.g. `https://eus.codesigning.azure.net/`), `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE`, and `AZURE_SIGNING_PUBLISHER` (exact Subject DN or CN on the Artifact Signing certificate, written into `app-update.yml`).
+21. To run it again, re-run the failed jobs in Actions or `gh workflow run release-windows.yml -f tag=v<version>`. Once the first signed Windows build is in R2, `usegui.com/download` on Windows automatically serves `Gui-setup.exe` instead of redirecting to `/#windows`; update `www/src/pages/index.astro` to replace the Windows waitlist CTA and deploy `www/`.
 
 Human review before changing this path.

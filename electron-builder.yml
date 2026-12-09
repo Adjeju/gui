@@ -172,14 +172,19 @@ linux:
     - target: AppImage
     - target: deb
 
-# Windows (x64): an unsigned per-user installer, built by .github/workflows/windows.yml. It
-# installs into %LOCALAPPDATA%\Programs\Gui with no administrator prompt. It doesn't update
-# itself yet (src/main/updates.ts) and nothing publishes it.
+# Windows (x64): a per-user NSIS installer that installs into %LOCALAPPDATA%\Programs\Gui with no
+# administrator prompt and updates itself (src/main/updates.ts). .github/workflows/windows.yml
+# builds an unsigned copy to test; .github/workflows/release-windows.yml signs with Azure Artifact
+# Signing (passed via CLI -c.win.azureSignOptions.* so unsigned test builds don't require Azure
+# credentials) and publishes Gui-<version>-x64-setup.exe, its .blockmap and <channel>.yml.
 win:
   # build/linux-icon.png at 16 to 256 px. electron-builder can make it from the PNG, but takes
   # most of an hour to on a CI runner.
   icon: build/icon.ico
   artifactName: ${productName}-${version}-${arch}-setup.${ext}
+  # Signed releases write publisherName into resources/app-update.yml; electron-updater verifies
+  # the downloaded installer's Authenticode signature against it before running it.
+  verifyUpdateCodeSignature: true
   target:
     - target: nsis
       arch: x64

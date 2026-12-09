@@ -432,7 +432,7 @@ const WINDOWS_FIREFOX =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:146.0) Gecko/20100101 Firefox/146.0'
 
 for (const agent of [WINDOWS, WINDOWS_FIREFOX]) {
-  test(`/download on Windows goes back to the page and is not counted: ${agent}`, async () => {
+  test(`/download on Windows goes back to the page until a Windows build exists: ${agent}`, async () => {
     files['Gui-alpha-arm64.dmg'] = 'alpha dmg'
     const response = await get('/download', { 'user-agent': agent })
     expect(response.status).toBe(303)
@@ -440,6 +440,38 @@ for (const agent of [WINDOWS, WINDOWS_FIREFOX]) {
     expect(await counted()).toEqual([])
   })
 }
+
+test('/download on Windows is the alpha installer once published, and is counted', async () => {
+  files['Gui-alpha-arm64.dmg'] = 'alpha dmg'
+  files['Gui-alpha-x64-setup.exe'] = 'alpha win'
+  const response = await get('/download', { 'user-agent': WINDOWS })
+  expect(response.status).toBe(200)
+  expect(response.headers.get('content-disposition')).toBe('attachment; filename="Gui-setup.exe"')
+  expect(response.headers.get('cache-control')).toBe('no-cache')
+  expect(await response.text()).toBe('alpha win')
+  expect(await counted()).toEqual([{ file: 'Gui-alpha-x64-setup.exe' }])
+})
+
+test('/download on Windows is the stable installer once a stable release uploads it', async () => {
+  files['Gui-alpha-x64-setup.exe'] = 'alpha win'
+  files['Gui-x64-setup.exe'] = 'stable win'
+  const response = await get('/download', { 'user-agent': WINDOWS_FIREFOX })
+  expect(response.status).toBe(200)
+  expect(response.headers.get('content-disposition')).toBe('attachment; filename="Gui-setup.exe"')
+  expect(await response.text()).toBe('stable win')
+  expect(await counted()).toEqual([{ file: 'Gui-x64-setup.exe' }])
+})
+
+test('/download/Gui-x64-setup.exe serves the Windows installer directly and counts it', async () => {
+  files['Gui-alpha-x64-setup.exe'] = 'alpha win'
+  const response = await get('/download/Gui-x64-setup.exe', { 'user-agent': MAC })
+  expect(response.status).toBe(200)
+  expect(response.headers.get('content-disposition')).toBe(
+    'attachment; filename="Gui-x64-setup.exe"',
+  )
+  expect(await response.text()).toBe('alpha win')
+  expect(await counted()).toEqual([{ file: 'Gui-alpha-x64-setup.exe' }])
+})
 
 for (const agent of ['curl/8.7.1', '']) {
   test(`/download by ${agent || 'a client without a user agent'} is still the DMG`, async () => {
@@ -472,7 +504,7 @@ test('a Linux download is the stable copy once there is one', async () => {
   expect(await counted()).toEqual([{ file: 'Gui-arm64.deb' }])
 })
 
-test('/download/ serves only the Linux downloads; anything else there is the site', async () => {
+test('/download/ serves only the Linux and Windows downloads; anything else there is the site', async () => {
   files['Gui-0.1.0-alpha.15-x86_64.AppImage'] = 'versioned'
   files['Gui-alpha-arm64.dmg'] = 'alpha dmg'
   for (const path of [

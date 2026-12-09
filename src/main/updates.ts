@@ -29,11 +29,11 @@ let updater: Promise<AppUpdater> | null = null
 
 /**
  * Whether this copy can replace itself with a new version: the Mac app (Squirrel.Mac installs
- * it) and the Linux AppImage (electron-updater swaps the file; the AppImage runtime sets
- * APPIMAGE). A .deb is updated by installing the new one: it only reads the feed (`isDeb`).
- * Gui for Windows doesn't update itself yet either.
+ * it), a Windows NSIS install (electron-updater verifies the signature and runs the installer),
+ * and the Linux AppImage (electron-updater swaps the file; the AppImage runtime sets APPIMAGE).
+ * A .deb is updated by installing the new one: it only reads the feed (`isDeb`).
  */
-const updatesItself = IS_MAC || Boolean(process.env.APPIMAGE)
+const updatesItself = IS_MAC || IS_WINDOWS || Boolean(process.env.APPIMAGE)
 /** A .deb install: it only reads the feed, and says when there's a newer version to download. */
 const isDeb = process.platform === 'linux' && !updatesItself
 
@@ -62,7 +62,7 @@ const button = updateButton({
 /** What the toolbar's update button shows; null with nothing to offer. */
 export const currentOffer = () => button.current()
 
-/** Squirrel.Mac can't replace a Gui run from its disk image or from Downloads. True on Linux. */
+/** Squirrel.Mac can't replace a Gui run from its disk image or from Downloads. True off macOS. */
 const inApplications = () => !IS_MAC || app.isInApplicationsFolder()
 
 /** A dialog that goes with the focused Gui window as a sheet, or on its own with none. */
@@ -251,6 +251,7 @@ function loadUpdater() {
     // Squirrel.Mac would refuse it: a check only says a version exists (`move.updateFound`).
     autoUpdater.autoDownload = inApplications()
     autoUpdater.autoInstallOnAppQuit = true
+    autoUpdater.disableWebInstaller = true
     // So usegui.com can count update checks by version (www/worker.js); nothing else about the user.
     autoUpdater.requestHeaders = { 'User-Agent': `Gui/${app.getVersion()}` }
     // Also on every later check while the downloaded file is still good (AppUpdater.js:604).
@@ -262,8 +263,8 @@ function loadUpdater() {
     // A failed check or download; the schedule counts the downloads that failed.
     autoUpdater.on('error', failed)
     // On a Mac, electron-updater hands each download to Squirrel.Mac, Electron's own updater,
-    // which installs it. Only Squirrel.Mac's events say whether a restart can happen. On Linux
-    // they never fire: electron-updater replaces the AppImage itself when Gui restarts.
+    // which installs it. Only Squirrel.Mac's events say whether a restart can happen. On Windows
+    // and Linux they never fire: electron-updater installs the update itself when Gui restarts.
     squirrel.on('update-downloaded', () => {
       schedule.installReady()
       prompts.installReady()
@@ -337,13 +338,6 @@ export async function checkForUpdatesByHand() {
   }
   if (isDeb) {
     await deb.checkByHand()
-    return
-  }
-  if (!updatesItself && IS_WINDOWS) {
-    await dialog.showMessageBox({
-      message: 'Gui for Windows doesn’t update itself yet',
-      detail: 'Install the newest version over this one to update it.',
-    })
     return
   }
   if (!updatesItself) return
