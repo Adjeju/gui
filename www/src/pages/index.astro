@@ -22,9 +22,9 @@ const site = 'https://usegui.com'
 // Where feedback goes: a direct message on X.
 const feedback = 'https://x.com/bridgertower'
 const github = 'https://github.com/brijr/gui'
-const title = 'Gui — Web design and UI design with your AI agent, on Mac and Linux'
+const title = 'Gui — Web design and UI design with your AI agent, on Mac, Windows, and Linux'
 const description =
-  'Gui is a Mac and Linux app for web design and UI design. Select an element in your real app and tell your AI agent what to change. The agent changes the code.'
+  'Gui is a Mac, Windows, and Linux app for web design and UI design. Select an element in your real app and tell your AI agent what to change. The agent changes the code.'
 
 const agentNames = [
   'Claude Code',
@@ -136,7 +136,7 @@ const structuredData = {
       description,
       offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
       applicationCategory: 'DesignApplication',
-      operatingSystem: 'macOS, Linux',
+      operatingSystem: 'macOS, Windows, Linux',
       downloadUrl: `${site}/download`,
       image: `${site}/og.jpg`,
       publisher: { '@id': `${site}/#wip` },
@@ -215,7 +215,7 @@ const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
     Design on your <span data-demo-target>real app</span>.{' '}<br />
     Tell your AI coding agent what to change.
   </h1>
-  <p class="sub">Gui runs on Mac and Linux. Select an element, describe a change, and your AI coding agent edits the code. Start with a canvas or open a project.</p>
+  <p class="sub">Gui runs on Mac, Windows, and Linux. Select an element, describe a change, and your AI coding agent edits the code. Start with a canvas or open a project.</p>
 
 
   <div class="try">
@@ -241,75 +241,23 @@ const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
   </p>
 
   <!-- Phones are sent here by the worker when there is no script to open the dialog. -->
-  <p class="target-note" id="mac-only">Gui runs on Mac and Linux. Open usegui.com on your computer to download it.</p>
+  <p class="target-note" id="mac-only">Gui runs on Mac, Windows, and Linux. Open usegui.com on your computer to download it.</p>
 
-  <!-- The worker sends Windows here from /download. The script also opens the waitlist. -->
-  <p class="target-note" id="windows">
-    Gui isn't out for Windows yet.{' '}
-    <button class="waitlist-open" type="button" commandfor="waitlist-dialog" command="show-modal">
-      Sign up for the waitlist
-    </button>
-  </p>
-
-  <section class="waitlist" id="waitlist">
+  <section class="waitlist">
     <p>
       Gui is{' '}
-      <a href={github} target="_blank" rel="noopener">open source</a>. Windows is coming.{' '}
-      <button class="waitlist-open" type="button" commandfor="waitlist-dialog" command="show-modal">
-        Sign up for the waitlist
-      </button>
+      <a href={github} target="_blank" rel="noopener">open source</a>.
     </p>
-    <p class="waitlist-joined" id="waitlist-joined">You are on the waitlist. We send you an email when Gui is available on Windows.</p>
   </section>
 
   <dialog class="dialog" id="mac-dialog" closedby="closerequest" aria-labelledby="mac-title" autofocus>
     <button class="dialog-close" type="button" commandfor="mac-dialog" command="close" aria-label="Close">
       <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
     </button>
-    <h2 id="mac-title">Gui runs on Mac and Linux</h2>
+    <h2 id="mac-title">Gui runs on Mac, Windows, and Linux</h2>
     <div class="dialog-body">
       <p>You cannot install Gui on this device. Open usegui.com on your computer to download it.</p>
       <button class="dialog-button" type="button" data-share>Send the link to your computer</button>
-      <p class="dialog-note">
-        Windows is coming.{' '}
-        <button class="waitlist-open" type="button" commandfor="waitlist-dialog" command="show-modal" data-mac-waitlist>
-          Sign up for the waitlist
-        </button>
-      </p>
-    </div>
-  </dialog>
-
-  <dialog class="dialog" id="waitlist-dialog" closedby="closerequest" aria-labelledby="waitlist-title">
-    <button class="dialog-close" type="button" commandfor="waitlist-dialog" command="close" aria-label="Close">
-      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
-    </button>
-    <h2 id="waitlist-title">Gui for Windows</h2>
-    <form class="waitlist-form" action="/waitlist" method="post" data-waitlist>
-      <p>Sign up for the waitlist. We send you one email when Gui is available on Windows.</p>
-      <label class="waitlist-field">
-        <span>Email</span>
-        <input
-          type="email"
-          name="email"
-          required
-          maxlength="254"
-          autocomplete="email"
-          autocapitalize="none"
-          autocorrect="off"
-          enterkeyhint="send"
-          placeholder="you@example.com"
-          autofocus
-        />
-      </label>
-      <input type="hidden" name="platform" value="windows" />
-      <!-- People don't see this field; bots fill it in, and the worker does not save them. -->
-      <input class="waitlist-trap" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" />
-      <button class="dialog-button" type="submit">Sign up</button>
-      <p class="waitlist-status" role="status" data-waitlist-status></p>
-    </form>
-    <div class="waitlist-done" data-waitlist-done hidden>
-      <p>You are on the waitlist. We send you an email when Gui is available on Windows.</p>
-      <button class="dialog-button" type="button" commandfor="waitlist-dialog" command="close">Done</button>
     </div>
   </dialog>
 
@@ -532,16 +480,9 @@ const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
 </Base>
 
 <script>
-  // Signs up without leaving the page. Without this script, the form posts to /waitlist and the
-  // worker sends the browser back to #waitlist-joined.
-  const dialog = document.querySelector<HTMLDialogElement>('#waitlist-dialog')!
-  const form = dialog.querySelector<HTMLFormElement>('[data-waitlist]')!
-  const done = dialog.querySelector<HTMLElement>('[data-waitlist-done]')!
-  const status = dialog.querySelector<HTMLElement>('[data-waitlist-status]')!
-
   const macDialog = document.querySelector<HTMLDialogElement>('#mac-dialog')!
 
-  const dialogs = [macDialog, dialog]
+  const dialogs = [macDialog]
   const historyClosures = new WeakSet<HTMLDialogElement>()
   const showDialog = (target: HTMLDialogElement) => {
     if (target.open) return
@@ -588,26 +529,28 @@ const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
     }
   })
 
-  // Gui runs on Macs and Linux. On a phone or tablet, the download button explains that instead
-  // of downloading a DMG. iPadOS says it is a Mac, but a Mac has no touch screen.
+  // Gui runs on Macs, Windows, and Linux. On a phone or tablet, the download button explains that
+  // instead of downloading an installer. iPadOS says it is a Mac, but a Mac has no touch screen.
   const ua = navigator.userAgent
   const downloadButton = document.querySelector<HTMLAnchorElement>('.download-button')!
   const downloadLabel = document.querySelector('[data-download-label]')!
+  const downloadHelp = document.querySelector<HTMLElement>('[data-download-help]')!
   const phone = /iPhone|iPad|iPod|Android/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)
   // On Linux, /download is the Linux download page, which has its own steps (worker.js).
   const linux = /Linux/.test(ua) && !/Android/.test(ua)
-  // Windows is not out yet: the button opens the Windows waitlist, not the Mac's DMG.
   const windows = /Windows/.test(ua)
-  // The worker sends Windows from /download to #windows: open the waitlist there.
-  if (location.hash === '#windows') showDialog(dialog)
   if (linux) downloadLabel.textContent = 'Download for Linux'
-  if (windows) downloadLabel.textContent = 'Join the Windows waitlist'
+  if (windows) {
+    downloadLabel.textContent = 'Download for Windows'
+    downloadHelp.textContent =
+      'After the download finishes, open Gui-setup.exe to install and open Gui. Sign in, choose an agent, and select New canvas to start.'
+  }
   downloadButton.addEventListener('click', (event) => {
-    if (phone || windows) {
+    if (phone) {
       event.preventDefault()
-      showDialog(phone ? macDialog : dialog)
+      showDialog(macDialog)
     } else if (!linux) {
-      document.querySelector<HTMLElement>('[data-download-help]')!.hidden = false
+      downloadHelp.hidden = false
     }
   })
   // The worker's /downloads is the counted total. If it is missing, show nothing.
@@ -629,7 +572,7 @@ const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
   share.addEventListener('click', async () => {
     const url = 'https://usegui.com/'
     if (navigator.share) {
-      await navigator.share({ title: 'Gui', text: 'Gui for Mac and Linux', url }).catch(() => {})
+      await navigator.share({ title: 'Gui', text: 'Gui for Mac, Windows, and Linux', url }).catch(() => {})
     } else {
       try {
         await navigator.clipboard.writeText(url)
@@ -637,56 +580,6 @@ const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
       } catch {
         share.textContent = 'Open usegui.com on your computer'
       }
-    }
-  })
-  let submission = 0
-  let pending: AbortController | null = null
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault()
-    if (pending) return
-    const id = ++submission
-    pending = new AbortController()
-    const button = form.querySelector<HTMLButtonElement>('button[type=submit]')!
-    button.disabled = true
-    button.textContent = 'Saving…'
-    status.dataset.state = 'saving'
-    status.textContent = 'Saving your address…'
-    const response = await fetch(form.action, {
-      method: 'POST',
-      body: new FormData(form),
-      headers: { accept: 'application/json' },
-      signal: pending.signal,
-    }).catch(() => null)
-    const result = (await response?.json().catch(() => null)) as { ok?: boolean; error?: string } | null
-    if (id !== submission) return
-    pending = null
-    button.disabled = false
-    button.textContent = 'Sign up'
-    if (response?.ok && result?.ok) {
-      form.hidden = true
-      done.hidden = false
-      done.querySelector('button')!.focus()
-    } else {
-      status.dataset.state = 'error'
-      status.textContent = result?.error ?? 'Gui could not save your address. Try again.'
-    }
-  })
-
-  // The next time the dialog opens, it starts with an empty form.
-  dialog.addEventListener('close', () => {
-    if (dialog.open) return
-    submission++
-    pending?.abort()
-    pending = null
-    status.textContent = ''
-    delete status.dataset.state
-    const button = form.querySelector<HTMLButtonElement>('button[type=submit]')!
-    button.disabled = false
-    button.textContent = 'Sign up'
-    if (form.hidden) {
-      form.reset()
-      form.hidden = false
-      done.hidden = true
     }
   })
 </script>
@@ -794,39 +687,10 @@ const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
   .target-note:target {
     display: block;
   }
-  .dialog-note {
-    font-size: var(--t-small);
-  }
   .waitlist {
     margin-top: var(--s-4);
     color: var(--muted);
     font-size: 1rem;
-  }
-  .waitlist-open {
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--fg);
-    font: inherit;
-    text-decoration: underline;
-    text-decoration-color: var(--muted);
-    text-underline-offset: 0.15em;
-    text-decoration-thickness: 1px;
-    cursor: pointer;
-  }
-  @media (hover: hover) and (pointer: fine) {
-    .waitlist-open:hover {
-      text-decoration-color: currentColor;
-    }
-  }
-  /* Without the script, the form posts and the worker sends the browser back to #waitlist-joined. */
-  .waitlist-joined {
-    display: none;
-    margin-top: var(--s-2);
-    color: var(--fg);
-  }
-  .waitlist-joined:target {
-    display: block;
   }
 
   .dialog {
@@ -939,41 +803,10 @@ const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
     stroke-width: 1.75;
     stroke-linecap: round;
   }
-  .dialog-body,
-  .waitlist-form,
-  .waitlist-done {
+  .dialog-body {
     display: grid;
     gap: var(--s-3);
     margin-top: var(--s-2);
-  }
-  .waitlist-form[hidden],
-  .waitlist-done[hidden] {
-    display: none;
-  }
-  .waitlist-field {
-    display: grid;
-    gap: var(--s-1);
-    min-width: 0;
-  }
-  .waitlist-field > span {
-    margin-bottom: var(--s-1);
-    font-size: var(--t-small);
-    font-weight: 400;
-  }
-  .waitlist-field input[type='email'] {
-    /* WebKit gives an email field a minimum width that is wider than a phone's dialog. */
-    width: 100%;
-    min-width: 0;
-    height: 2.5rem;
-    padding: 0 var(--s-3);
-    border: 1px solid var(--rule);
-    border-radius: 999px;
-    background: transparent;
-    color: var(--fg);
-    font: inherit;
-  }
-  .waitlist-field input[type='email']::placeholder {
-    color: var(--muted);
   }
   .dialog-button {
     justify-self: start;
@@ -998,23 +831,9 @@ const wide = '(min-width: 72rem) 68rem, calc(100vw - 3rem)'
     opacity: 0.5;
     cursor: default;
   }
-  .dialog :is(input, button):focus-visible,
-  .waitlist-open:focus-visible {
+  .dialog :is(input, button):focus-visible {
     outline: 2px solid var(--fg);
     outline-offset: 2px;
-  }
-  .waitlist-trap {
-    position: absolute;
-    left: -9999px;
-    width: 1px;
-    height: 1px;
-    opacity: 0;
-  }
-  .waitlist-status:empty {
-    display: none;
-  }
-  .dialog .waitlist-status[data-state="error"] {
-    color: light-dark(#d93025, #ff7b72);
   }
   .try-button {
     display: inline-flex;
