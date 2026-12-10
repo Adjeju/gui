@@ -11,6 +11,13 @@ export interface Release {
 
 export const releases: Release[] = [
   {
+    version: '0.1.0-alpha.39',
+    date: '2026-12-09',
+    changes: [
+      'Gui for Windows (x64) now ships as a signed per-user installer with automatic background updates and differential blockmap downloads.',
+    ],
+  },
+  {
     version: '0.1.0-alpha.38',
     date: '2026-12-08',
     changes: [
