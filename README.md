@@ -1,18 +1,18 @@
 # Gui
 
-Gui is a Mac and Linux app for designing real interfaces with the AI coding agent you already use. It runs your project's dev server and shows your app. Point at an element, or drag around an area, and say what to change. Your agent edits your actual code, and the preview updates as it does.
+Gui is a Mac, Windows, and Linux app for designing real interfaces with the AI coding agent you already use. It runs your project's dev server and shows your app. Point at an element, or drag around an area, and say what to change. Your agent edits your actual code, and the preview updates as it does.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="www/src/assets/hero-start-dark.png">
   <img alt="Gui showing a website in its preview, with the chat panel open and Claude Code as the agent" src="www/src/assets/hero-start-light.png">
 </picture>
 
-**[Download](https://usegui.com/download)** for Mac (Apple silicon, `brew install --cask brijr/gui/gui`) or [Linux](https://usegui.com/download/linux) (`curl -fsSL https://usegui.com/install.sh | sh`) · [usegui.com](https://usegui.com) · alpha
+**[Download](https://usegui.com/download)** for Mac (Apple silicon, `brew install --cask brijr/gui/gui`), [Windows](https://usegui.com/download/Gui-x64-setup.exe) (x64), or [Linux](https://usegui.com/download/linux) (`curl -fsSL https://usegui.com/install.sh | sh`) · [usegui.com](https://usegui.com) · alpha
 
 ## What it does
 
-- **Point at what to change.** In design mode (⌘D), click elements or drag around an area. Each pick lands as a numbered marker in your message with a screenshot, its HTML and styles, and the source file and line it came from. Double-click text in design mode to edit it in place, or ask for variations to flip through real-code versions right in the preview.
-- **Your agent, your code.** Gui doesn't include a model. It drives the agent on your computer with your login and your plan, and the agent edits files in your project. You can also turn on Gui's local MCP server in Settings so Claude Code, Codex, or Cursor running in your terminal or editor can use Gui's preview and canvases too.
+- **Point at what to change.** In design mode (⌘D), click elements or drag around an area. Each pick lands as a numbered marker in your message with a screenshot, its HTML and styles, and the source file and line it came from. Click any picked badge to add an inline note, hold Option/Alt to measure spacing, double-click text to edit it in place, or ask for variations to flip through real-code versions right in the preview.
+- **Your agent, your code.** Gui doesn't include a model. It drives the agent on your computer with your login and your plan, and the agent edits files in your project. You can also turn on Gui's MCP server in **Settings → Outside Agents** (locally or over Tailscale) so Claude Code, Codex, or Cursor running in your terminal, editor, or another machine on your tailnet can open dev servers in Gui, inspect, and receive your Design-mode picks and notes.
 - **Undo any turn.** Gui snapshots your files before and after every turn, so you can undo one, or go back to any earlier message. Your `.git` is never touched.
 - **Every screen size.** Desktop fills the window; Laptop, Tablet and Mobile show your app at exactly their size, with optional rulers and snapping guides (⇧R) the agent can read and check alignment against. The agent knows which one you're looking at.
 - **iPhone and Expo.** On macOS 14+ with Xcode, Gui runs a built-in headless iPhone simulator for web apps in Safari and Expo (SDK 54+) apps in Expo Go, with click-to-source view picking and a Mobile app starter. Agents can switch to the phone (`preview_device`), see its screen, tap, swipe, and type.
@@ -57,6 +57,12 @@ bun run dev
 
 To install your build as `/Applications/Gui.app`, with the `gui` terminal command that opens a folder in it, run `bun run install-app`. Packaging needs Xcode 26+; iPhone and Expo previews need macOS 14+, Xcode, and an iOS Simulator runtime. Builds from source don't ask for a Gui account, don't take updates from usegui.com, and never send crash reports or usage data; only official releases do.
 
+### Windows
+
+Download the signed x64 installer at [usegui.com/download](https://usegui.com/download) (direct link: [Gui-x64-setup.exe](https://usegui.com/download/Gui-x64-setup.exe)). It installs per-user to `%LOCALAPPDATA%\Programs\Gui` with no administrator prompt and updates itself automatically in the background.
+
+To build from source on Windows 10/11 (x64), you need [Bun](https://bun.sh) 1.4+ and git (`node-pty` uses its bundled `win32-x64` prebuild). Run `bun install` and `bun run dev` as above, or `bun run build && bunx --bun electron-builder --win --x64 --publish never` to pack an unsigned installer into `release/`.
+
 ### Linux
 
 To install the official Linux build, run `curl -fsSL https://usegui.com/install.sh | sh`. It installs the AppImage for x64 or arm64 to `~/.local/share/gui` and adds Gui to your app launcher. The AppImage (self-updating) and a `.deb` are also at [usegui.com/download/linux](https://usegui.com/download/linux). Official builds store your Gui sign-in in your desktop's keyring (`gnome-keyring` + `libsecret`, KeePassXC with Secret Service, or KWallet) and won't save it without one.
@@ -90,13 +96,13 @@ The terminals are your own shell, started only when you open one, at the project
 
 Agents get Gui's preview tools over a loopback MCP server that needs a token made for each project opening and rejects other `Host` headers. The page tools act on your app at its local address, or on a public website the agent opens (`preview_open_website`; in a canvas, `canvas_screenshot_url`), which asks first in Ask mode. Agents whose own settings decide what they ask (Amp, fx, Kiro, OpenCode, Pi) aren't offered `preview_open_website`, since Gui can't make them ask first. A website loads in a view with no preload, in a separate signed-out session that is kept in memory and wiped when it closes: public addresses only, with no permissions, downloads or form posts. Everything they return from the page or dev server (element data, console, logs) is fenced and marked as untrusted, the same as selected-element context. Claude's preview tools are pre-allowed by exact name, except the two that open websites (which carry a Claude `ask` rule so Ask mode leaves them to you); nothing is auto-approved by matching a tool's title. Chat history is stored owner-only (`0600`), without URL query strings.
 
-Optional access for outside agents (**Settings → Agents → Let other agents use Gui**, off by default) runs a separate loopback-only MCP server (`127.0.0.1:29417`) behind a rotatable owner-only (`0600`) bearer token and rejects other `Host` headers. It exposes an explicit allow-list of preview, canvas and selection tools and leaves out shell-command, dev-server-control, website-opening and chat tools; opening a folder Gui hasn't opened before asks you in Gui first. On macOS, the iPhone simulator's screen and touch helper runs in an isolated utility process that communicates over a parent port rather than opening a network port, and Expo Go downloads come only from a strict HTTPS allow-list of Expo's release hosts with no user or project data sent, verified for size, archive entries and bundle ID before unpacking.
+Optional access for outside agents (**Settings → Outside Agents**, off by default) runs a separate loopback MCP server (`127.0.0.1:29417`) behind a rotatable owner-only (`0600`) bearer token and rejects unrecognized `Host` headers. If you turn on **Tailscale Serve**, Gui proxies that loopback server over HTTPS to your tailnet (with optional same-account trust); `gui mcp` prints the setup URL and commands without printing tokens. It exposes an explicit allow-list of preview, remote-tab, canvas and selection tools and leaves out shell-command, dev-server-control, website-opening and chat tools; opening a folder Gui hasn't opened before asks you in Gui first. On macOS, the iPhone simulator's screen and touch helper runs in an isolated utility process that communicates over a parent port rather than opening a network port, and Expo Go downloads come only from a strict HTTPS allow-list of Expo's release hosts with no user or project data sent, verified for size, archive entries and bundle ID before unpacking.
 
 **Auto** (on by default, per project) answers every permission request from the agent with a one-time approval (never "always allow", so Gui makes no lasting grants in the agent's own settings): commands, fetches, reads and edits anywhere, sensitive files, opening websites, and anything the agent flags. It still leaves to you the agent's own questions, Claude Code's plan approvals (`switch_mode`), requests with no one-time approval option, and Gui's own prompts before changing how your app starts (`set_start_command`) or running changed start scripts. Commands aren't sandboxed. In **Ask** (⇧⌘A), Gui approves edits to ordinary source files inside the project and asks you in the chat about everything else: commands, files outside the project, sensitive files (build, tool and deploy config, dotfiles, dependency manifests and lockfiles, scripts, Dockerfiles, git hooks), opening websites, and anything the agent itself flags.
 
 ## Not yet
 
-Windows, Android emulator, drawing on a picked area, quick direct-manipulation tweaks, Vue/Svelte source mapping, exact Next.js webpack mapping, and parallel variations.
+Android emulator, drawing on a picked area, quick direct-manipulation tweaks, Vue/Svelte source mapping, exact Next.js webpack mapping, and parallel variations.
 
 ## Contributing
 
