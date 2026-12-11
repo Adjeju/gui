@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { forkUtility, killProcessGroup, killUtility, spawnProcess } from '../process'
+import { endInput, forkUtility, killProcessGroup, killUtility, spawnProcess } from '../process'
 import { DeviceError } from './driver'
 import type { FromHelper, ToHelper } from './iphone-protocol'
 import { XCRUN } from './simulators'
@@ -99,7 +99,7 @@ export function keepBooted(
     release: () => {
       if (released) return
       released = true
-      child.stdin?.end()
+      endInput(child)
       endWithin(up ? limit : bootLimit)
     },
   }
