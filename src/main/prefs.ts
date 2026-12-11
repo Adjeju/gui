@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { readFileSync, renameSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { app } from 'electron'
 import { MAX_TRUSTED_REMOTE_ORIGINS } from '../shared/bounded'
@@ -18,7 +18,7 @@ import {
   type RulerGuide,
   type WhileWorking,
 } from '../shared/types'
-import { asidePath } from './atomic-file'
+import { asidePath, replaceFileSync } from './atomic-file'
 import { CoalescedFile, diskFile } from './coalesced-file'
 import { parseRemotePreviewUrl } from './remote-url'
 
@@ -305,7 +305,7 @@ export function getPrefs(): Prefs {
       const aside = asidePath(file())
       console.error(`[gui] unreadable preferences, moved to ${aside}`, error)
       try {
-        renameSync(file(), aside)
+        replaceFileSync(file(), aside)
       } catch {
         // Unreadable and immovable; the next save replaces it.
       }

@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { access, constants, mkdir, readdir, rename, rm } from 'node:fs/promises'
+import { access, constants, mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { IS_WINDOWS, THIS_COMPUTER } from '../shared/platform'
 import type { NodeSetup, PackageManager } from '../shared/types'
+import { replaceFile } from './atomic-file'
 import { download } from './download'
 import { describeError } from './errors'
 import { findExecutable } from './executables'
@@ -132,7 +133,7 @@ class NodeRuntime extends EventEmitter<{ change: [setup: NodeSetup] }> {
       }
       const target = join(root, NODE.version)
       await rm(target, { recursive: true, force: true })
-      await rename(staging, target)
+      await replaceFile(staging, target)
       // Older versions Gui installed are no longer used.
       for (const entry of await readdir(root)) {
         if (entry !== NODE.version && !entry.startsWith('.')) {

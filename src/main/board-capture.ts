@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { NativeImage } from 'electron'
 import {
@@ -16,7 +16,7 @@ import {
   thumbScaleOf,
   thumbWidthOf,
 } from '../shared/board'
-import { writeFileAtomic } from './atomic-file'
+import { replaceFile, writeFileAtomic } from './atomic-file'
 import { boardAssetSignature, pageSignature } from './board-assets'
 import {
   type BoardCaptureQueue,
@@ -416,11 +416,11 @@ export class BoardCaptures {
         wide ? writeFile(midTemp, narrow(MID_THUMB_WIDTH).toJPEG(THUMB_QUALITY)) : null,
       ])
       if (!current()) return
-      await rename(smallTemp, this.smallPath(id))
+      await replaceFile(smallTemp, this.smallPath(id))
       // A frame narrowed since keeps no middle copy it would never be shown.
-      if (wide) await rename(midTemp, this.midPath(id))
+      if (wide) await replaceFile(midTemp, this.midPath(id))
       else await rm(this.midPath(id), { force: true })
-      await rename(temp, this.path(id))
+      await replaceFile(temp, this.path(id))
       if (!current()) return
       this.cache[id] = {
         assets,

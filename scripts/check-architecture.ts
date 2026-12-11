@@ -250,6 +250,37 @@ function macCopy(file: string, node: unknown): void {
 }
 
 for (const file of files) graph.set(file, new Set())
+const atomicFile = join(source, 'main', 'atomic-file.ts')
+const fsModule = /^(?:node:)?fs(?:\/promises)?$/
+
+// `rename` / `renameSync` throw EPERM, EACCES, or EBUSY on Windows while a reader or scanner
+// holds the file. replaceFile and replaceFileSync retry those; every other module goes through them.
+function ownRenames(file: string, node: unknown) {
+  if (file === atomicFile || !node || typeof node !== 'object') return
+  const record = node as Record<string, unknown>
+  if (record.type === 'ImportDeclaration') {
+    const specifier = (record.source as { value?: unknown } | undefined)?.value
+    const items = record.specifiers as Array<Record<string, unknown>> | undefined
+    if (typeof specifier === 'string' && fsModule.test(specifier)) {
+      for (const item of items ?? []) {
+        if (item.type !== 'ImportSpecifier' || item.importKind === 'type') continue
+        const imported = item.imported as { type?: string; name?: string; value?: unknown }
+        const importedName = imported?.type === 'Identifier' ? imported.name : imported?.value
+        if (importedName !== 'rename' && importedName !== 'renameSync') continue
+        const line = (record.loc as { start?: { line?: number } } | undefined)?.start?.line ?? '?'
+        failures.push(
+          `${name(file)}:${line} imports ${importedName} from '${specifier}'; move files with replaceFile or replaceFileSync in src/main/atomic-file.ts (pass sync: true when the rename must not yield)`,
+        )
+      }
+    }
+  }
+  for (const [key, child] of Object.entries(record)) {
+    if (['loc', 'start', 'end', 'comments', 'tokens'].includes(key)) continue
+    if (Array.isArray(child)) for (const item of child) ownRenames(file, item)
+    else if (typeof child === 'object') ownRenames(file, child)
+  }
+}
+
 for (const file of files) {
   const tree = parse(readFileSync(file, 'utf8'), {
     sourceType: 'module',
@@ -259,6 +290,7 @@ for (const file of files) {
   browserClipboard(file, tree.program)
   childStdin(file, tree.program)
   macCopy(file, tree.program)
+  ownRenames(file, tree.program)
 }
 
 const visited = new Set<string>()
@@ -329,5 +361,5 @@ if (failures.length) {
   process.exitCode = 1
 } else
   console.log(
-    `Architecture boundaries, spawn, renderer clipboard, child stdin, Mac wording, e2e waits, and runtime import cycles checked across ${files.length} TypeScript modules and ${specs.length} e2e specs.`,
+    `Architecture boundaries, spawn, renderer clipboard, child stdin, Mac wording, file renames, e2e waits, and runtime import cycles checked across ${files.length} TypeScript modules and ${specs.length} e2e specs.`,
   )

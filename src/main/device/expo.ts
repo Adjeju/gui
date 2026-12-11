@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { mkdir, open, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, open, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -13,6 +13,7 @@ import {
   MAX_EXPO_VERSIONS,
 } from '../../shared/bounded'
 import type { ProjectInfo } from '../../shared/types'
+import { replaceFile } from '../atomic-file'
 import { download, downloadText, type MayFetch, NoConnection } from '../download'
 import { appRoot, readPackageJson } from '../project'
 import { type DeviceDriver, DeviceError, type PhoneApp } from './driver'
@@ -325,7 +326,7 @@ export class ExpoGo {
       const app = await this.appAt(unpacked, sdk)
       if (!app) throw new Error('Not Expo Go')
       await this.remove(path)
-      await rename(unpacked, path)
+      await replaceFile(unpacked, path)
       this.show(queue, OPENING)
       await used(path)
       return { ...app, path }

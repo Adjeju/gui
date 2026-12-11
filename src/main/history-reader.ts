@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { renameSync } from 'node:fs'
 import { open, rm, stat } from 'node:fs/promises'
 import type { ChatSummary } from '../shared/types'
 import { replaceFile, writeTemp } from './atomic-file'
@@ -153,7 +152,7 @@ async function readOrCreateSummary(file: string, attempt = 1): Promise<LastMessa
     // Re-check the history stamp before every attempt (including after Windows backoff) so a
     // newer in-process save wins this race without blocking the event loop.
     const committed = await replaceFile(tmp, summaryFile(file), {
-      rename: renameSync,
+      sync: true,
       shouldCommit: async () => sameHistoryStamp(historyStamp(await stat(file)), result.source),
     })
     if (committed) tmp = null

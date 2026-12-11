@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -98,6 +98,21 @@ describe('replaceFile', () => {
       expect(attempts).toBe(1)
     },
   )
+
+  test('sync: true renames before the call yields', async () => {
+    const dir = join(root, 'sync-flag')
+    mkdirSync(dir)
+    const from = join(dir, 'from')
+    const to = join(dir, 'to')
+    writeFileSync(from, 'hi')
+    let yielded = false
+    const pending = replaceFile(from, to, { sync: true }).then(() => {
+      yielded = true
+    })
+    expect(readFileSync(to, 'utf8')).toBe('hi')
+    expect(yielded).toBe(false)
+    await pending
+  })
 
   test('re-checks shouldCommit before retrying and cleans up temp file when stale', async () => {
     const dir = join(root, 'async-stale')

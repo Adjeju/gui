@@ -1,12 +1,13 @@
 import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, mkdir, readdir, readFile, rename, rm } from 'node:fs/promises'
+import { access, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { app } from 'electron'
 import type { AgentBinaries, AgentBinary } from '../../scripts/agent-binaries'
 import { IS_WINDOWS, THIS_COMPUTER } from '../shared/platform'
 import { type AgentBinarySource, type AgentId, agentName } from '../shared/types'
+import { replaceFile } from './atomic-file'
 import { type DownloadProgress, download } from './download'
 import { DetailedError } from './errors'
 import { tarPath } from './os'
@@ -310,7 +311,7 @@ export async function installAgentBinary(
     }
     const target = installDir(id, spec)
     await rm(target, { recursive: true, force: true })
-    await rename(staging, target)
+    await replaceFile(staging, target)
     // Older versions Gui installed are no longer used.
     for (const entry of await readdir(root)) {
       if (entry !== spec.version && !entry.startsWith('.')) {

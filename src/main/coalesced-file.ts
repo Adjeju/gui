@@ -1,4 +1,3 @@
-import { renameSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { replaceFile, writeFileAtomicSync, writeTemp } from './atomic-file'
 
@@ -22,7 +21,7 @@ export const diskFile = (file: () => string): FileLayer => ({
   // One temp name: a write that quit overtook leaves at most that one file, for the next to replace.
   writeTemp: (text) => writeTemp(file(), text, true),
   replace: (tmp, stillCurrent) =>
-    replaceFile(tmp, file(), { rename: renameSync, shouldCommit: stillCurrent }),
+    replaceFile(tmp, file(), { sync: true, shouldCommit: stillCurrent }),
   discard: (tmp) => rm(tmp, { force: true }).catch(() => undefined),
   writeSync: (text) => writeFileAtomicSync(file(), text),
 })

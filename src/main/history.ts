@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { renameSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import { readdir, readFile, realpath, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app } from 'electron'
@@ -13,7 +13,7 @@ import type {
   Turn,
   Version,
 } from '../shared/types'
-import { asidePath, writeFileAtomic } from './atomic-file'
+import { asidePath, replaceFile, writeFileAtomic } from './atomic-file'
 import { snapshotHistory } from './history-format'
 import { readHistory, readLastMessage } from './history-reader'
 import {
@@ -143,11 +143,24 @@ async function setAside(file: string, error: unknown, source?: HistoryStamp) {
   if (!sameHistoryStamp(source, historyStamp(current))) return false
   const aside = asidePath(file)
   // Do not move a newer write while an older file is being parsed in the worker.
+  let moved = false
   try {
-    renameSync(file, aside)
+    moved = await replaceFile(file, aside, {
+      sync: true,
+      shouldCommit: () => {
+        try {
+          return sameHistoryStamp(source, historyStamp(statSync(file)))
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+          throw error
+        }
+      },
+    })
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    moved = true
   }
+  if (!moved) return false
   console.error(`[gui] unreadable chat history, moved to ${aside}`, error)
   await rm(summaryFile(file), { force: true }).catch(() => undefined)
   return true

@@ -1,4 +1,4 @@
-import { readFile, rename } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import {
   BOARD_MANIFEST,
@@ -6,6 +6,7 @@ import {
   isReadableManifest,
   parseManifest,
 } from '../shared/board'
+import { replaceFile } from './atomic-file'
 
 /**
  * A canvas's manifest as it opens. A missing one is a new canvas. One that can't be read or
@@ -27,7 +28,7 @@ export async function openManifest(
   if (text !== null && isReadableManifest(text)) return parseManifest(text, fallbackName)
   const aside = `${path}.broken-${Date.now()}`
   try {
-    await rename(path, aside)
+    await replaceFile(path, aside)
   } catch (error) {
     // Rebuilt, it would be saved over the broken file: better the canvas doesn't open.
     throw new Error(`The canvas's ${BOARD_MANIFEST} can't be read or moved aside.`, {

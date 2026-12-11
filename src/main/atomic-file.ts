@@ -43,8 +43,13 @@ export interface ReplaceFileOptions {
    * stops without renaming and resolves to `false` so a stale retry never overwrites newer state.
    */
   shouldCommit?: () => boolean | Promise<boolean>
-  /** Override rename (e.g. `renameSync` for zero-gap guards, or a stub in tests). */
+  /** Override rename (a stub in tests). */
   rename?: (from: string, to: string) => Promise<void> | void
+  /**
+   * Rename synchronously, so nothing runs between `shouldCommit` and the rename. Retries still
+   * wait without blocking. Quit and other fully synchronous callers use `replaceFileSync`.
+   */
+  sync?: boolean
   /** Override `process.platform` (for tests). */
   platform?: NodeJS.Platform
   /** Override retry delays in ms (for tests). */
@@ -79,7 +84,7 @@ export async function replaceFile(
   to: string,
   options: ReplaceFileOptions = {},
 ): Promise<boolean> {
-  const doRename = options.rename ?? rename
+  const doRename = options.rename ?? (options.sync ? renameSync : rename)
   const platform = options.platform ?? process.platform
   const delays = options.delays ?? RETRY_DELAYS_MS
   for (let attempt = 0; ; attempt++) {

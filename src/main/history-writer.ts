@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { renameSync, statSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { replaceFile, writeFileAtomicSync } from './atomic-file'
 import { BackgroundWorker } from './background-worker'
@@ -52,12 +52,12 @@ async function persistSnapshot(
     summary = finished?.summary ?? null
     // Re-check `stopped()` synchronously before each rename attempt (including after any
     // Windows sharing-error backoff) so a quit `saveSync` is never overwritten.
-    if (await replaceFile(tmp, file, { rename: renameSync, shouldCommit: () => !stopped() })) {
+    if (await replaceFile(tmp, file, { sync: true, shouldCommit: () => !stopped() })) {
       tmp = null
       if (
         summary &&
         (await replaceFile(summary, summaryFile(file), {
-          rename: renameSync,
+          sync: true,
           shouldCommit: () => !stopped(),
         }))
       ) {
