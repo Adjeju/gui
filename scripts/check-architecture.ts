@@ -93,6 +93,69 @@ function inspect(from: string, value: unknown) {
     else if (typeof child === 'object') inspect(from, child)
   }
 }
+function browserClipboard(file: string, node: unknown): void {
+  if (!node || typeof node !== 'object') return
+  const ast = node as {
+    type?: string
+    computed?: boolean
+    name?: string
+    property?: { type?: string; name?: string }
+    object?: unknown
+    expression?: unknown
+    loc?: { start: { line: number } }
+  }
+  const peeled =
+    ast.type === 'ChainExpression' ||
+    ast.type === 'ParenthesizedExpression' ||
+    ast.type === 'TSAsExpression' ||
+    ast.type === 'TSNonNullExpression' ||
+    ast.type === 'TSSatisfiesExpression'
+      ? ast.expression
+      : node
+  const member = peeled as typeof ast
+  const property =
+    (member.type === 'MemberExpression' || member.type === 'OptionalMemberExpression') &&
+    !member.computed &&
+    member.property?.type === 'Identifier'
+      ? member.property.name
+      : null
+  if (property === 'clipboard' && reachesNavigator(member.object))
+    failures.push(
+      `${name(file)}:${member.loc?.start.line ?? '?'} uses navigator.clipboard; copy from the main process with Electron's clipboard, so the text does not have to enter the renderer`,
+    )
+  for (const [key, child] of Object.entries(node)) {
+    if (['loc', 'start', 'end', 'comments', 'tokens'].includes(key)) continue
+    if (Array.isArray(child)) for (const item of child) browserClipboard(file, item)
+    else browserClipboard(file, child)
+  }
+}
+
+function reachesNavigator(node: unknown): boolean {
+  if (!node || typeof node !== 'object') return false
+  const ast = node as {
+    type?: string
+    name?: string
+    computed?: boolean
+    property?: { type?: string; name?: string }
+    expression?: unknown
+  }
+  if (
+    ast.type === 'ChainExpression' ||
+    ast.type === 'ParenthesizedExpression' ||
+    ast.type === 'TSAsExpression' ||
+    ast.type === 'TSNonNullExpression' ||
+    ast.type === 'TSSatisfiesExpression'
+  )
+    return reachesNavigator(ast.expression)
+  if (ast.type === 'Identifier') return ast.name === 'navigator'
+  return (
+    (ast.type === 'MemberExpression' || ast.type === 'OptionalMemberExpression') &&
+    !ast.computed &&
+    ast.property?.type === 'Identifier' &&
+    ast.property.name === 'navigator'
+  )
+}
+
 for (const file of files) graph.set(file, new Set())
 for (const file of files) {
   const tree = parse(readFileSync(file, 'utf8'), {
@@ -100,6 +163,7 @@ for (const file of files) {
     plugins: ['typescript', 'jsx'],
   })
   inspect(file, tree.program)
+  browserClipboard(file, tree.program)
 }
 
 const visited = new Set<string>()
@@ -170,5 +234,5 @@ if (failures.length) {
   process.exitCode = 1
 } else
   console.log(
-    `Architecture boundaries, spawn, e2e waits, and runtime import cycles checked across ${files.length} TypeScript modules and ${specs.length} e2e specs.`,
+    `Architecture boundaries, spawn, renderer clipboard, e2e waits, and runtime import cycles checked across ${files.length} TypeScript modules and ${specs.length} e2e specs.`,
   )
