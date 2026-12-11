@@ -7,6 +7,7 @@ import {
   viewportRectFrom,
 } from '../shared/coords'
 import type { PreviewTarget } from '../shared/device'
+import { shortcutText } from '../shared/shortcuts'
 import type { ElementContext, Rect, RulerGuide, StartCommandInput } from '../shared/types'
 import {
   base64Bytes,
@@ -1176,7 +1177,7 @@ export class PreviewTools extends PageTools {
     const guides = this.deps.guides.list()
     if (!guides.length) {
       lines.push(
-        'The project has no guides. Pass `add` to place some, or ask the user to drag them out of the rulers (View → Rulers, ⇧R).',
+        `The project has no guides. Pass \`add\` to place some, or ask the user to drag them out of the rulers (View → Rulers, ${shortcutText('rulers')}).`,
       )
       return lines.join('\n')
     }

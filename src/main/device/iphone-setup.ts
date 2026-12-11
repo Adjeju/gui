@@ -7,7 +7,7 @@ const MIN_DARWIN = 23
 const NO_XCODE =
   'iPhone previews need Xcode. Install it from the App Store and open it once, then try again.'
 const NOT_SELECTED =
-  'Xcode isn’t the Mac’s selected developer tools. In a terminal, run: sudo xcode-select -s /Applications/Xcode.app'
+  'Xcode isn’t the selected developer tools. In a terminal, run: sudo xcode-select -s /Applications/Xcode.app'
 const LICENCE =
   'Xcode’s license hasn’t been accepted. Open Xcode and agree to it, or run: sudo xcodebuild -license accept'
 const FIRST_LAUNCH = 'Xcode isn’t finished installing. Open it once and let it finish.'

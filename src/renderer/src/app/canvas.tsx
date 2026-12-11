@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { DEVICE_NAMES, type DeviceKind, type DeviceState } from '../../../shared/device'
 import type { StartForm } from '../../../shared/ipc'
-import { IS_MAC, YOUR_COMPUTER } from '../../../shared/platform'
+import { IS_MAC, THIS_COMPUTER, YOUR_COMPUTER } from '../../../shared/platform'
 import {
   frameLabel,
   type ProjectInfo,
@@ -596,7 +596,7 @@ function NodeCard({ node }: { node: NonNullable<ProjectSetup['node']> }) {
         icon={TriangleAlert}
         tone="danger"
         heading="Your app needs a newer Node.js"
-        detail={`It needs Node.js ${needs} or newer, and this Mac has ${has}. Gui couldn’t download its own. Try again, or install a newer Node.js from nodejs.org.`}
+        detail={`It needs Node.js ${needs} or newer, and ${THIS_COMPUTER} has ${has}. Gui couldn’t download its own. Try again, or install a newer Node.js from nodejs.org.`}
         note={node.error ?? undefined}
         actions={
           <Button variant="primary" onClick={() => gui.installNode()}>

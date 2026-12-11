@@ -1,14 +1,14 @@
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { IS_MAC } from '../shared/platform'
+import { IS_MAC, THIS_COMPUTER } from '../shared/platform'
 import { findExecutable } from './executables'
 import { execFile } from './process'
 import { getShellEnv } from './shell-env'
 
-/** What the user sees when Gui needs git and this Mac can't run it yet. */
+/** What the user sees when Gui needs git and it can't run yet. */
 export const GIT_TOOLS_MISSING = IS_MAC
-  ? 'Git needs Apple’s developer tools, which aren’t installed on this Mac yet. Install them from the banner above the preview, then try again.'
+  ? `Git needs Apple’s developer tools, which aren’t installed on ${THIS_COMPUTER} yet. Install them from the banner above the preview, then try again.`
   : 'Git isn’t installed. Install it with your package manager, then try again.'
 
 /**

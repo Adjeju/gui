@@ -1,4 +1,4 @@
-import { IS_MAC } from '../../../shared/platform'
+import { YOUR_COMPUTER_SENTENCE } from '../../../shared/platform'
 import { shortcutText } from '../../../shared/shortcuts'
 import type { KeepAwakeMode, SettingsState, WhileWorking } from '../../../shared/types'
 import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control'
@@ -15,7 +15,7 @@ const KEEP_AWAKE_SEGMENTS: readonly { value: KeepAwakeMode; label: string }[] = 
   { value: 'always', label: 'Always' },
 ]
 
-const KEEP_AWAKE_DETAIL = `${IS_MAC ? 'Your Mac' : 'Your computer'} stays on while agents work, or the whole time Gui is open. The screen still turns off, and closing the lid still sleeps it.`
+const KEEP_AWAKE_DETAIL = `${YOUR_COMPUTER_SENTENCE} stays on while agents work, or the whole time Gui is open. The screen still turns off, and closing the lid still sleeps it.`
 
 const CHAT_POSITIONS = [
   { value: 'floating', label: 'Floating' },

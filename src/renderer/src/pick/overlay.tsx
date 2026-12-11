@@ -6,6 +6,7 @@ import {
   useState,
 } from 'react'
 import { MAX_PICK_NOTE_CHARS } from '../../../shared/bounded'
+import { acceleratorKeys } from '../../../shared/shortcuts'
 import type {
   GuideOverlay,
   PickOverlayState,
@@ -17,7 +18,7 @@ import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
 import { ChevronLeft, ChevronRight, Trash2, Undo2, X } from '../lib/icons'
 import { trackDrag } from '../lib/pointer-drag'
-import { Button, Counter, IconButton, Kbd } from '../lib/ui'
+import { Button, Counter, IconButton, Kbd, Keys } from '../lib/ui'
 import {
   AreaLabel,
   DRAG_THRESHOLD,
@@ -33,6 +34,10 @@ import { measureSpacing, type SpacingMeasurement, sameBox } from './measure'
 
 /** A double-click's second click, until main says the system's interval (picker.ts) */
 const SECOND_CLICK_MS = 400
+
+const ENTER_KEY = acceleratorKeys('Enter')
+const SHIFT_ENTER_KEY = acceleratorKeys('Shift+Enter')
+const ESCAPE_KEY = acceleratorKeys('Escape')
 
 const IDLE: PickOverlayState = {
   mode: 'idle',
@@ -498,22 +503,22 @@ function PickNotePopover({
           {canSubmit ? (
             <>
               <span className="inline-flex items-center gap-1">
-                <Kbd>↵</Kbd> {feedbackListening ? 'Send' : 'Save'}
+                <Keys keys={ENTER_KEY} /> {feedbackListening ? 'Send' : 'Save'}
               </span>
               <span className="inline-flex items-center gap-1">
-                <Kbd>⇧↵</Kbd> Add more
+                <Keys keys={SHIFT_ENTER_KEY} /> Add more
               </span>
               <span className="inline-flex items-center gap-1">
-                <Kbd>Esc</Kbd> Close
+                <Keys keys={ESCAPE_KEY} /> Close
               </span>
             </>
           ) : (
             <>
               <span className="inline-flex items-center gap-1">
-                <Kbd>↵</Kbd> Save
+                <Keys keys={ENTER_KEY} /> Save
               </span>
               <span className="inline-flex items-center gap-1">
-                <Kbd>Esc</Kbd> Close
+                <Keys keys={ESCAPE_KEY} /> Close
               </span>
             </>
           )}

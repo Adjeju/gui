@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { app } from 'electron'
 import { z } from 'zod'
+import { THIS_COMPUTER, YOUR_COMPUTER } from '../shared/platform'
 import { type ChildProcess, spawnProcess } from './process'
 
 /**
@@ -102,8 +103,8 @@ export function prepareTranscription(helper = transcriberPath()) {
 }
 
 const EXIT_MESSAGES: Record<number, string> = {
-  3: 'Speech transcription is unavailable on this Mac.',
-  4: "Speech transcription doesn't support your Mac's language yet.",
+  3: `Speech transcription is unavailable on ${THIS_COMPUTER}.`,
+  4: `Speech transcription doesn't support ${YOUR_COMPUTER}'s language yet.`,
 }
 
 export async function transcribe(

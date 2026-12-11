@@ -58,7 +58,7 @@ import {
   type GuidePointerPhase,
 } from '../shared/ipc'
 import { placeFrame, RULER_SIZE } from '../shared/layout'
-import { REVEAL_IN_FILES, YOUR_COMPUTER } from '../shared/platform'
+import { REVEAL_IN_FILES, THIS_COMPUTER, YOUR_COMPUTER } from '../shared/platform'
 import { PreviewText } from '../shared/preview-text'
 import { SHORTCUTS } from '../shared/shortcuts'
 import { replyRunning } from '../shared/stop-question'
@@ -4973,7 +4973,7 @@ export class ProjectTab implements ChatPanelOwner {
     const has = await nodeVersionIn(appRoot(project), await getShellEnv())
     if (has === null || !wantsGuiNode(ranges, has, NODE.version)) return null
     console.log(
-      `[gui] the project needs Node.js ${ranges.join(' and ')}, the Mac has ${has}: using Gui's ${NODE.version}`,
+      `[gui] the project needs Node.js ${ranges.join(' and ')}, ${THIS_COMPUTER} has ${has}: using Gui's ${NODE.version}`,
     )
     const bin = await nodeRuntime.installedBin()
     if (bin || devServer !== this.resources.devServer) return bin

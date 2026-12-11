@@ -4,6 +4,7 @@ import {
   viewportPoint,
   viewportPointFrom,
 } from '../shared/coords'
+import { acceleratorKeys } from '../shared/shortcuts'
 import type { Point } from '../shared/types'
 import { curveSamples, EASE_IN_OUT, scrollMs, typingPlan, wheelPlan } from './input-pace'
 import type { Inspector } from './inspector'
@@ -27,6 +28,8 @@ export const PREVIEW_KEYS = [
 export type PreviewKey = (typeof PREVIEW_KEYS)[number]
 
 /** How the agent's pointer shows a key it pressed */
+const SHIFT_KEY = acceleratorKeys('Shift+Space')[0]
+
 const KEY_LABELS: Partial<Record<PreviewKey, string>> = {
   Escape: 'Esc',
   ArrowUp: '↑',
@@ -541,7 +544,7 @@ export class PreviewInteractions {
         const at = result.value
         if (at && Number.isFinite(at.x) && Number.isFinite(at.y)) this.pace.showAt(at)
       }
-      this.pace.key(`${shift ? '⇧ ' : ''}${KEY_LABELS[key] ?? key}`)
+      this.pace.key(`${shift ? `${SHIFT_KEY} ` : ''}${KEY_LABELS[key] ?? key}`)
       await this.key(key, shift)
     })
   }
